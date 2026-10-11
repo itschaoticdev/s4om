@@ -130,6 +130,7 @@ HOST_ONLY_TYPES = frozenset([
     "travel_all_arrived", "travel_missing", "host_migrated",
     "version_mismatch", "join_rejected", "world_snapshot",
     "travel_follow", "state_check", "obj_list",
+    "challenge_start", "challenge_update", "challenge_end",
 ])
 
 # fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
@@ -312,6 +313,11 @@ def _session_stat():
     except Exception:
         names = []
     stat = {"host": str(cfg.get("name", ""))[:24], "players": names[:12], "funds": _session_funds()}
+    try:
+        from multimod import party_games
+        stat["challenges"] = party_games.recap_results()
+    except Exception:
+        pass
     return "STAT " + json.dumps(stat, separators=(",", ":"))
 
 
@@ -553,6 +559,20 @@ def _process_incoming():
                     buy_sync.process_message(data)
                 except Exception as e:
                     _log("buy_sync err: {}".format(e))
+            elif mtype in ("challenge_start", "challenge_update", "challenge_end", "challenge_progress"):
+                # fork: party games / shared challenges (party_games.py)
+                try:
+                    from multimod import party_games
+                    if mtype == "challenge_start":
+                        party_games.on_start(data)
+                    elif mtype == "challenge_update":
+                        party_games.on_update(data)
+                    elif mtype == "challenge_end":
+                        party_games.on_end(data)
+                    elif _is_host and sender_pid not in (None, 0):
+                        party_games.on_progress(sender_pid, data)
+                except Exception as e:
+                    _log("party game err: {}".format(e))
             elif mtype in ("state_check", "obj_list", "obj_list_req"):
                 # fork: desync auto-repair (desync_repair.py)
                 try:
@@ -578,6 +598,9 @@ def _process_incoming():
                     if "funds" in data:
                         from multimod import money_sync
                         money_sync.process_message({"type": "money_sync", "funds": data["funds"]})
+                    if isinstance(data.get("challenge"), dict):
+                        from multimod import party_games
+                        party_games.on_start({"ch": data["challenge"]})
                 except Exception as e:
                     _log("world_snapshot err: {}".format(e))
             elif mtype in ("hello", "welcome", "lobby", "ready", "in_lot",
@@ -871,6 +894,11 @@ def _desync_tick():
         desync_repair.host_tick()
     except Exception as e:
         _log("desync tick error: {}".format(e))
+    try:
+        from multimod import party_games
+        party_games.tick()
+    except Exception as e:
+        _log("party game tick error: {}".format(e))
 
 
 # ============ M3d 增强: 心跳检查（主机侧，每 500ms 由 alarm 调用） ============
@@ -935,6 +963,10 @@ def _check_launcher_cmd():
             # v9.22: 启动器"共同旅行"按钮 → 房主发起旅行同步
             from multimod import lobby
             lobby.host_start_travel()
+        elif cmd in ("mp_challenge", "mp_challenge_stop"):
+            # fork: launcher "Party games" panel
+            from multimod import party_games
+            party_games.run_launcher_cmd(data)
         elif cmd == "mp_travel_auto":
             # v9.22: 启动器切换"客机自动确认旅行"
             from multimod import lobby
@@ -1478,6 +1510,13 @@ def _send_world_snapshot(sock):
             funds = money_sync.collect_snapshot()
             if funds is not None:
                 snap["funds"] = int(funds)
+        except Exception:
+            pass
+        # fork: someone joining mid-game gets the running party game too
+        try:
+            from multimod import party_games
+            if party_games._active is not None:
+                snap["challenge"] = party_games._active
         except Exception:
             pass
         _send_json(sock, snap, prio=0)
