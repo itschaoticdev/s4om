@@ -44,6 +44,9 @@ CHECKS = [
     ("careers", "careers.career_base", "CareerBase.promote"),
     ("traits", "traits.trait_tracker", "TraitTracker.equipped_traits"),
     ("travel", "sims.sim_info", "SimInfo.send_travel_switch_to_zone_op"),
+    ("travel", "server.client", "Client.set_active_sim_by_id"),
+    ("no joiner autosave", "services.autosave_service", "AutosaveService._request_autosave"),
+    ("no joiner autosave", "gameplay_options.misc_options_service", "MiscOptionsService.autosave_on_travel"),
 ]
 
 _results = None

@@ -1009,6 +1009,11 @@ def _desync_tick():
         world_sync.tick()
     except Exception as e:
         _log("world_sync tick error: {}".format(e))
+    try:
+        from multimod import session_tweaks
+        session_tweaks.tick()
+    except Exception as e:
+        _log("session tweaks tick error: {}".format(e))
 
 
 # ============ M3d 增强: 心跳检查（主机侧，每 500ms 由 alarm 调用） ============

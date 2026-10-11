@@ -38,6 +38,7 @@ from multimod import menus  # noqa: F401  # fork: unpaused menus
 from multimod import dialog_router  # noqa: F401  # fork: pop-ups go to the Sim's player
 from multimod import online_setup  # noqa: F401  # fork: mp_online / mp_host_online / mp_join_online
 from multimod import world_sync  # noqa: F401  # fork: calendar, holidays, action plans, businesses, events
+from multimod import session_tweaks  # noqa: F401  # fork: no joiner autosave, keep own Sim after travel
 from multimod import selfcheck  # noqa: F401  # fork: game API self-check + mp_diag
 
 
