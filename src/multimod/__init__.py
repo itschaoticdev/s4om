@@ -31,6 +31,7 @@ from multimod import network  # noqa: F401
 from multimod import reload_service  # noqa: F401  # v9.19: 热重载 (S4MP 借鉴)
 from multimod import event_system  # noqa: F401  # v9.19: EventHook + tick (S4MP 借鉴)
 from multimod import core_hooks  # noqa: F401  # v9.19: on_tick hook (S4MP 借鉴)
+from multimod import desync_repair  # noqa: F401  # fork: registers mp_repair
 
 
 def _auto_apply_config():
