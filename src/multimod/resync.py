@@ -148,8 +148,37 @@ def on_start(data):
     network._notify("S4OM: the host {} - receiving their game...".format(data.get("reason", "is re-syncing")))
 
 
+def show_load_dialog(name, reason):
+    """A game pop-up whose button goes straight to the main menu without saving - the game's
+    own UI request TRANSITION_TO_MAIN_MENU_NO_SAVE (ui/ui_dialog.py UiDialogResponse.UiDialogUiRequest).
+    Returns False if it couldn't be shown (then the notification below is all they get)."""
+    try:
+        import services
+        from ui.ui_dialog import UiDialog, UiDialogResponse, ButtonType
+        from sims4.localization import LocalizationHelperTuning
+        raw = LocalizationHelperTuning.get_raw_text
+        client = services.client_manager().get_first_client()
+        owner = client.active_sim_info if client is not None else None
+        text = ("The host {}. To see it, load their game: this takes you to the main menu without "
+                "saving. Then pick '{}' and press Play - S4OM reconnects you automatically.").format(reason, name)
+        dlg = UiDialog.TunableFactory().default(owner, text=lambda *a, **k: raw(text),
+                                                title=lambda *a, **k: raw("S4OM - the host updated the game"))
+        dlg.set_responses((
+            UiDialogResponse(dialog_response_id=ButtonType.DIALOG_RESPONSE_OK, sort_order=0,
+                             text=lambda *a, **k: raw("Load host's game"),
+                             ui_request=UiDialogResponse.UiDialogUiRequest.TRANSITION_TO_MAIN_MENU_NO_SAVE),
+            UiDialogResponse(dialog_response_id=ButtonType.DIALOG_RESPONSE_CANCEL, sort_order=1,
+                             text=lambda *a, **k: raw("Later"))))
+        dlg.show_dialog()
+        return True
+    except Exception as e:
+        network._log("resync: load dialog failed: {}".format(e))
+        return False
+
+
 def on_ready(data):
     name = data.get("name") or "the host's save"
+    show_load_dialog(name, data.get("reason", "re-synced"))
     network._notify(
         "S4OM: the host {}. To see it: press Esc > Main Menu (no need to save), then Load Game and pick "
         "'{}'. You'll rejoin the room automatically.".format(data.get("reason", "re-synced"), name))

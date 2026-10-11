@@ -36,6 +36,8 @@ CHECKS = [
     ("action plans", "civic_policies.base_civic_policy_provider", "BaseCivicPolicyProvider.enact"),
     ("build mode re-sync", "build_buy", "register_build_buy_exit_callback"),
     ("build mode re-sync", "services.persistence_service", "SaveGameData"),
+    ("re-sync load button", "ui.ui_dialog", "UiDialogResponse.UiDialogUiRequest.TRANSITION_TO_MAIN_MENU_NO_SAVE"),
+    ("re-sync load button", "sims4.localization", "LocalizationHelperTuning.get_raw_text"),
     ("buy mode", "objects.system", "create_object"),
     ("buy mode", "sims4.math", "angle_to_yaw_quaternion"),
     ("buy mode", "sims4.math", "yaw_quaternion_to_angle"),
