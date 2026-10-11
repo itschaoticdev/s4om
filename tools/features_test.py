@@ -106,7 +106,38 @@ def part_a():
     network._load_launcher_config = lambda: {}
     check("menus: menu pause skipped in a session", menus.should_skip(0, 1, "Layout Manager Set Modal Visible"))
     check("menus: dialog pause skipped", menus.should_skip(0, 1, "Dialog Manager Set Dialog Visible"))
-    check("menus: build mode still pauses", not menus.should_skip(0, 1, "Build Buy"))
+    check("menus: build mode doesn't pause in a session", menus.should_skip(0, 1, "Build Buy"))
+    network._load_launcher_config = lambda: {"unpaused_build": False}
+    check("menus: unpaused_build off -> build mode pauses", not menus.should_skip(0, 1, "Build Buy"))
+    network._load_launcher_config = lambda: {}
+    # the real hook: entering build mode is skipped, and leaving it must not pop the player's own pause
+    _clock = sys.modules.get("clock") or types.ModuleType("clock")
+    sys.modules["clock"] = _clock
+    popped, pushed = [], []
+
+    class FakeClock:
+        def push_speed(self, speed, source=None, validity_check=None, reason="", **kw):
+            pushed.append(reason)
+            return reason
+
+        def pop_speed(self, speed=None, source=None, reason="", **kw):
+            popped.append(reason)
+            return reason
+    real_gc = getattr(_clock, "GameClock", None)
+    _clock.GameClock = FakeClock
+    if not hasattr(_clock, "SpeedRequest"):
+        _clock.SpeedRequest = lambda speed, reason="": reason
+    menus._installed = False
+    menus.install()
+    fc = FakeClock()
+    fc.push_speed(0, source=1, reason="Build Buy")
+    fc.pop_speed(0, source=1, reason="Build Buy")
+    fc.pop_speed(0, source=1, reason="Player pause")
+    check("menus: build pause + its unpause both skipped, other pauses untouched",
+          pushed == [] and popped == ["Player pause"])
+    if real_gc is not None:
+        _clock.GameClock = real_gc
+    menus._installed = False
     check("menus: player's own pause button works", not menus.should_skip(0, 2, "From Command"))
     network._clients = {}
     check("menus: alone -> normal pausing", not menus.should_skip(0, 1, "Layout Manager Set Modal Visible"))
