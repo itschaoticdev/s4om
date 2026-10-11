@@ -220,6 +220,10 @@ def install():
         from ui.ui_dialog_service import UiDialogService
     except Exception:
         return False
+    if getattr(UiDialogService, "_s4om_patched", False):        # module reloaded: already hooked
+        _installed = True
+        return True
+    UiDialogService._s4om_patched = True
     orig_show, orig_respond = UiDialogService.dialog_show, UiDialogService.dialog_respond
 
     def dialog_show(self, dialog, phone_ring_type, *args, **kwargs):

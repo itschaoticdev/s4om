@@ -24,7 +24,7 @@ def _log(msg):
         pass
 
 
-_log("=== v9.21.0 module loaded ===")
+_log("=== S4OM mod loaded (SimSync v9.21 base) ===")
 
 # 引入多模块
 from multimod import network  # noqa: F401
@@ -37,6 +37,7 @@ from multimod import resync  # noqa: F401  # fork: registers mp_resync
 from multimod import menus  # noqa: F401  # fork: unpaused menus
 from multimod import dialog_router  # noqa: F401  # fork: pop-ups go to the Sim's player
 from multimod import online_setup  # noqa: F401  # fork: mp_online / mp_host_online / mp_join_online
+from multimod import world_sync  # noqa: F401  # fork: calendar, holidays, action plans, businesses, events
 
 
 def _auto_apply_config():
@@ -113,4 +114,4 @@ def _notify(text):
         _log("notify failed: {}".format(e))
 
 
-_log("=== v9.21.0 init complete ===")
+_log("=== S4OM init complete ===")

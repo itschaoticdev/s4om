@@ -131,14 +131,14 @@ HOST_ONLY_TYPES = frozenset([
     "version_mismatch", "join_rejected", "world_snapshot",
     "travel_follow", "state_check", "obj_list",
     "challenge_start", "challenge_update", "challenge_end",
-    "resync_start", "resync_ready", "resync_failed", "sim_owners",
+    "resync_start", "resync_ready", "resync_failed", "sim_owners", "world_state",
 ])
 
 # fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
 # every other joiner - before this, in rooms of 3+ joiners never saw each other move.
 PEER_RELAY_TYPES = frozenset([
     "sim_pos", "mood", "interaction", "inventory", "relationship", "object_pos",
-    "stats_sync", "money_sync", "object_new", "object_del", "sim_state",
+    "stats_sync", "money_sync", "object_new", "object_del", "sim_state", "event_start", "event_end",
 ])
 
 # v9.12: 协议版本协商（研究: MCP handshake / QUIC RFC 9368 兼容协商）
@@ -569,6 +569,20 @@ def _process_incoming():
                     relationship_sync.process_message(data)
                 except Exception as e:
                     _log("relationship sync err: {}".format(e))
+            elif mtype in ("world_state", "world_req", "event_start", "event_end"):
+                # fork: calendar / holidays / action plans / businesses / social events (world_sync.py)
+                try:
+                    from multimod import world_sync
+                    if mtype == "world_state":
+                        world_sync.apply_world(data)
+                    elif mtype == "world_req":
+                        world_sync.on_request(sender_pid, data)
+                    elif mtype == "event_start":
+                        world_sync.on_event_start(data)
+                    else:
+                        world_sync.on_event_end(data)
+                except Exception as e:
+                    _log("world_sync err: {}".format(e))
             elif mtype == "sim_state":
                 # fork: traits / careers / satisfaction points (sim_state_sync.py)
                 try:
@@ -949,6 +963,11 @@ def _desync_tick():
         dialog_router.tick()
     except Exception as e:
         _log("popup tick error: {}".format(e))
+    try:
+        from multimod import world_sync
+        world_sync.tick()
+    except Exception as e:
+        _log("world_sync tick error: {}".format(e))
 
 
 # ============ M3d 增强: 心跳检查（主机侧，每 500ms 由 alarm 调用） ============

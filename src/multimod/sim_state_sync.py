@@ -20,6 +20,10 @@ import time
 from multimod import network
 
 SYNC_TRAIT_TYPES = (0, 1, 6, 21, 22, 23, 29, 36)   # PERSONALITY GAMEPLAY ASPIRATION LIFESTYLE LIKE DISLIKE FEAR CHILD_REWARD
+# statistics worth sharing, matched on the tuning name: Social Bunny followers, occult ranks and
+# power/perk/talent points (vampire, spellcaster, werewolf...), fame and reputation
+STAT_KEYWORDS = ("follower", "rank", "perk", "point", "power", "fame", "reputation", "talent",
+                 "spellcaster", "vampire", "werewolf", "occult", "mermaid", "alien")
 SEND_EVERY = 3.0
 NEEDS_EVERY = 10.0
 NEED_LOW, NEED_REFILL = -40.0, 30.0               # motive commodities run -100..100
@@ -58,7 +62,17 @@ def read_state(si):
         sat = int(si.get_satisfaction_points())
     except Exception:
         sat = None
-    return {"traits": sorted(traits), "careers": sorted(careers), "sat": sat}
+    stats = {}
+    for tracker in (getattr(si, "statistic_tracker", None), getattr(si, "commodity_tracker", None)):
+        try:
+            for stat in (tracker or ()):
+                name = type(stat).__name__.lower()
+                if name.startswith("motive") or not any(k in name for k in STAT_KEYWORDS):
+                    continue
+                stats[str(int(stat.guid64))] = int(stat.get_value())
+        except Exception:
+            continue
+    return {"traits": sorted(traits), "careers": sorted(careers), "sat": sat, "stats": stats}
 
 
 def tick(now=None):
@@ -100,7 +114,9 @@ def plan(local, remote):
            "join": sorted((g, l) for g, l in rc.items() if g not in lc),
            "quit": sorted(g for g in lc if g not in rc),
            "level": sorted((g, rc[g] - lc[g]) for g in rc if g in lc and rc[g] != lc[g]),
-           "sat_delta": 0}
+           "sat_delta": 0,
+           "stats": {g: v for g, v in (remote.get("stats") or {}).items()
+                     if g not in (local.get("stats") or {}) or abs(int(v) - int(local["stats"][g])) >= 1}}
     if isinstance(remote.get("sat"), int) and isinstance(local.get("sat"), int):
         out["sat_delta"] = remote["sat"] - local["sat"]
     return out
@@ -145,6 +161,13 @@ def process_message(data):
                 (c.promote(levels_to_promote=diff) if diff > 0 else c.demote(levels_to_demote=-diff))
         if p["sat_delta"]:
             si.apply_satisfaction_points_delta(p["sat_delta"], "S4OM sync")
+        if p["stats"]:
+            stat_mgr = _manager("STATISTIC")
+            for g, v in p["stats"].items():
+                st = stat_mgr.get(int(g))
+                tracker = si.get_tracker(st) if st is not None else None
+                if tracker is not None:
+                    tracker.set_value(st, int(v))
         changed = [k for k, v in p.items() if v]
         if changed:
             network._log("sim_state: sim {} synced {}".format(si.id, ", ".join(changed)))

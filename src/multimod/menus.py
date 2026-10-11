@@ -63,6 +63,10 @@ def install():
         from clock import GameClock, SpeedRequest
     except Exception:
         return False
+    if getattr(GameClock, "_s4om_menus_patched", False):        # module reloaded: already hooked
+        _installed = True
+        return True
+    GameClock._s4om_menus_patched = True
     _orig_push_speed = GameClock.push_speed
 
     def _patched_push_speed(self, speed, *args, **kwargs):
