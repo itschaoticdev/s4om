@@ -271,7 +271,7 @@ def _relay_host_thread(host, port, token, code):
             msg = str(e)
             _log("relay host error: {}".format(msg))
             if msg.startswith("ERR AUTH"):
-                _notify("S4OM: online play needs an active subscription (relay refused the token)")
+                _notify("S4OM: the relay didn't accept your token - check it in the S4OM launcher")
                 return
             if msg.startswith("ERR ROOM_TAKEN"):
                 _notify("S4OM: room code already in use on the relay")
