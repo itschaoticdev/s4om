@@ -73,19 +73,16 @@ def process_message(data):
         if funds is None:
             return
         import services  # v9.21.1: 真实游戏无 sims4.services，顶层 services 才是游戏模块
-        sim_info_manager = services.sim_info_manager()
-        if sim_info_manager is None:
+        # fork: was the household of whichever sim_info came first (often an NPC family)
+        household = services.active_household()
+        if household is None:
             return
-        for sim_info in sim_info_manager.get_all():
-            household = getattr(sim_info, "household", None)
-            if household is not None:
-                funds_obj = getattr(household, "funds", None)
-                if funds_obj is not None:
-                    # 只在差异 >50 时应用（避免微小抖动）
-                    if abs(int(funds_obj) - int(funds)) > 50:
-                        funds_obj.set(int(funds))
-                        network._log('money sync: applied funds {}'.format(funds))
-                    return
+        funds_obj = getattr(household, "funds", None)
+        if funds_obj is not None:
+            # 只在差异 >50 时应用（避免微小抖动）
+            if abs(int(funds_obj) - int(funds)) > 50:
+                funds_obj.set(int(funds))
+                network._log('money sync: applied funds {}'.format(funds))
     except Exception as e:
         if network:
             network._log("money sync error: {}".format(e))

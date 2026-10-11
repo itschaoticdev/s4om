@@ -158,6 +158,8 @@ def process_message(data):
                 obj.set_rotation(yaw_to_quaternion(rot))
             except Exception:
                 pass
+        # fork: our poll loop would see this as a local move and send it straight back
+        _last_objs[obj_id] = _obj_state(obj) or (x, y, z, rot)
     except Exception as e:
         if network is not None:
             try:

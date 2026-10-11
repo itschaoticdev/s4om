@@ -117,6 +117,7 @@ class _MockSimInfo:
     def __init__(self, funds_obj): self.household = type('H', (), {'funds': funds_obj})()
 mock_sim_info = _MockSimInfo(funds_obj)
 sys.modules['services'].sim_info_manager = lambda: _SimInfoMgr([mock_sim_info])
+sys.modules['services'].active_household = lambda: mock_sim_info.household  # fork: money applies to the played household
 # 差异 60（>50）→ 应用
 funds_obj.v = 100
 money_sync.process_message({"type": "money_sync", "funds": 160})

@@ -129,7 +129,14 @@ HOST_ONLY_TYPES = frozenset([
     "save_chunk", "save_chunk_done", "save_sync_done", "travel_go",
     "travel_all_arrived", "travel_missing", "host_migrated",
     "version_mismatch", "join_rejected", "world_snapshot",
-    "travel_follow",
+    "travel_follow", "state_check", "obj_list",
+])
+
+# fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
+# every other joiner - before this, in rooms of 3+ joiners never saw each other move.
+PEER_RELAY_TYPES = frozenset([
+    "sim_pos", "mood", "interaction", "inventory", "relationship", "object_pos",
+    "stats_sync", "money_sync",
 ])
 
 # v9.12: 协议版本协商（研究: MCP handshake / QUIC RFC 9368 兼容协商）
@@ -415,6 +422,8 @@ def _process_incoming():
                         break
                     _incoming_queue.put((sub, sender_pid))
                 continue
+            if _is_host and sender_pid not in (None, 0) and mtype in PEER_RELAY_TYPES:
+                _broadcast(data, exclude=sender_pid)
             if mtype == "chat":
                 # fork: host stamps the real sender name (clients sent "me") and
                 # relays to the other clients - previously a client's chat only
@@ -544,6 +553,18 @@ def _process_incoming():
                     buy_sync.process_message(data)
                 except Exception as e:
                     _log("buy_sync err: {}".format(e))
+            elif mtype in ("state_check", "obj_list", "obj_list_req"):
+                # fork: desync auto-repair (desync_repair.py)
+                try:
+                    from multimod import desync_repair
+                    if mtype == "state_check":
+                        desync_repair.on_state_check(data)
+                    elif mtype == "obj_list":
+                        desync_repair.on_obj_list(data)
+                    else:
+                        desync_repair.on_obj_list_req(sender_pid)
+                except Exception as e:
+                    _log("desync repair err: {}".format(e))
             elif mtype == "world_snapshot":
                 # v9.17: 登录全量快照——加入时立即对齐世界状态
                 try:
@@ -823,6 +844,7 @@ def _process_alarm_callback(_alarm_handle):
     _periodic_state_refresh()  # v9.23: 周期状态自愈
     _network_watchdog()  # v9.23: 网络线程看门狗
     _check_zone_change()  # v9.24: 主机游戏内旅行检测
+    _desync_tick()
     return True  # 持续循环
 
 
@@ -840,6 +862,15 @@ def _on_tick_callback():
     _periodic_state_refresh()  # v9.23
     _network_watchdog()  # v9.23
     _check_zone_change()  # v9.24
+    _desync_tick()
+
+
+def _desync_tick():
+    try:
+        from multimod import desync_repair
+        desync_repair.host_tick()
+    except Exception as e:
+        _log("desync tick error: {}".format(e))
 
 
 # ============ M3d 增强: 心跳检查（主机侧，每 500ms 由 alarm 调用） ============
@@ -1636,7 +1667,7 @@ def _client_thread(host, port=DEFAULT_PORT):
 
 @sims4.commands.Command('mp_host', command_type=sims4.commands.CommandType.Live)
 def mp_host(port=None, visibility="public", _connection=None):
-    global _network_thread, _is_host, _host_port
+    global _network_thread, _is_host, _host_port, _my_player_id
     _log("mp_host called: port={} visibility={}".format(port, visibility))
     output = sims4.commands.CheatOutput(_connection)
     try:

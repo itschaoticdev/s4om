@@ -250,13 +250,20 @@ def _move_sim_to(sim, pos_list):
         network._log("move_sim error: {}".format(e))
 
 
+# fork: absolute position every KEYFRAME_EVERY seconds, even standing still. Deltas build on
+# each other, so one lost packet (reconnect, late joiner who missed the first absolute)
+# used to leave a Sim offset or frozen ("delta without base") until it moved far.
+KEYFRAME_EVERY = 5.0
+_last_keyframe = 0.0
+
+
 def _sync_loop():
     """位置广播循环：每 SYNC_INTERVAL 秒发送一次本机 sim 位置（带 sim_id）
 
     v8.0: 自适应 tick（研究: Netcode adaptive tick rate）——
     移动快（距离变化>1.5m）用 0.2s，静止用 0.5s，平衡流畅与带宽
     """
-    global _sync_running, _last_broadcast_pos
+    global _sync_running, _last_broadcast_pos, _last_keyframe
     network._log("sync loop started")
     while _sync_running:
         interval = SYNC_INTERVAL
@@ -296,14 +303,15 @@ def _sync_loop():
                     # 位置变化超过阈值才广播（v7.0: 带 seq 序号，接收端可检测丢包）
                     # v8.1: Delta 压缩（研究: Unity delta compression）——发送相对上次的变化量
                     # 大幅减少数值位数（位置通常只变化 0.1-2m，而非绝对坐标 100+）
-                    if _last_broadcast_pos is None or (
+                    keyframe = time.time() - _last_keyframe >= KEYFRAME_EVERY
+                    if keyframe or _last_broadcast_pos is None or (
                         abs(pos_list[0] - _last_broadcast_pos[0]) > POS_THRESHOLD
                         or abs(pos_list[1] - _last_broadcast_pos[1]) > POS_THRESHOLD
                         or abs(pos_list[2] - _last_broadcast_pos[2]) > POS_THRESHOLD
                     ):
                         global _pos_seq
                         _pos_seq += 1
-                        if _last_broadcast_pos is not None and _pos_seq > 1:
+                        if _last_broadcast_pos is not None and _pos_seq > 1 and not keyframe:
                             # delta 模式: 只发变化量（接收端累加恢复绝对值）
                             # v9.12: 位置量化（研究: Gaffer 4096 values/meter）——
                             # delta 值 ×100 取整（0.01m 精度），省带宽且不损失可见精度
@@ -318,6 +326,7 @@ def _sync_loop():
                             }
                         else:
                             # 首包/重连后: 发绝对值（接收端建立基准）
+                            _last_keyframe = time.time()
                             payload = {
                                 "type": "sim_pos",
                                 "sim_id": sim_id,
