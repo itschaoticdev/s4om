@@ -70,11 +70,14 @@ def install():
     _orig_push_speed = GameClock.push_speed
 
     def _patched_push_speed(self, speed, *args, **kwargs):
-        source = kwargs.get("source", args[0] if args else None)
-        reason = kwargs.get("reason", args[2] if len(args) > 2 else "")
-        if should_skip(speed, source, reason):
-            # hand back a request that isn't queued: the caller can still pop/remove it
-            return SpeedRequest(speed, reason=str(reason))
+        try:
+            source = kwargs.get("source", args[0] if args else None)
+            reason = kwargs.get("reason", args[2] if len(args) > 2 else "")
+            if should_skip(speed, source, reason):
+                # hand back a request that isn't queued: the caller can still pop/remove it
+                return SpeedRequest(speed, reason=str(reason))
+        except Exception as e:
+            network._log("menus hook error (game pauses normally): {}".format(e))
         return _orig_push_speed(self, speed, *args, **kwargs)
 
     GameClock.push_speed = _patched_push_speed

@@ -52,10 +52,12 @@ def read_state(si):
                 traits.append(int(t.guid64))
     except Exception:
         pass
-    careers = []
+    careers, at_work = [], []
     try:
         for c in si.career_tracker.careers.values():
             careers.append([int(c.guid64), int(c.user_level)])
+            if c.currently_at_work:
+                at_work.append(int(c.guid64))
     except Exception:
         pass
     try:
@@ -72,7 +74,8 @@ def read_state(si):
                 stats[str(int(stat.guid64))] = int(stat.get_value())
         except Exception:
             continue
-    return {"traits": sorted(traits), "careers": sorted(careers), "sat": sat, "stats": stats}
+    return {"traits": sorted(traits), "careers": sorted(careers), "sat": sat, "stats": stats,
+            "at_work": sorted(at_work)}
 
 
 def tick(now=None):
@@ -115,6 +118,9 @@ def plan(local, remote):
            "quit": sorted(g for g in lc if g not in rc),
            "level": sorted((g, rc[g] - lc[g]) for g in rc if g in lc and rc[g] != lc[g]),
            "sat_delta": 0,
+           "go_to_work": sorted(set(remote.get("at_work") or []) - set(local.get("at_work") or [])),
+           "back_from_work": sorted(set(local.get("at_work") or []) - set(remote.get("at_work") or []))
+           if "at_work" in remote else [],
            "stats": {g: v for g, v in (remote.get("stats") or {}).items()
                      if g not in (local.get("stats") or {}) or abs(int(v) - int(local["stats"][g])) >= 1}}
     if isinstance(remote.get("sat"), int) and isinstance(local.get("sat"), int):
@@ -161,6 +167,14 @@ def process_message(data):
                 (c.promote(levels_to_promote=diff) if diff > 0 else c.demote(levels_to_demote=-diff))
         if p["sat_delta"]:
             si.apply_satisfaction_points_delta(p["sat_delta"], "S4OM sync")
+        for g in p["go_to_work"]:          # their Sim left for work -> leaves here too
+            c = si.career_tracker.careers.get(g)
+            if c is not None:
+                c.put_sim_in_career_rabbit_hole()
+        for g in p["back_from_work"]:      # ...and comes home when they do
+            c = si.career_tracker.careers.get(g)
+            if c is not None:
+                c.remove_sim_from_career_rabbit_hole(suppress_error=True)
         if p["stats"]:
             stat_mgr = _manager("STATISTIC")
             for g, v in p["stats"].items():

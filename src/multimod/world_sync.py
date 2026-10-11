@@ -90,6 +90,16 @@ def read_civic():
     return out
 
 
+def read_trends():
+    """Trendi fashion trend strengths (statistics on FashionTrendService)."""
+    import services
+    svc = services.fashion_trend_service()
+    tracker = getattr(svc, "statistic_tracker", None) if svc is not None else None
+    if tracker is None:
+        return None
+    return {str(int(st.guid64)): float(st.get_value()) for st in tracker}
+
+
 def read_business():
     import services
     bm = services.business_service().get_business_manager_for_zone()
@@ -134,7 +144,8 @@ def tick(now=None):
         return
     _last_sent = now
     msg = {"type": "world_state", "ts": now}
-    for key, reader in (("drama", read_drama), ("civic", read_civic), ("business", read_business)):
+    for key, reader in (("drama", read_drama), ("civic", read_civic), ("business", read_business),
+                        ("trends", read_trends)):
         try:
             msg[key] = reader()
         except Exception as e:
@@ -158,6 +169,24 @@ def apply_world(data):
         _apply_civic(data["civic"])
     if data.get("business"):
         _apply_business(data["business"])
+    if data.get("trends"):
+        _apply_trends(data["trends"])
+
+
+def _apply_trends(trends):
+    import services
+    svc = services.fashion_trend_service()
+    tracker = getattr(svc, "statistic_tracker", None) if svc is not None else None
+    if tracker is None:
+        return
+    stat_mgr = _manager("STATISTIC")
+    for guid, value in trends.items():
+        st = stat_mgr.get(int(guid))
+        if st is None:
+            continue
+        current = tracker.get_value(st)
+        if current is None or abs(float(current) - float(value)) > 0.01:
+            tracker.set_value(st, float(value))
 
 
 def _apply_drama(nodes):
@@ -321,7 +350,11 @@ def install():
     orig_score = DramaScheduleService.score_and_schedule_nodes_gen
 
     def score_and_schedule_nodes_gen(self, *args, **kwargs):
-        if not network._is_host and in_session() and enabled():
+        try:
+            skip = not network._is_host and in_session() and enabled()
+        except Exception:
+            skip = False
+        if skip:
             return          # joiners copy the host's calendar instead of rolling their own
             yield
         result = yield from orig_score(self, *args, **kwargs)
@@ -348,22 +381,31 @@ def install():
     SituationManager.create_situation = create_situation
 
     def destroy_situation_by_id(self, situation_id, *args, **kwargs):
-        if situation_id in _events_out and not _mirroring:
-            _events_out.pop(situation_id, None)
-            _send({"type": "event_end", "origin": _me(), "id": int(situation_id)})
+        try:
+            if situation_id in _events_out and not _mirroring:
+                _events_out.pop(situation_id, None)
+                _send({"type": "event_end", "origin": _me(), "id": int(situation_id)})
+        except Exception as e:
+            network._log("world_sync event end hook error: {}".format(e))
         return orig_destroy(self, situation_id, *args, **kwargs)
     SituationManager.destroy_situation_by_id = destroy_situation_by_id
 
     orig_set_open, orig_markup = BusinessManager.set_open, BusinessManager.set_markup_multiplier
 
     def set_open(self, is_open, *args, **kwargs):
-        if not network._is_host and in_session() and enabled() and not _mirroring:
-            _send({"type": "world_req", "what": "business", "open": bool(is_open)})
+        try:
+            if not network._is_host and in_session() and enabled() and not _mirroring:
+                _send({"type": "world_req", "what": "business", "open": bool(is_open)})
+        except Exception as e:
+            network._log("world_sync business hook error: {}".format(e))
         return orig_set_open(self, is_open, *args, **kwargs)
 
     def set_markup_multiplier(self, multiplier, *args, **kwargs):
-        if not network._is_host and in_session() and enabled() and not _mirroring:
-            _send({"type": "world_req", "what": "business", "markup": float(multiplier)})
+        try:
+            if not network._is_host and in_session() and enabled() and not _mirroring:
+                _send({"type": "world_req", "what": "business", "markup": float(multiplier)})
+        except Exception as e:
+            network._log("world_sync business hook error: {}".format(e))
         return orig_markup(self, multiplier, *args, **kwargs)
     BusinessManager.set_open, BusinessManager.set_markup_multiplier = set_open, set_markup_multiplier
 

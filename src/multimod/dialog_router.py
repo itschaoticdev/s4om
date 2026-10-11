@@ -227,16 +227,22 @@ def install():
     orig_show, orig_respond = UiDialogService.dialog_show, UiDialogService.dialog_respond
 
     def dialog_show(self, dialog, phone_ring_type, *args, **kwargs):
-        build_kwargs = {k: v for k, v in kwargs.items() if k not in ("auto_response", "caller_id", "immediate")}
-        if maybe_forward(self, dialog, build_kwargs):
-            return
-        if in_session() and getattr(dialog, "has_responses", lambda: False)():
-            on_local_show(dialog, self, build_kwargs)
+        try:
+            build_kwargs = {k: v for k, v in kwargs.items() if k not in ("auto_response", "caller_id", "immediate")}
+            if maybe_forward(self, dialog, build_kwargs):
+                return
+            if in_session() and getattr(dialog, "has_responses", lambda: False)():
+                on_local_show(dialog, self, build_kwargs)
+        except Exception as e:
+            network._log("popups hook error (shown here instead): {}".format(e))
         return orig_show(self, dialog, phone_ring_type, *args, **kwargs)
 
     def dialog_respond(self, dialog_id, response, *args, **kwargs):
-        if on_respond(dialog_id, response):
-            return True
+        try:
+            if on_respond(dialog_id, response):
+                return True
+        except Exception as e:
+            network._log("popups respond hook error: {}".format(e))
         return orig_respond(self, dialog_id, response, *args, **kwargs)
 
     UiDialogService.dialog_show = dialog_show
