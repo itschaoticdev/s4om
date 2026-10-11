@@ -208,6 +208,29 @@ def _relay_readline(sock, limit=256):
     return buf.decode("ascii", "replace").strip()
 
 
+RELAY_ERRORS = {
+    "ERR AUTH": "S4OM: your token wasn't accepted - check it in the S4OM launcher (or get one at s4om.gg)",
+    "ERR TOKEN_IN_USE": "S4OM: this token is already being used by someone else. Each player needs their own "
+                        "token - Duo and Household Party members can hand out friend tokens.",
+    "ERR NO_ROOM": "S4OM: that room isn't open - check the code, and make sure the host is in the game",
+    "ERR ROOM_FULL": "S4OM: that room is full (12 players)",
+    "ERR ROOM_TAKEN": "S4OM: that room code is already in use - pick a new code in the launcher",
+    "ERR HOST_TIMEOUT": "S4OM: the host didn't answer - they may be loading; trying again",
+}
+_relay_error_seen = {}
+
+
+def _relay_error_notice(reply):
+    """One friendly in-game message per kind of relay refusal (reconnect loops retry quietly)."""
+    key = next((k for k in RELAY_ERRORS if reply.startswith(k)), None)
+    if key is None:
+        return
+    now = time.time()
+    if now - _relay_error_seen.get(key, 0) > 60:
+        _relay_error_seen[key] = now
+        _notify(RELAY_ERRORS[key])
+
+
 def _relay_connect(host, port, line):
     sock = socket.create_connection((host, port), timeout=10)
     try:
@@ -219,6 +242,7 @@ def _relay_connect(host, port, line):
     reply = _relay_readline(sock)
     if not reply.startswith("OK"):
         sock.close()
+        _relay_error_notice(reply or "")
         raise RuntimeError(reply or "relay closed the connection")
     sock.settimeout(None)
     return sock
@@ -271,12 +295,8 @@ def _relay_host_thread(host, port, token, code):
         except Exception as e:
             msg = str(e)
             _log("relay host error: {}".format(msg))
-            if msg.startswith("ERR AUTH"):
-                _notify("S4OM: the relay didn't accept your token - check it in the S4OM launcher")
-                return
-            if msg.startswith("ERR ROOM_TAKEN"):
-                _notify("S4OM: room code already in use on the relay")
-                return
+            if msg.startswith(("ERR AUTH", "ERR ROOM_TAKEN", "ERR TOKEN_IN_USE")):
+                return              # _relay_connect already told the player why
             time.sleep(backoff)
             backoff = min(backoff * 2, 30)
 
