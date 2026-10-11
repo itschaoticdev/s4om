@@ -1302,6 +1302,11 @@ def _broadcast(payload, exclude=None, tags=None):
 def _send_clock_broadcast(speed):
     """主机广播速度变化给客机（由 clock_sync hook 调用）"""
     try:
+        try:
+            from multimod import clock_sync
+            speed = clock_sync.shareable_speed(speed)
+        except Exception:
+            pass
         if _is_host:
             _broadcast({"type": "clock", "speed": int(speed)})
         else:

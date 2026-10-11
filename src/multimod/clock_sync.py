@@ -182,6 +182,16 @@ def get_current_speed():
         gcs = _get_game_clock()
         if gcs is None:
             return None
-        return gcs.clock_speed
+        return shareable_speed(gcs.clock_speed)
     except Exception:
         return None
+
+
+def shareable_speed(speed):
+    """fork: speeds 4 (interaction startup) and 5 (ultra speed while every Sim sleeps) are
+    the game's own fast-forwards - each PC enters them by itself. Sending them made joiners
+    with awake Sims try to run at ultra speed, and desync repair fought over it. Share 3."""
+    try:
+        return 3 if int(speed) > 3 else int(speed)
+    except (TypeError, ValueError):
+        return speed
