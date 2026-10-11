@@ -265,6 +265,48 @@ def run_peer(role):
     print("RESULT " + json.dumps({"role": role, "got": got, "errors": [l for l in log if "err" in l.lower()][:5]}))
 
 
+def part_notify_travel():
+    """Pop-ups said at the main menu wait for the lot; travel restores the host's live speed."""
+    t._install_game_stubs()
+    sys.path.insert(0, t.SRC)
+    from multimod import network, lobby, clock_sync
+    import services
+    real_notify, real_log = network._notify, network._log
+    network._log = lambda *a: None
+    old_cm = getattr(services, "client_manager", None)
+    services.client_manager = lambda: None
+    try:
+        del network._pending_notifs[:]
+        real_notify("S4OM online room code: ABC123")
+        real_notify("S4OM online room code: ABC123")
+        check("notify: main-menu message queued once, not dropped",
+              [x for _, x in network._pending_notifs] == ["S4OM online room code: ABC123"])
+        shown = []
+        network._notify = shown.append
+        network._flush_pending_notifs()
+        check("notify: queued message shown on entering the lot",
+              shown == ["S4OM online room code: ABC123"] and not network._pending_notifs)
+        network._pending_notifs.append((time.time() - 3600, "old"))
+        shown[:] = []
+        network._flush_pending_notifs()
+        check("notify: stale queued messages dropped", shown == [])
+
+        sent = []
+        real_bc, real_host, real_speed = getattr(network, "_send_clock_broadcast", None), network._is_host, clock_sync.get_current_speed
+        network._send_clock_broadcast = sent.append
+        network._is_host = True
+        lobby._travel_saved_speed = 0                 # captured during the loading-screen pause
+        clock_sync.get_current_speed = lambda: 2
+        lobby._travel_restore_clock()
+        clock_sync.get_current_speed = lambda: None
+        lobby._travel_restore_clock()
+        check("travel: joiners get the host's live speed, not the loading pause", sent == [2, 0])
+        network._send_clock_broadcast, network._is_host, clock_sync.get_current_speed = real_bc, real_host, real_speed
+    finally:
+        network._notify, network._log = real_notify, real_log
+        services.client_manager = old_cm
+
+
 def part_b():
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     relay = subprocess.Popen([sys.executable, t.RELAY_PY, "--open", "--port", str(RELAY_PORT), "--status-port",
@@ -299,6 +341,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         run_peer(sys.argv[1])
         sys.exit(0)
+    part_notify_travel()
     part_a()
     part_b()
     print("FEATURES {} ({}/{})".format("PASS" if all(res) else "FAIL", sum(res), len(res)))

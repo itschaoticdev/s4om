@@ -359,18 +359,39 @@ def _start_relay_host():
     return True
 
 
+_pending_notifs = []          # (time, text) said before there was a Sim to show them on
+PENDING_NOTIF_MAX = 5
+PENDING_NOTIF_TTL = 600
+
+
+def _queue_notify(text):
+    """Main menu / loading screen: keep the message (e.g. the room code) and show it once
+    the player is in a lot, instead of dropping it."""
+    if any(t == text for _, t in _pending_notifs):
+        return
+    _pending_notifs.append((time.time(), text))
+    del _pending_notifs[:-PENDING_NOTIF_MAX]
+    _log("notify queued until in game: {}".format(text[:40]))
+
+
+def _flush_pending_notifs():
+    now = time.time()
+    items = [t for ts, t in _pending_notifs if now - ts <= PENDING_NOTIF_TTL]
+    del _pending_notifs[:]
+    for text in items:
+        _notify(text)
+
+
 def _notify(text):
     """游戏内弹通知（S4MP 同款: sim_info + distributor 直发）"""
     try:
         import services
-        client = services.client_manager().get_first_client()
-        if client is None:
-            _log("notify skipped: no client")
+        cm = services.client_manager()
+        client = cm.get_first_client() if cm is not None else None
+        if client is None or client.active_sim_info is None:
+            _queue_notify(text)
             return
         sim_info = client.active_sim_info
-        if sim_info is None:
-            _log("notify skipped: no active sim_info")
-            return
         from sims4.localization import LocalizationHelperTuning
         import ui.ui_dialog_notification as notif
         dialog = notif.UiDialogNotification.TunableFactory().default(
@@ -1089,6 +1110,7 @@ def _check_lot_status():
             # v9.22: 旅行进行中自动上报抵达（原实现只能手动 mp_travel_arrived，
             # 没人记得输 → 到达确认流程形同虚设）。非旅行时的进图仍走原逻辑。
             if in_lot:
+                _flush_pending_notifs()
                 try:
                     from multimod import lobby
                     lobby.auto_report_arrival()

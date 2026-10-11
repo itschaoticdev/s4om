@@ -1072,8 +1072,20 @@ def _travel_restore_clock():
     try:
         _cb = getattr(network, "_send_clock_broadcast", None)
         if _cb is not None:
-            _cb(_travel_saved_speed)
-            network._log("lobby: travel clock restored -> {}".format(_travel_saved_speed))
+            # The speed saved at zone change is often the loading screen's pause (0), which
+            # froze joiners after travel while the host kept playing. Once everyone has
+            # arrived the host's live speed is the truth; the saved one is only a fallback.
+            speed = _travel_saved_speed
+            if network._is_host:
+                try:
+                    from multimod import clock_sync
+                    sp = clock_sync.get_current_speed()
+                    if sp is not None:
+                        speed = int(sp)
+                except Exception:
+                    pass
+            _cb(speed)
+            network._log("lobby: travel clock restored -> {}".format(speed))
     except Exception as e:
         try:
             network._log("lobby: travel clock restore error: {}".format(e))
