@@ -66,6 +66,12 @@ def _zone_id():
 
 def _speed():
     try:
+        from multimod import menus
+        if menus.in_build_mode():
+            return None      # paused for build mode: not a speed to copy or correct
+    except Exception:
+        pass
+    try:
         from multimod import clock_sync
         s = clock_sync.get_current_speed()
         return int(s) if s is not None else None

@@ -33,6 +33,10 @@ from multimod import event_system  # noqa: F401  # v9.19: EventHook + tick (S4MP
 from multimod import core_hooks  # noqa: F401  # v9.19: on_tick hook (S4MP 借鉴)
 from multimod import desync_repair  # noqa: F401  # fork: registers mp_repair
 from multimod import party_games  # noqa: F401  # fork: registers mp_challenge
+from multimod import resync  # noqa: F401  # fork: registers mp_resync
+from multimod import menus  # noqa: F401  # fork: unpaused menus
+from multimod import dialog_router  # noqa: F401  # fork: pop-ups go to the Sim's player
+from multimod import online_setup  # noqa: F401  # fork: mp_online / mp_host_online / mp_join_online
 
 
 def _auto_apply_config():

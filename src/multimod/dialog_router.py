@@ -1,0 +1,245 @@
+# -*- coding: utf-8 -*-
+"""S4OM pop-up routing: a question about your Sim shows up on YOUR screen.
+
+The Sims 4 shows choice pop-ups (job offers, phone calls, "Sim wants to...", event
+invitations) on whichever PC's game raised them - often the host's, even when the pop-up
+is about another player's Sim. S4OM sends those pop-ups to the player who controls that
+Sim instead, and sends their answer back so it's applied where the event lives.
+
+How (decompiled ui/ui_dialog_service.py, ui/ui_dialog.py):
+  - UiDialogService.dialog_show(dialog, ...) is patched. If dialog.owner is a Sim another
+    player controls, the dialog stays registered (so it can still be answered) but isn't
+    shown here; dialog.build_msg() - the exact Dialog_pb2.UiDialogMessage the game would
+    display - is serialized and sent to that player.
+  - Their game displays it with a local id; UiDialogService.dialog_respond for that id is
+    patched to send the answer back, and the original PC calls dialog_respond(real id).
+  - If the owner's own game raised the same pop-up a moment ago (both PCs ran the event),
+    they don't see it twice - their answer is passed on to the other PC too.
+
+Who controls which Sim: the host learns it from each player's position/state messages
+and shares the map (sim_owners). Turn off with launcher config "route_popups": false.
+"""
+import base64
+import itertools
+import time
+
+from multimod import network
+
+DEDUPE_SECONDS = 30.0
+FAKE_ID_BASE = 0x7E000000
+
+_owners = {}               # sim_id -> player id (0 = host)
+_owners_sent = None
+_fake_ids = itertools.count(FAKE_ID_BASE)
+_shown_remote = {}         # our display id -> (origin pid, origin dialog id)
+_recent_local = {}         # text fingerprint -> (time, local dialog id)
+_linked = {}               # local dialog id -> [(origin pid, origin dialog id)] answered together
+_installed = False
+
+
+def enabled():
+    try:
+        return (network._load_launcher_config() or {}).get("route_popups", True) is not False
+    except Exception:
+        return True
+
+
+def in_session():
+    return bool(network._clients) if network._is_host else network._client_socket is not None
+
+
+# ---------- who controls which Sim ----------
+def note_owner(sim_id, pid):
+    """Host: called for every sim_pos / sim_state - the sender controls that Sim."""
+    try:
+        sim_id, pid = int(sim_id), int(pid)
+    except (TypeError, ValueError):
+        return
+    if _owners.get(sim_id) != pid:
+        _owners[sim_id] = pid
+
+
+def note_my_sim():
+    try:
+        from multimod import sync
+        sid = sync._get_my_sim_id()
+        if sid is not None and network._is_host:
+            note_owner(sid, 0)
+    except Exception:
+        pass
+
+
+def tick():
+    """Host: share the owner map when it changes."""
+    global _owners_sent
+    if not network._is_host or not network._clients:
+        return
+    note_my_sim()
+    snap = dict(_owners)
+    if snap != _owners_sent:
+        _owners_sent = snap
+        network._broadcast({"type": "sim_owners", "owners": {str(k): v for k, v in snap.items()}})
+
+
+def on_owners(data):
+    try:
+        _owners.clear()
+        _owners.update({int(k): int(v) for k, v in (data.get("owners") or {}).items()})
+    except Exception:
+        pass
+
+
+def owner_of(dialog):
+    try:
+        owner = dialog.owner
+        sid = int(getattr(owner, "sim_id", None) or getattr(owner, "id", 0))
+    except Exception:
+        return None
+    return _owners.get(sid)
+
+
+# ---------- sending ----------
+def _route(msg):
+    """Deliver a dialog_fwd / dialog_answer to player msg['to'] (through the host)."""
+    to = msg.get("to")
+    if network._is_host:
+        if to == 0:
+            handle(msg)
+            return
+        entry = network._clients.get(to)
+        if entry:
+            network._send_json(entry[0], msg)
+    elif network._client_socket is not None:
+        network._send_json(network._client_socket, msg)
+
+
+def handle(msg):
+    """Host relays messages for someone else; everyone handles their own."""
+    to = msg.get("to")
+    me = 0 if network._is_host else network._my_player_id
+    if to != me:
+        if network._is_host:
+            _route(msg)
+        return
+    if msg.get("type") == "dialog_fwd":
+        _show_forwarded(msg)
+    elif msg.get("type") == "dialog_answer":
+        _apply_answer(msg)
+
+
+def _fingerprint(msg_proto):
+    try:
+        return bytes(msg_proto.text.SerializeToString()) + bytes(msg_proto.title.SerializeToString())
+    except Exception:
+        return None
+
+
+def maybe_forward(service, dialog, kwargs):
+    """True when the dialog was sent to its owner instead of being shown here."""
+    if not (in_session() and enabled()):
+        return False
+    pid = owner_of(dialog)
+    me = 0 if network._is_host else network._my_player_id
+    if pid is None or pid == me:
+        return False
+    try:
+        if not dialog.has_responses():
+            return False
+        msg = dialog.build_msg(**kwargs)
+        service._active_dialogs[dialog.dialog_id] = dialog        # still answerable here
+        _route({"type": "dialog_fwd", "to": pid, "origin": me, "dialog_id": int(dialog.dialog_id),
+                "msg_type": int(dialog.DIALOG_MSG_TYPE),
+                "proto": base64.b64encode(msg.SerializeToString()).decode("ascii")})
+        network._log("popups: dialog {} about sim of player {} sent to them".format(dialog.dialog_id, pid))
+        return True
+    except Exception as e:
+        network._log("popups: forward failed, showing here: {}".format(e))
+        return False
+
+
+# ---------- receiving ----------
+def _show_forwarded(msg):
+    try:
+        from protocolbuffers import Dialog_pb2
+        from distributor.system import Distributor
+        proto = Dialog_pb2.UiDialogMessage()
+        proto.ParseFromString(base64.b64decode(msg["proto"]))
+    except Exception as e:
+        network._log("popups: can't read forwarded dialog: {}".format(e))
+        return
+    origin = (int(msg.get("origin", 0)), int(msg.get("dialog_id", 0)))
+    fp = _fingerprint(proto)
+    now = time.time()
+    hit = _recent_local.get(fp) if fp else None
+    if hit and now - hit[0] < DEDUPE_SECONDS:
+        _linked.setdefault(hit[1], []).append(origin)     # we're already asking this question
+        return
+    fake = next(_fake_ids)
+    _shown_remote[fake] = origin
+    proto.dialog_id = fake
+    Distributor.instance().add_event(int(msg.get("msg_type")), proto)
+
+
+def _apply_answer(msg):
+    try:
+        import services
+        services.ui_dialog_service().dialog_respond(int(msg["dialog_id"]), int(msg["response"]))
+        network._log("popups: answer {} applied to dialog {}".format(msg["response"], msg["dialog_id"]))
+    except Exception as e:
+        network._log("popups: applying answer failed: {}".format(e))
+
+
+def on_local_show(dialog, service, kwargs):
+    """Remember questions our own game asks (for de-duplication)."""
+    try:
+        fp = _fingerprint(dialog.build_msg(**kwargs))
+        if fp:
+            _recent_local[fp] = (time.time(), int(dialog.dialog_id))
+            for k in [k for k, v in _recent_local.items() if time.time() - v[0] > DEDUPE_SECONDS]:
+                del _recent_local[k]
+    except Exception:
+        pass
+
+
+def on_respond(dialog_id, response):
+    """True if this answer belonged to a forwarded pop-up (then it's sent back, not applied here)."""
+    origin = _shown_remote.pop(dialog_id, None)
+    if origin is not None:
+        _route({"type": "dialog_answer", "to": origin[0], "dialog_id": origin[1], "response": int(response)})
+        return True
+    for pid, did in _linked.pop(dialog_id, []):
+        _route({"type": "dialog_answer", "to": pid, "dialog_id": did, "response": int(response)})
+    return False
+
+
+def install():
+    global _installed
+    if _installed:
+        return True
+    try:
+        from ui.ui_dialog_service import UiDialogService
+    except Exception:
+        return False
+    orig_show, orig_respond = UiDialogService.dialog_show, UiDialogService.dialog_respond
+
+    def dialog_show(self, dialog, phone_ring_type, *args, **kwargs):
+        build_kwargs = {k: v for k, v in kwargs.items() if k not in ("auto_response", "caller_id", "immediate")}
+        if maybe_forward(self, dialog, build_kwargs):
+            return
+        if in_session() and getattr(dialog, "has_responses", lambda: False)():
+            on_local_show(dialog, self, build_kwargs)
+        return orig_show(self, dialog, phone_ring_type, *args, **kwargs)
+
+    def dialog_respond(self, dialog_id, response, *args, **kwargs):
+        if on_respond(dialog_id, response):
+            return True
+        return orig_respond(self, dialog_id, response, *args, **kwargs)
+
+    UiDialogService.dialog_show = dialog_show
+    UiDialogService.dialog_respond = dialog_respond
+    _installed = True
+    network._log("popups: routing installed")
+    return True
+
+
+install()

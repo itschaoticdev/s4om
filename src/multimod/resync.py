@@ -1,0 +1,221 @@
+# -*- coding: utf-8 -*-
+"""S4OM Quick Save Re-sync - how build mode (and other big changes) reach everyone.
+
+Walls, floors, rooms and terrain live in the game's C++ side and can't be copied over
+the network piece by piece. So for changes like that the host's game is saved and the
+save is sent to everyone:
+
+  1. host saves to its current slot (the game's own save, persistence.override_save_slot)
+  2. once the file is written, it's sent to every joiner (lobby's chunked transfer,
+     SHA-256 checked) and stored in a dedicated slot (SYNC_SLOT) - nobody's own saves
+     are touched
+  3. joiners get a message: load the host's save from the main menu - S4OM reconnects
+     them to the room automatically after it loads
+
+Automatic triggers (host): leaving build/buy mode after changes, a new Sim joining the
+household (birth, adoption). Manual: mp_resync, or the launcher's Re-sync button.
+Turn the build-mode trigger off with launcher config "resync_after_build": false.
+"""
+import os
+import threading
+import time
+
+try:
+    import sims4.commands
+except Exception:          # test stubs
+    sims4 = None
+
+from multimod import network
+
+SYNC_SLOT = "Slot_0000ff40.save"       # where joiners receive the host's save
+SAVE_TIMEOUT = 120.0
+COOLDOWN = 60.0                        # automatic triggers at most once a minute
+
+_phase = None                          # None | "saving" | "sending"
+_started = 0.0
+_file = None
+_old_sig = None
+_last_sig = None
+_reason = ""
+_display = ""
+_last_done = 0.0
+_hooks_installed = False
+_household_count = None
+
+
+def _saves_dir():
+    from multimod import lobby
+    return lobby.SAVES_DIR
+
+
+def _sig(path):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime, st.st_size)
+    except OSError:
+        return None
+
+
+def _current_slot():
+    """(slot_id, slot_name) of the save the host is playing, or (None, None)."""
+    try:
+        import services
+        slot = services.get_persistence_service().get_save_slot_proto_buff()
+        if slot is None:
+            return None, None
+        return int(slot.slot_id), str(slot.slot_name or "S4OM game")
+    except Exception as e:
+        network._log("resync: slot lookup failed: {}".format(e))
+        return None, None
+
+
+def _start_save(slot_id, slot_name):
+    import services
+    from services.persistence_service import SaveGameData
+    ps = services.get_persistence_service()
+    ps.save_using(ps.save_game_gen, SaveGameData(slot_id, slot_name, True, None),
+                  send_save_message=True, check_cooldown=False)
+
+
+def request(reason="sent their game to everyone", auto=False):
+    """Host: save and send the save to everyone. Returns (ok, message)."""
+    global _phase, _started, _file, _old_sig, _last_sig, _reason, _display
+    if not network._is_host:
+        return False, "Only the host can re-sync."
+    if not network._clients:
+        return False, "Nobody is connected yet."
+    if _phase is not None:
+        return False, "A re-sync is already running."
+    if auto and time.time() - _last_done < COOLDOWN:
+        return False, "Re-synced less than a minute ago."
+    slot_id, name = _current_slot()
+    if not slot_id:
+        return False, "Save your game once (Esc > Save As) so S4OM knows which save to send."
+    _file = "Slot_{:08x}.save".format(slot_id)
+    _old_sig = _sig(os.path.join(_saves_dir(), _file))
+    _last_sig = None
+    _reason, _display = reason, name
+    _phase, _started = "saving", time.time()
+    network._broadcast({"type": "resync_start", "reason": reason, "name": name})
+    network._notify("S4OM: saving and sending your game to everyone...")
+    try:
+        _start_save(slot_id, name)
+    except Exception as e:
+        _phase = None
+        return False, "Couldn't save the game: {}".format(e)
+    network._log("resync: saving slot {} '{}' ({})".format(_file, name, reason))
+    return True, "Re-sync started"
+
+
+def tick(now=None):
+    """Main thread: wait for the save file to be written, then send it on a worker thread."""
+    global _phase, _last_sig
+    _install_hooks()
+    _check_household()
+    if _phase != "saving":
+        return
+    now = now or time.time()
+    sig = _sig(os.path.join(_saves_dir(), _file))
+    if sig is not None and sig != _old_sig and sig == _last_sig:      # written and stable
+        _phase = "sending"
+        threading.Thread(target=_send, daemon=True).start()
+        return
+    _last_sig = sig
+    if now - _started > SAVE_TIMEOUT:
+        _phase = None
+        network._notify("S4OM: the save didn't finish in time - re-sync cancelled. Try again with mp_resync.")
+        network._broadcast({"type": "resync_failed"})
+
+
+def _send():
+    global _phase, _last_done
+    try:
+        from multimod import lobby
+        ok, desc = lobby.host_send_save_file(_file, save_as=SYNC_SLOT)
+        if ok:
+            network._broadcast({"type": "resync_ready", "reason": _reason, "name": _display, "file": SYNC_SLOT})
+            network._notify("S4OM: your game was sent - everyone is loading it now.")
+        else:
+            network._broadcast({"type": "resync_failed"})
+            network._notify("S4OM: couldn't send the save: {}".format(desc))
+    finally:
+        _phase = None
+        _last_done = time.time()
+
+
+# ---------- joiners ----------
+def on_start(data):
+    network._notify("S4OM: the host {} - receiving their game...".format(data.get("reason", "is re-syncing")))
+
+
+def on_ready(data):
+    name = data.get("name") or "the host's save"
+    network._notify(
+        "S4OM: the host {}. To see it: press Esc > Main Menu (no need to save), then Load Game and pick "
+        "'{}'. You'll rejoin the room automatically.".format(data.get("reason", "re-synced"), name))
+    network._log("resync: ready - load '{}' ({})".format(name, data.get("file")))
+
+
+def on_failed(data):
+    network._notify("S4OM: the host's re-sync didn't go through - keep playing, they can try again.")
+
+
+# ---------- automatic triggers (host) ----------
+def _cfg_on(key, default=True):
+    try:
+        v = (network._load_launcher_config() or {}).get(key, default)
+        return v is not False
+    except Exception:
+        return default
+
+
+def _on_build_buy_exit(*args, **kwargs):
+    if not network._is_host or not network._clients or not _cfg_on("resync_after_build"):
+        return
+    try:
+        import services
+        if not services.get_zone_manager().build_buy_zones_changed:
+            return           # looked around in build mode but changed nothing
+    except Exception:
+        pass
+    ok, msg = request("changed the lot in build mode", auto=True)
+    network._log("resync: build mode exit -> {}".format(msg))
+
+
+def _install_hooks():
+    global _hooks_installed
+    if _hooks_installed:
+        return
+    try:
+        import build_buy
+        build_buy.register_build_buy_exit_callback(_on_build_buy_exit)
+        _hooks_installed = True
+        network._log("resync: build mode hook installed")
+    except Exception:
+        pass
+
+
+def _check_household():
+    """A new Sim in the household (newborn, adoption) only exists on the host's PC -> re-sync."""
+    global _household_count
+    if not network._is_host:
+        return
+    try:
+        import services
+        hh = services.active_household()
+        n = len(list(hh.sim_info_gen())) if hh is not None else None
+    except Exception:
+        return
+    if n is None:
+        return
+    if _household_count is not None and n > _household_count and network._clients:
+        ok, msg = request("has a new Sim in the household", auto=True)
+        network._log("resync: household grew {} -> {}: {}".format(_household_count, n, msg))
+    _household_count = n
+
+
+if sims4 is not None:
+    @sims4.commands.Command('mp_resync', command_type=sims4.commands.CommandType.Live)
+    def mp_resync(_connection=None):
+        ok, msg = request()
+        sims4.commands.CheatOutput(_connection)(msg)

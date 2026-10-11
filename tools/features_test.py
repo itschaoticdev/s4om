@@ -1,0 +1,305 @@
+# -*- coding: utf-8 -*-
+"""Tests for: buy-mode object sync, Sim state sync (traits/careers/satisfaction), auto-solve
+needs, unpaused menus, pop-up routing, Quick Save Re-sync, in-game online setup.
+
+Part A: logic with game stubs.  Part B: real relay, host + 2 joiners - a pop-up raised on
+p1 about p2's Sim must reach p2 (through the host) and p2's answer must come back to p1;
+an object bought on p1 and Sim state from p2 must reach everyone.
+Run:  python tools/features_test.py
+"""
+import base64
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import two_process_test as t  # noqa: E402
+
+RELAY_PORT, STATUS_PORT = 18956, 18957
+ROOM = "FEATS1"
+res = []
+
+
+def check(name, ok):
+    res.append(bool(ok))
+    print("PASS" if ok else "FAIL", name)
+
+
+def part_a():
+    t._install_game_stubs()
+    sys.path.insert(0, t.SRC)
+    from multimod import network, buy_sync, sim_state_sync as ss, menus, dialog_router as dr, resync, online_setup
+    logs = []
+    network._log = logs.append
+    network._notify = logs.append
+
+    # --- buy mode diff
+    prev = {1: (0, 0, 0, 0, 0, 10), 2: (1, 0, 1, 0, 0, 11)}
+    cur = {1: (0, 0, 0, 1.0, 0, 10), 3: (5, 0, 5, 0, 0, 12)}
+    ev = sorted((k, o) for k, o, _ in buy_sync.diff(prev, cur))
+    check("buy: rotate / new / deleted detected", ev == [("del", 2), ("new", 3), ("pos", 1)])
+    check("buy: first poll is baseline, not purchases", buy_sync.diff({}, cur, baseline_done=False) == [])
+
+    # object_new from another player -> created, id mapped, later move finds it
+    made = []
+
+    class Obj:
+        def __init__(self, oid):
+            self.id, self.location, self.destroyed = oid, None, False
+
+        def destroy(self, **kw):
+            self.destroyed = True
+    store = {}
+
+    def create_object(def_id):
+        o = Obj(9000 + len(made))
+        made.append((def_id, o))
+        store[o.id] = o
+        return o
+    sys.modules["objects"] = types.ModuleType("objects")
+    sys.modules["objects.system"] = types.SimpleNamespace(create_object=create_object)
+    sys.modules["build_buy"] = types.SimpleNamespace(add_object_to_buildbuy_system=lambda oid: None)
+    sys.modules["services"].object_manager = lambda: types.SimpleNamespace(get=store.get)
+    buy_sync._location = lambda *a: ("loc",) + a
+    buy_sync._obj_state = lambda o: (0, 0, 0, 0, 0, 0)
+    buy_sync.process_message({"type": "object_new", "obj_id": 555, "def_id": 77, "x": 1, "y": 0, "z": 2, "rot": 0.5, "level": 1})
+    check("buy: bought object created here", made and made[0][0] == 77 and buy_sync._remote_ids.get(555) == 9000)
+    buy_sync.process_message({"type": "object_pos", "obj_id": 555, "x": 3, "y": 0, "z": 4, "rot": 0, "level": 0})
+    check("buy: later move of that object maps to our copy", store[9000].location[1:3] == (3.0, 0.0))
+    check("buy: our copy reported under the sender's id", buy_sync._wire_id(9000) == 555)
+    buy_sync.process_message({"type": "object_del", "obj_id": 555})
+    check("buy: sold object removed here", store[9000].destroyed and 555 not in buy_sync._remote_ids)
+
+    # --- sim state plan
+    local = {"traits": [1, 2, 3], "careers": [[100, 2]], "sat": 500}
+    remote = {"traits": [2, 3, 4], "careers": [[100, 4], [200, 1]], "sat": 1500}
+    p = ss.plan(local, remote)
+    check("traits: add new, remove dropped", p["add_traits"] == [4] and p["remove_traits"] == [1])
+    check("careers: join new, promote existing", p["join"] == [(200, 1)] and p["level"] == [(100, 2)] and p["quit"] == [])
+    check("satisfaction: delta", p["sat_delta"] == 1000)
+    p = ss.plan(local, {"traits": [1, 2, 3], "careers": [], "sat": 500})
+    check("careers: quit", p["quit"] == [100] and not p["add_traits"])
+
+    class Stat:
+        def __init__(self, v):
+            self.v = v
+
+        def get_value(self):
+            return self.v
+
+        def set_value(self, v):
+            self.v = v
+    motive_hunger = type("motive_Hunger", (Stat,), {})(-80)
+    motive_fun = type("motive_Fun", (Stat,), {})(10)
+    skill = type("statistic_Skill_Cooking", (Stat,), {})(-90)
+    si = types.SimpleNamespace(commodity_tracker=[motive_hunger, motive_fun, skill])
+    check("auto needs: only low motives topped up", ss.top_up(si) == 1 and motive_hunger.v == ss.NEED_REFILL
+          and motive_fun.v == 10 and skill.v == -90)
+
+    # --- unpaused menus
+    network._is_host, network._clients = True, {1: (None, None)}
+    network._load_launcher_config = lambda: {}
+    check("menus: menu pause skipped in a session", menus.should_skip(0, 1, "Layout Manager Set Modal Visible"))
+    check("menus: dialog pause skipped", menus.should_skip(0, 1, "Dialog Manager Set Dialog Visible"))
+    check("menus: build mode still pauses", not menus.should_skip(0, 1, "Build Buy"))
+    check("menus: player's own pause button works", not menus.should_skip(0, 2, "From Command"))
+    network._clients = {}
+    check("menus: alone -> normal pausing", not menus.should_skip(0, 1, "Layout Manager Set Modal Visible"))
+    network._clients = {1: (None, None)}
+    network._load_launcher_config = lambda: {"unpaused_menus": False}
+    check("menus: option off -> normal pausing", not menus.should_skip(0, 1, "Layout Manager Set Modal Visible"))
+    network._load_launcher_config = lambda: {}
+
+    # --- online setup
+    d = tempfile.mkdtemp()
+    network.LAUNCHER_CONFIG_PATH = os.path.join(d, "cfg.json")
+    network._load_launcher_config = lambda: json.load(open(network.LAUNCHER_CONFIG_PATH)) if os.path.exists(network.LAUNCHER_CONFIG_PATH) else None
+    ok, msg = online_setup.host_online()
+    check("online: hosting without token refused", not ok and "mp_online" in msg)
+    ok, msg = online_setup.set_token("abc", "us")
+    check("online: short token refused", not ok)
+    ok, msg = online_setup.set_token("kody-1234567890", "eu")
+    cfg = json.load(open(network.LAUNCHER_CONFIG_PATH))
+    check("online: token + EU relay saved", ok and cfg["relay"] == "relay-eu.s4om.gg:7656" and cfg["relay_token"] == "kody-1234567890")
+    network._apply_launcher_config = lambda: (True, "ok")
+    ok, msg = online_setup.host_online()
+    cfg = json.load(open(network.LAUNCHER_CONFIG_PATH))
+    check("online: host writes host mode + room code", ok and cfg["mode"] == "host" and len(cfg["room_code"]) == 6 and cfg["room_code"] in msg)
+    online_setup.find_region = lambda code: "us"
+    ok, msg = online_setup.join_online("abc123")
+    cfg = json.load(open(network.LAUNCHER_CONFIG_PATH))
+    check("online: join finds the room's server", ok and cfg["mode"] == "join" and cfg["room_code"] == "ABC123" and cfg["region"] == "us")
+    network._load_launcher_config = lambda: {}
+
+    # --- re-sync
+    sent, saves = [], []
+    network._broadcast = lambda m, **kw: sent.append(m)
+    saves_dir = tempfile.mkdtemp()
+    from multimod import lobby
+    lobby.SAVES_DIR = saves_dir
+    path = os.path.join(saves_dir, "Slot_00000003.save")
+    open(path, "wb").write(b"old")
+    resync._current_slot = lambda: (3, "Willow Creek")
+    resync._start_save = lambda sid, name: saves.append((sid, name))
+    shared = []
+    lobby.host_send_save_file = lambda fn, save_as=None: (shared.append((fn, save_as)) or True, "ok")
+    network._clients = {}
+    ok, msg = resync.request()
+    check("resync: nobody connected -> nothing to do", not ok)
+    network._clients = {1: (None, None)}
+    ok, msg = resync.request()
+    check("resync: saves the host's slot", ok and saves == [(3, "Willow Creek")] and resync._phase == "saving")
+    resync.tick()
+    check("resync: waits for the save to be written", resync._phase == "saving")
+    time.sleep(0.05)
+    open(path, "wb").write(b"new save data")
+    resync.tick()
+    resync.tick()
+    for _ in range(50):
+        if resync._phase is None:
+            break
+        time.sleep(0.02)
+    check("resync: sent to joiners in the S4OM sync slot", shared == [("Slot_00000003.save", resync.SYNC_SLOT)])
+    check("resync: joiners told what to load", any(m.get("type") == "resync_ready" and m.get("name") == "Willow Creek" for m in sent))
+    ok, msg = resync.request(auto=True)
+    check("resync: automatic triggers rate-limited", not ok)
+
+    # --- pop-up routing (single process: host forwards about p2's Sim)
+    network._is_host, network._my_player_id = True, 0
+    out = []
+    network._clients = {2: ("sock2", None)}
+    network._send_json = lambda sock, m, **kw: out.append((sock, m))
+    dr._owners.clear()
+    dr.note_owner(222, 2)
+
+    class Msg:
+        def SerializeToString(self):
+            return b"PROTO"
+
+    class Dialog:
+        dialog_id, DIALOG_MSG_TYPE = 4321, 99
+        owner = types.SimpleNamespace(sim_id=222)
+
+        def has_responses(self):
+            return True
+
+        def build_msg(self, **kw):
+            return Msg()
+    svc = types.SimpleNamespace(_active_dialogs={})
+    check("popups: dialog about p2's Sim not shown on host", dr.maybe_forward(svc, Dialog(), {}))
+    check("popups: still answerable on host", 4321 in svc._active_dialogs)
+    fwd = out[-1][1] if out else {}
+    check("popups: sent to p2", out and out[-1][0] == "sock2" and fwd["to"] == 2 and base64.b64decode(fwd["proto"]) == b"PROTO")
+    mine = Dialog()
+    mine.owner = types.SimpleNamespace(sim_id=111)
+    dr.note_owner(111, 0)
+    check("popups: host's own Sim -> shown on host", not dr.maybe_forward(svc, mine, {}))
+    answered = []
+    sys.modules["services"].ui_dialog_service = lambda: types.SimpleNamespace(
+        dialog_respond=lambda did, r: answered.append((did, r)))
+    dr.handle({"type": "dialog_answer", "to": 0, "dialog_id": 4321, "response": 1})
+    check("popups: p2's answer applied on host", answered == [(4321, 1)])
+    dr._shown_remote[7] = (1, 55)
+    out.clear()
+    network._clients = {1: ("sock1", None)}
+    check("popups: answering a forwarded pop-up sends it back", dr.on_respond(7, 2) and out[-1][1]["to"] == 1
+          and out[-1][1]["dialog_id"] == 55 and out[-1][1]["response"] == 2)
+    network._load_launcher_config = lambda: {"route_popups": False}
+    check("popups: option off -> shown where raised", not dr.maybe_forward(svc, Dialog(), {}))
+    network._load_launcher_config = lambda: {}
+
+
+def run_peer(role):
+    t._install_game_stubs()
+    sys.path.insert(0, t.SRC)
+    from multimod import network, lobby, dialog_router as dr, sim_state_sync as ss, buy_sync
+    log, got = [], {"fwd": [], "answer": [], "obj": [], "state": [], "owners": None}
+    network._log = lambda m: log.append(str(m))
+    network._notify = lambda m: None
+    network._ensure_alarm = lambda: None
+    network._load_launcher_config = lambda: {"name": role, "password": "", "relay": "127.0.0.1:%d" % RELAY_PORT}
+    lobby.is_travel_active = lambda: False
+    dr._show_forwarded = lambda m: (got["fwd"].append(m["dialog_id"]), dr._shown_remote.__setitem__(900, (m["origin"], m["dialog_id"])))
+    dr._apply_answer = lambda m: got["answer"].append((m["dialog_id"], m["response"]))
+    buy_sync.process_message = lambda d: got["obj"].append((d["type"], d["obj_id"]))
+    ss.process_message = lambda d: got["state"].append(d["sim_id"])
+    my_sim = {"host": 100, "p1": 101, "p2": 102}[role]
+    if role == "host":
+        network._is_host, network._my_player_id = True, 0
+        lobby.ROOM_CODE = ROOM
+        network._start_relay_host()
+        time.sleep(1.5)
+    else:
+        time.sleep(2.0)
+        network._is_host = False
+        ok, desc = network._join_via_relay(ROOM)
+        assert ok, desc
+    start = time.time()
+    phase = 0
+    while time.time() < start + 16:
+        network._process_incoming()
+        network._desync_tick()
+        el = time.time() - start
+        if role != "host" and phase == 0 and el > 3:
+            phase = 1      # everyone announces their Sim (host learns who controls what)
+            network._send_json(network._client_socket, {"type": "sim_pos", "sim_id": my_sim, "position": [0, 0, 0], "seq": 1})
+        if role == "p2" and phase == 1 and el > 4:
+            phase = 2
+            network._send_json(network._client_socket, {"type": "sim_state", "sim_id": 102, "traits": [5], "careers": [], "sat": 10})
+        if role == "p1" and phase == 1 and el > 6 and 102 in dr._owners:
+            phase = 2      # p1's game raises a pop-up about p2's Sim
+            network._send_json(network._client_socket, {"type": "object_new", "obj_id": 77, "def_id": 5, "x": 0, "y": 0, "z": 0, "rot": 0, "level": 0})
+            dr._route({"type": "dialog_fwd", "to": dr._owners[102], "origin": network._my_player_id, "dialog_id": 4242,
+                       "msg_type": 1, "proto": base64.b64encode(b"x").decode()})
+        if role == "p2" and phase == 2 and got["fwd"]:
+            phase = 3      # p2 answers
+            dr.on_respond(900, 3)
+        time.sleep(0.03)
+    got["owners"] = {str(k): v for k, v in dr._owners.items()}
+    got["pid"] = network._my_player_id
+    print("RESULT " + json.dumps({"role": role, "got": got, "errors": [l for l in log if "err" in l.lower()][:5]}))
+
+
+def part_b():
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    relay = subprocess.Popen([sys.executable, t.RELAY_PY, "--open", "--port", str(RELAY_PORT), "--status-port",
+                              str(STATUS_PORT), "--bind", "127.0.0.1", "--log", os.devnull],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    while relay.stdout.readline().strip() != b"READY":
+        pass
+    try:
+        procs = {r: subprocess.Popen([sys.executable, __file__, r], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+                 for r in ("host", "p1", "p2")}
+        out = {}
+        for r, p in procs.items():
+            txt = p.communicate(timeout=90)[0].decode("utf-8", "replace")
+            line = [l for l in txt.splitlines() if l.startswith("RESULT ")]
+            out[r] = json.loads(line[-1][7:]) if line else {"error": txt[-1500:]}
+    finally:
+        relay.kill()
+    for r in out:
+        if "error" in out[r]:
+            print(out[r]["error"])
+    h, p1, p2 = (out[r].get("got", {}) for r in ("host", "p1", "p2"))
+    check("net: host knows who controls each Sim", h.get("owners", {}).get("101") == p1.get("pid") and
+          h.get("owners", {}).get("102") == p2.get("pid"))
+    check("net: owner map shared with joiners", p1.get("owners", {}).get("102") == p2.get("pid"))
+    check("net: p1's pop-up about p2's Sim reached p2 (via host)", p2.get("fwd") == [4242] and not h.get("fwd"))
+    check("net: p2's answer reached p1", p1.get("answer") == [[4242, 3]])
+    check("net: object bought on p1 reached host and p2", ["object_new", 77] in h.get("obj", []) and ["object_new", 77] in p2.get("obj", []))
+    check("net: p2's Sim state reached host and p1", 102 in h.get("state", []) and 102 in p1.get("state", []))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        run_peer(sys.argv[1])
+        sys.exit(0)
+    part_a()
+    part_b()
+    print("FEATURES {} ({}/{})".format("PASS" if all(res) else "FAIL", sum(res), len(res)))
+    sys.exit(0 if all(res) else 1)

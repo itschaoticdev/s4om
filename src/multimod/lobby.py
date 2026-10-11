@@ -396,7 +396,7 @@ def _pick_latest_save():
         return None
 
 
-def host_send_save_file(filename):
+def host_send_save_file(filename, save_as=None):
     """房主发送存档文件给所有客户端（base64 分块）
 
     filename: Saves 目录下的文件名，如 Slot_00000001.save
@@ -406,6 +406,7 @@ def host_send_save_file(filename):
         import base64
         import hashlib
         path = os.path.join(SAVES_DIR, filename)
+        out_name = save_as or filename      # fork: re-sync stores it in its own slot on joiners
         if not os.path.exists(path):
             return False, 'Save not found: {}'.format(path)
         with open(path, "rb") as f:
@@ -421,7 +422,7 @@ def host_send_save_file(filename):
             chunk = b64[i * SAVE_CHUNK_SIZE:(i + 1) * SAVE_CHUNK_SIZE]
             network._broadcast({
                 "type": "save_chunk",
-                "filename": filename,
+                "filename": out_name,
                 "index": i,
                 "total": total_chunks,
                 "data": chunk,
@@ -429,7 +430,7 @@ def host_send_save_file(filename):
             })
         network._broadcast({
             "type": "save_chunk_done",
-            "filename": filename,
+            "filename": out_name,
             "total_bytes": len(raw),
             "sha256": file_sha,
         })

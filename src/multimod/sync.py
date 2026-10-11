@@ -464,7 +464,7 @@ def mp_sync(_connection=None):
     except Exception as e:
         network._log("mood auto start error: {}".format(e))
     # v9.17: 位置同步启动时自动带起 交互/背包/关系/Buy 同步
-    for _mod_name in ("interaction_sync", "inventory_sync", "relationship_sync", "buy_sync"):
+    for _mod_name in ("interaction_sync", "inventory_sync", "relationship_sync", "buy_sync", "money_sync"):
         try:
             mod = __import__("multimod." + _mod_name, fromlist=[_mod_name])
             if hasattr(mod, "start"):

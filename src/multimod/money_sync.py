@@ -131,6 +131,18 @@ def mp_money(funds=None, _connection=None):
             network._log("mp_money error: {}".format(e))
 
 
+def start():
+    """fork: started with position sync - money cheats/purchases on a joiner's PC used to
+    never reach the host, and desync repair then put the old amount back."""
+    global _running, _last_funds
+    if _running:
+        return
+    _running = True
+    _last_funds = None
+    import threading
+    threading.Thread(target=_money_loop, daemon=True).start()
+
+
 # ============ v9.17: 登录快照支持 ============
 def collect_snapshot():
     """返回当前家庭资金（快照用，None=获取失败）"""

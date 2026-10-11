@@ -131,13 +131,14 @@ HOST_ONLY_TYPES = frozenset([
     "version_mismatch", "join_rejected", "world_snapshot",
     "travel_follow", "state_check", "obj_list",
     "challenge_start", "challenge_update", "challenge_end",
+    "resync_start", "resync_ready", "resync_failed", "sim_owners",
 ])
 
 # fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
 # every other joiner - before this, in rooms of 3+ joiners never saw each other move.
 PEER_RELAY_TYPES = frozenset([
     "sim_pos", "mood", "interaction", "inventory", "relationship", "object_pos",
-    "stats_sync", "money_sync",
+    "stats_sync", "money_sync", "object_new", "object_del", "sim_state",
 ])
 
 # v9.12: 协议版本协商（研究: MCP handshake / QUIC RFC 9368 兼容协商）
@@ -430,6 +431,23 @@ def _process_incoming():
                 continue
             if _is_host and sender_pid not in (None, 0) and mtype in PEER_RELAY_TYPES:
                 _broadcast(data, exclude=sender_pid)
+                if mtype in ("sim_pos", "sim_state"):
+                    try:
+                        from multimod import dialog_router
+                        dialog_router.note_owner(data.get("sim_id"), sender_pid)
+                    except Exception:
+                        pass
+            if mtype in ("dialog_fwd", "dialog_answer", "sim_owners"):
+                # fork: pop-ups go to the player whose Sim they're about (dialog_router.py)
+                try:
+                    from multimod import dialog_router
+                    if mtype == "sim_owners":
+                        dialog_router.on_owners(data)
+                    else:
+                        dialog_router.handle(data)
+                except Exception as e:
+                    _log("popup routing err: {}".format(e))
+                continue
             if mtype == "chat":
                 # fork: host stamps the real sender name (clients sent "me") and
                 # relays to the other clients - previously a client's chat only
@@ -551,7 +569,14 @@ def _process_incoming():
                     relationship_sync.process_message(data)
                 except Exception as e:
                     _log("relationship sync err: {}".format(e))
-            elif mtype == "object_pos":
+            elif mtype == "sim_state":
+                # fork: traits / careers / satisfaction points (sim_state_sync.py)
+                try:
+                    from multimod import sim_state_sync
+                    sim_state_sync.process_message(data)
+                except Exception as e:
+                    _log("sim_state err: {}".format(e))
+            elif mtype in ("object_pos", "object_new", "object_del"):
                 # v9.17: Buy 家具同步（阶段 5 后半——家具放置/旋转/移动）
                 # (竞品 S4MP/SimSync 均确认 buy mode 可同步、build mode 不做)
                 try:
@@ -559,6 +584,14 @@ def _process_incoming():
                     buy_sync.process_message(data)
                 except Exception as e:
                     _log("buy_sync err: {}".format(e))
+            elif mtype in ("resync_start", "resync_ready", "resync_failed"):
+                # fork: Quick Save Re-sync (resync.py) - build mode, newborns, big changes
+                try:
+                    from multimod import resync
+                    {"resync_start": resync.on_start, "resync_ready": resync.on_ready,
+                     "resync_failed": resync.on_failed}[mtype](data)
+                except Exception as e:
+                    _log("resync err: {}".format(e))
             elif mtype in ("challenge_start", "challenge_update", "challenge_end", "challenge_progress"):
                 # fork: party games / shared challenges (party_games.py)
                 try:
@@ -780,7 +813,9 @@ def _periodic_state_refresh():
         return
     _last_state_refresh = now
     try:
-        from multimod import clock_sync
+        from multimod import clock_sync, menus
+        if menus.in_build_mode():
+            return      # the host's build-mode pause is theirs alone - don't pause everyone
         speed = clock_sync.get_current_speed()
         if speed is not None:
             _send_clock_broadcast(speed)
@@ -899,6 +934,21 @@ def _desync_tick():
         party_games.tick()
     except Exception as e:
         _log("party game tick error: {}".format(e))
+    try:
+        from multimod import resync
+        resync.tick()
+    except Exception as e:
+        _log("resync tick error: {}".format(e))
+    try:
+        from multimod import sim_state_sync
+        sim_state_sync.tick()
+    except Exception as e:
+        _log("sim_state tick error: {}".format(e))
+    try:
+        from multimod import dialog_router
+        dialog_router.tick()
+    except Exception as e:
+        _log("popup tick error: {}".format(e))
 
 
 # ============ M3d 增强: 心跳检查（主机侧，每 500ms 由 alarm 调用） ============
@@ -963,6 +1013,11 @@ def _check_launcher_cmd():
             # v9.22: 启动器"共同旅行"按钮 → 房主发起旅行同步
             from multimod import lobby
             lobby.host_start_travel()
+        elif cmd == "mp_resync":
+            from multimod import resync
+            ok, msg = resync.request()
+            if not ok:
+                _notify("S4OM: " + msg)
         elif cmd in ("mp_challenge", "mp_challenge_stop"):
             # fork: launcher "Party games" panel
             from multimod import party_games

@@ -342,23 +342,14 @@ def _mk_obj(oid, x, y, z, rot=0):
     o.location = FakeLoc((x, y, z))
     return o
 
-ob1 = _mk_obj(10, 1.0, 2.0, 3.0)
-setup_services(sims=[], objs=[ob1])
-state = buy_sync._obj_state(ob1)
-check('D1 提取对象位置', state == (1.0, 2.0, 3.0, 0.0), str(state))
-# 移动阈值：小移动不广播
-check('D2 小移动不触发', not buy_sync._moved((1.0, 2.0, 3.0, 0.0), (1.01, 2.0, 3.0, 0.0)))
-check('D3 大移动触发', buy_sync._moved((1.0, 2.0, 3.0, 0.0), (2.5, 2.0, 3.0, 0.0)))
-# 广播
-SENT.clear()
-buy_sync._broadcast(10, (1.0, 2.0, 3.0, 0.5))
-check('D4 广播 object_pos', len(SENT) == 1 and SENT[0][1]["type"] == "object_pos" and SENT[0][1]["obj_id"] == 10)
-# 应用
-ob2 = _mk_obj(20, 0, 0, 0)
-setup_services(sims=[], objs=[ob2])
-buy_sync.process_message({"obj_id": 20, "x": 5.0, "y": 6.0, "z": 7.0, "rot": 1.0})
-check('D5 对端对象被移动', ob2.location._xyz == (5.0, 6.0, 7.0), str(ob2.location._xyz))
-check('D6 对端对象被旋转', ob2.rotation == 1.0, str(ob2.rotation))
+# fork: buy_sync was rewritten (real rotation API, purchases, deletes, id mapping) -
+# object creation/apply paths are covered by tools/features_test.py. Thresholds still apply:
+check('D2 small move ignored', not buy_sync._moved((1.0, 2.0, 3.0, 0.0), (1.01, 2.0, 3.0, 0.0)))
+check('D3 big move sent', buy_sync._moved((1.0, 2.0, 3.0, 0.0), (2.5, 2.0, 3.0, 0.0)))
+check('D4 rotation sent', buy_sync._moved((1.0, 2.0, 3.0, 0.0), (1.0, 2.0, 3.0, 0.5)))
+check('D5 floor change sent', buy_sync._moved((1, 2, 3, 0, 0, 9), (1, 2, 3, 0, 1, 9)))
+ev = buy_sync.diff({1: (0, 0, 0, 0, 0, 5)}, {1: (3, 0, 0, 0, 0, 5), 2: (0, 0, 0, 0, 0, 6)})
+check('D6 diff: move + purchase', sorted((k, o) for k, o, _ in ev) == [("new", 2), ("pos", 1)])
 
 # ============ E: 消息分发冒烟（network._process_incoming） ============
 print()

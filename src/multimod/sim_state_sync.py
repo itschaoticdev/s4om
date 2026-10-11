@@ -1,0 +1,193 @@
+# -*- coding: utf-8 -*-
+"""S4OM Sim state sync: traits, careers and satisfaction points - plus auto-solve needs.
+
+Each player owns their own Sim. Every few seconds the mod reads that Sim's
+  - traits that matter to gameplay: personality, reward-store traits, aspiration,
+    lifestyles, likes/dislikes, fears, child rewards (traits.trait_type.TraitType)
+  - careers and the level in each (career_tracker.careers -> career.user_level)
+  - satisfaction points (rewards store currency)
+and when anything changed, sends the full set. Everyone else applies it to that Sim on
+their PC (the host forwards it to other joiners). Cheats that change these
+(traits.equip_trait, careers.promote, sims.give_satisfaction_points, ...) sync the same way,
+because the result is what's sent, not the command.
+
+Auto-solve needs (launcher option "auto_needs", host only): Sims whose player isn't at
+their PC, or household Sims nobody controls, get their needs topped up when they get low,
+so nobody comes back to a starving Sim.
+"""
+import time
+
+from multimod import network
+
+SYNC_TRAIT_TYPES = (0, 1, 6, 21, 22, 23, 29, 36)   # PERSONALITY GAMEPLAY ASPIRATION LIFESTYLE LIKE DISLIKE FEAR CHILD_REWARD
+SEND_EVERY = 3.0
+NEEDS_EVERY = 10.0
+NEED_LOW, NEED_REFILL = -40.0, 30.0               # motive commodities run -100..100
+
+_last_sent = None
+_last_read = 0.0
+_last_needs = 0.0
+_applying = False
+
+
+# ---------- reading ----------
+def _my_sim_info():
+    try:
+        from multimod import sync
+        sim = sync._get_active_sim()
+        return sim.sim_info if sim is not None else None
+    except Exception:
+        return None
+
+
+def read_state(si):
+    traits = []
+    try:
+        for t in si.trait_tracker.equipped_traits:
+            if int(getattr(t, "trait_type", -1)) in SYNC_TRAIT_TYPES:
+                traits.append(int(t.guid64))
+    except Exception:
+        pass
+    careers = []
+    try:
+        for c in si.career_tracker.careers.values():
+            careers.append([int(c.guid64), int(c.user_level)])
+    except Exception:
+        pass
+    try:
+        sat = int(si.get_satisfaction_points())
+    except Exception:
+        sat = None
+    return {"traits": sorted(traits), "careers": sorted(careers), "sat": sat}
+
+
+def tick(now=None):
+    """Main thread: send our Sim's state when it changed; host: auto-solve needs."""
+    global _last_sent, _last_read
+    now = now or time.time()
+    if now - _last_read >= SEND_EVERY and _session():
+        _last_read = now
+        si = _my_sim_info()
+        if si is not None:
+            state = read_state(si)
+            if state != _last_sent:
+                _last_sent = state
+                msg = dict(state, type="sim_state", sim_id=int(si.id), ts=now)
+                if network._is_host:
+                    network._broadcast(msg)
+                elif network._client_socket is not None:
+                    network._send_json(network._client_socket, msg)
+    _auto_needs(now)
+
+
+def _session():
+    return bool(network._clients) if network._is_host else network._client_socket is not None
+
+
+# ---------- applying ----------
+def _manager(kind):
+    import services
+    import sims4.resources
+    return services.get_instance_manager(getattr(sims4.resources.Types, kind))
+
+
+def plan(local, remote):
+    """What to change locally to match `remote`. Pure - tested without the game."""
+    lt, rt = set(local["traits"]), set(remote.get("traits") or [])
+    lc = {g: lvl for g, lvl in local["careers"]}
+    rc = {int(g): int(lvl) for g, lvl in (remote.get("careers") or [])}
+    out = {"add_traits": sorted(rt - lt), "remove_traits": sorted(lt - rt),
+           "join": sorted((g, l) for g, l in rc.items() if g not in lc),
+           "quit": sorted(g for g in lc if g not in rc),
+           "level": sorted((g, rc[g] - lc[g]) for g in rc if g in lc and rc[g] != lc[g]),
+           "sat_delta": 0}
+    if isinstance(remote.get("sat"), int) and isinstance(local.get("sat"), int):
+        out["sat_delta"] = remote["sat"] - local["sat"]
+    return out
+
+
+def process_message(data):
+    global _applying
+    try:
+        import services
+        si = services.sim_info_manager().get(int(data.get("sim_id", 0)))
+    except Exception:
+        return
+    if si is None:
+        return
+    mine = _my_sim_info()
+    if mine is not None and int(mine.id) == int(si.id):
+        return                     # nobody else decides about our own Sim
+    p = plan(read_state(si), data)
+    _applying = True
+    try:
+        traits = _manager("TRAIT")
+        for g in p["remove_traits"]:
+            t = traits.get(g)
+            if t is not None:
+                si.remove_trait(t)
+        for g in p["add_traits"]:
+            t = traits.get(g)
+            if t is not None:
+                si.add_trait(t)
+        careers = _manager("CAREER")
+        for g, lvl in p["join"]:
+            ct = careers.get(g)
+            if ct is not None:
+                si.career_tracker.add_career(ct(si), show_confirmation_dialog=False, user_level_override=max(1, lvl),
+                                             give_skipped_rewards=False, show_join_msg=False,
+                                             show_icon_override_picker=False)
+        for g in p["quit"]:
+            si.career_tracker.remove_career(g, post_quit_msg=False)
+        for g, diff in p["level"]:
+            c = si.career_tracker.careers.get(g)
+            if c is not None:
+                (c.promote(levels_to_promote=diff) if diff > 0 else c.demote(levels_to_demote=-diff))
+        if p["sat_delta"]:
+            si.apply_satisfaction_points_delta(p["sat_delta"], "S4OM sync")
+        changed = [k for k, v in p.items() if v]
+        if changed:
+            network._log("sim_state: sim {} synced {}".format(si.id, ", ".join(changed)))
+    except Exception as e:
+        network._log("sim_state apply error: {}".format(e))
+    finally:
+        _applying = False
+
+
+# ---------- auto-solve needs (host) ----------
+def _auto_needs(now):
+    global _last_needs
+    if not network._is_host or now - _last_needs < NEEDS_EVERY:
+        return
+    _last_needs = now
+    try:
+        if (network._load_launcher_config() or {}).get("auto_needs", False) is not True:
+            return
+        import services
+        hh = services.active_household()
+        mine = _my_sim_info()
+        for si in (hh.sim_info_gen() if hh is not None else ()):
+            if mine is not None and si.id == mine.id:
+                continue           # the host looks after their own Sim
+            top_up(si)
+    except Exception as e:
+        network._log("auto needs error: {}".format(e))
+
+
+def top_up(si, low=NEED_LOW, refill=NEED_REFILL):
+    """Raise motives (hunger, energy, bladder, hygiene, fun, social...) that dropped below `low`."""
+    fixed = 0
+    tracker = getattr(si, "commodity_tracker", None)
+    if tracker is None:
+        return 0
+    for stat in list(tracker):
+        name = type(stat).__name__.lower()
+        if not name.startswith("motive_") and "_motive_" not in name:
+            continue
+        try:
+            if stat.get_value() < low:
+                stat.set_value(refill)
+                fixed += 1
+        except Exception:
+            continue
+    return fixed
