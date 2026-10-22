@@ -125,3 +125,15 @@ if sims4 is not None:
         out = sims4.commands.CheatOutput(_connection)
         for line in report():
             out(line)
+
+    @sims4.commands.Command('mp_client', command_type=sims4.commands.CommandType.Live)
+    def mp_client(*args, _connection=None):
+        """Send a command to the game engine's own console (for finding the load-save / place-lot commands)."""
+        out = sims4.commands.CheatOutput(_connection)
+        cmd = " ".join(str(a) for a in args).strip()
+        if not cmd:
+            out("usage: mp_client <engine command>")
+            return
+        sims4.commands.client_cheat(cmd, _connection)
+        network._log("mp_client: sent '{}'".format(cmd))
+        out("sent to engine: " + cmd)

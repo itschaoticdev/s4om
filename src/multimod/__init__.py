@@ -34,12 +34,18 @@ from multimod import core_hooks  # noqa: F401  # v9.19: on_tick hook (S4MP å€Ÿé‰
 from multimod import desync_repair  # noqa: F401  # fork: registers mp_repair
 from multimod import party_games  # noqa: F401  # fork: registers mp_challenge
 from multimod import resync  # noqa: F401  # fork: registers mp_resync
+from multimod import lot_share  # noqa: F401  # fork: Library lot sharing, mp_lot_status
 from multimod import menus  # noqa: F401  # fork: unpaused menus
 from multimod import dialog_router  # noqa: F401  # fork: pop-ups go to the Sim's player
 from multimod import online_setup  # noqa: F401  # fork: mp_online / mp_host_online / mp_join_online
 from multimod import world_sync  # noqa: F401  # fork: calendar, holidays, action plans, businesses, events
 from multimod import session_tweaks  # noqa: F401  # fork: no joiner autosave, keep own Sim after travel
 from multimod import selfcheck  # noqa: F401  # fork: game API self-check + mp_diag
+from multimod import save_index  # noqa: F401  # fork: save names for the launcher picker
+from multimod import native  # noqa: F401  # fork: native bridge probe (live build / auto-load prep), mp_native
+from multimod import autoload  # noqa: F401  # fork: open the session save automatically at the main menu
+from multimod import engine  # noqa: F401  # fork: native game calls (Place Lot from Library), mp_lot_apply
+from multimod import world_flow  # noqa: F401  # fork: Manage Worlds / leaving the lot - pause + follow the host
 
 
 def _auto_apply_config():

@@ -200,6 +200,66 @@ def part_a():
     ok, msg = resync.request(auto=True)
     check("resync: automatic triggers rate-limited", not ok)
 
+    # --- lot share (Library route for build mode)
+    from multimod import lot_share as ls
+    import tempfile as _tf
+    tray = _tf.mkdtemp()
+    t0 = time.time()
+    check("lot: nothing in Library -> not saved", not ls.library_saved_since(t0, tray))
+    open(os.path.join(tray, "0x00000003!0x0000000000000abc.blueprint"), "wb").close()
+    check("lot: new .blueprint after build start -> saved", ls.library_saved_since(t0, tray))
+    old = os.path.join(tray, "0x00000003!0x0000000000000def.blueprint")
+    open(old, "wb").close()
+    os.utime(old, (t0 - 3600, t0 - 3600))
+    os.remove(os.path.join(tray, "0x00000003!0x0000000000000abc.blueprint"))
+    check("lot: only an old Library lot -> not saved", not ls.library_saved_since(t0, tray))
+    check("lot: default share mode = library", ls.share_mode() == "library")
+    network._load_launcher_config = lambda: {"build_share": "save"}
+    check("lot: build_share save -> old resync way", ls.share_mode() == "save")
+    network._load_launcher_config = lambda: {}
+    logs.clear()
+    ls.on_lock({"on": True, "name": "Sam", "zone": 5})
+    check("lot: someone else building -> warned", any("Sam is building" in str(m) for m in logs))
+    check("lot: lock text while held", "Sam" in (ls.lock_text(ls._lock) or ""))
+    check("lot: stale lock ignored", ls.lock_text(ls._lock, now=time.time() + ls.LOCK_STALE + 1) is None)
+    ls.on_lock({"on": False, "name": "Sam"})
+    check("lot: lock released", ls._lock is None)
+    logs.clear()
+    ls.on_lot_ready({"cmd": "mp_lot_ready", "by": "Sam", "name": "Beach House"})
+    check("lot: arrival tells you how to place it", any("Place Lot" in str(m) and "Sam" in str(m) for m in logs))
+    check("lot: build_lock is forwarded between joiners", "build_lock" in network.PEER_RELAY_TYPES)
+
+    # --- leaving the lot: Manage Worlds / main menu (world_flow.py)
+    from multimod import world_flow as wf, clock_sync
+    speeds, sent = [], []
+    clock_sync.apply_remote_clock = speeds.append
+    old_b, old_s, old_c, old_cl, old_h = network._broadcast, network._send_json, network._client_socket, network._clients, network._is_host
+    network._broadcast = lambda m, **kw: sent.append(("all", m))
+    network._send_json = lambda sock, m, **kw: sent.append(("host", m))
+    network._is_host, network._clients = True, {2: ("s", None)}
+    wf.on_lot_teardown(77)
+    check("flow: host leaving the lot tells everyone", sent and sent[-1][1]["type"] == "host_left")
+    wf.on_lot_loaded(77)
+    check("flow: host back sends its lot + speed", sent[-1][1]["type"] == "host_back" and sent[-1][1]["zone"] == 77)
+    network._is_host, network._clients, network._client_socket = False, {}, "sock"
+    logs.clear()
+    wf.on_host_left({"zone": 77})
+    check("flow: joiner paused while the host is away", speeds[-1] == 0 and any("left the lot" in str(m) for m in logs))
+    wf._zone_id = lambda: 77
+    wf.on_host_back({"zone": 77, "speed": 2})
+    check("flow: host back on the same lot -> joiner resumes at host speed", speeds[-1] == 2)
+    wf.on_host_back({"zone": 99, "speed": 1})
+    check("flow: host on another lot -> joiner marked as following", wf._following)
+    sent.clear()
+    wf.on_lot_teardown(77)
+    check("flow: following the host isn't reported as leaving", sent == [])
+    wf._following = False
+    wf.on_lot_teardown(77)
+    check("flow: joiner leaving on their own is reported", sent and sent[-1][1]["type"] == "player_left_lot")
+    check("flow: host-only + relayed message types registered", "host_left" in network.HOST_ONLY_TYPES
+          and "player_left_lot" in network.PEER_RELAY_TYPES)
+    network._broadcast, network._send_json, network._client_socket, network._clients, network._is_host = old_b, old_s, old_c, old_cl, old_h
+
     # --- pop-up routing (single process: host forwards about p2's Sim)
     network._is_host, network._my_player_id = True, 0
     out = []

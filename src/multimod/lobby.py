@@ -1037,6 +1037,11 @@ def on_travel_follow(data):
     global _travel_active
     _travel_active = True
     zone_id = data.get("zone_id")
+    try:
+        from multimod import world_flow
+        world_flow._following = True        # our coming lot teardown is this follow, not "left on my own"
+    except Exception:
+        pass
     network._notify('🧳 The host is travelling - following them to the same place...')
     network._log("lobby: travel_follow received zone={}".format(zone_id))
     ok = _auto_travel_to_zone(zone_id)

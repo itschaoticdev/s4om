@@ -132,6 +132,7 @@ HOST_ONLY_TYPES = frozenset([
     "travel_follow", "state_check", "obj_list",
     "challenge_start", "challenge_update", "challenge_end",
     "resync_start", "resync_ready", "resync_failed", "sim_owners", "world_state",
+    "host_left", "host_back",
 ])
 
 # fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
@@ -139,6 +140,7 @@ HOST_ONLY_TYPES = frozenset([
 PEER_RELAY_TYPES = frozenset([
     "sim_pos", "mood", "interaction", "inventory", "relationship", "object_pos",
     "stats_sync", "money_sync", "object_new", "object_del", "sim_state", "event_start", "event_end",
+    "build_lock", "player_left_lot",
 ])
 
 # v9.12: 协议版本协商（研究: MCP handshake / QUIC RFC 9368 兼容协商）
@@ -639,6 +641,20 @@ def _process_incoming():
                     buy_sync.process_message(data)
                 except Exception as e:
                     _log("buy_sync err: {}".format(e))
+            elif mtype in ("host_left", "host_back", "player_left_lot"):
+                # fork: Manage Worlds / main menu / leaving the lot (world_flow.py)
+                try:
+                    from multimod import world_flow
+                    world_flow.handle(mtype, data)
+                except Exception as e:
+                    _log("world_flow err: {}".format(e))
+            elif mtype == "build_lock":
+                # fork: "<name> is building" (lot_share.py - Library lot sharing)
+                try:
+                    from multimod import lot_share
+                    lot_share.on_lock(data)
+                except Exception as e:
+                    _log("lot_share err: {}".format(e))
             elif mtype in ("resync_start", "resync_ready", "resync_failed"):
                 # fork: Quick Save Re-sync (resync.py) - build mode, newborns, big changes
                 try:
@@ -995,6 +1011,16 @@ def _desync_tick():
     except Exception as e:
         _log("resync tick error: {}".format(e))
     try:
+        from multimod import lot_share
+        lot_share.tick()
+    except Exception as e:
+        _log("lot_share tick error: {}".format(e))
+    try:
+        from multimod import save_index
+        save_index.tick()
+    except Exception as e:
+        _log("save_index tick error: {}".format(e))
+    try:
         from multimod import sim_state_sync
         sim_state_sync.tick()
     except Exception as e:
@@ -1083,6 +1109,10 @@ def _check_launcher_cmd():
             ok, msg = resync.request()
             if not ok:
                 _notify("S4OM: " + msg)
+        elif cmd == "mp_lot_ready":
+            # fork: launcher put another player's Library lot in our Tray (lot_share.py)
+            from multimod import lot_share
+            lot_share.on_lot_ready(data)
         elif cmd in ("mp_challenge", "mp_challenge_stop"):
             # fork: launcher "Party games" panel
             from multimod import party_games
