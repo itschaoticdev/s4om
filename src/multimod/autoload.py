@@ -95,7 +95,24 @@ def maybe_autoload(cfg=None):
     network._log("autoload: loading slot {} (id {})".format(slot, aid))
     fn(int(slot))
     last = {"slot": slot, "ok": True, "at": time.time()}
+    _watch_arrival(slot)
     return "loading"
+
+
+def _watch_arrival(slot):
+    """Log whether the save opened in the household. 2026-10-22 the host's save opened on the world
+    map instead, and nothing in the log said so - this line is what to look for in Send logs."""
+    import threading
+
+    def watch():
+        for _ in range(60):                       # up to 5 minutes (software-rendered loads are slow)
+            time.sleep(5)
+            if network._has_active_sim():
+                network._log("autoload: slot {} opened in the household ({:.0f}s)".format(slot, time.time() - last.get("at", 0)))
+                return
+        network._log("autoload: slot {} - no household Sim 5 min after loading: it probably opened on the world "
+                     "map (Manage Worlds). Was the save last saved from there?".format(slot))
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def _on_main_menu(orig):

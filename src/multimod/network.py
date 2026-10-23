@@ -132,7 +132,7 @@ HOST_ONLY_TYPES = frozenset([
     "travel_follow", "state_check", "obj_list",
     "challenge_start", "challenge_update", "challenge_end",
     "resync_start", "resync_ready", "resync_failed", "sim_owners", "world_state",
-    "host_left", "host_back",
+    "host_left", "host_back", "start_hold",
 ])
 
 # fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
@@ -575,6 +575,12 @@ def _process_incoming():
                         lobby.on_travel_missing(data)
                 except Exception as e:
                     _log("travel err: {}".format(e))
+            elif mtype == "start_hold":
+                try:
+                    from multimod import start_hold
+                    start_hold.on_message(data)
+                except Exception as e:
+                    _log("start hold msg err: {}".format(e))
             elif mtype == "clock":
                 # 时间同步消息（M3c）：主机广播速度 → 客机应用
                 try:

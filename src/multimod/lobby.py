@@ -1341,6 +1341,11 @@ def on_in_lot(player_id, in_lot):
         _members[player_id]["in_lot"] = bool(in_lot)
         network._log("lobby: {} in_lot={}".format(_members[player_id]["name"], in_lot))
         _broadcast_state()
+        try:
+            from multimod import start_hold
+            start_hold.check()
+        except Exception as e:
+            network._log("start hold check error: {}".format(e))
 
 
 def all_clients_ready():
@@ -1469,8 +1474,16 @@ def report_my_in_lot(in_lot):
     if network._is_host:
         network._log("lobby: host in_lot={}".format(in_lot))
         _broadcast_state()
+        # fork: hold time paused until everyone from the launcher lobby has loaded in (start_hold.py)
+        held = False
+        if in_lot:
+            try:
+                from multimod import start_hold
+                held = start_hold.on_host_in_lot()
+            except Exception as e:
+                network._log("start hold error: {}".format(e))
         # 进图门槛：房主进入家庭地段时检查成员是否全进
-        if in_lot and not all_clients_in_lot():
+        if in_lot and not held and not all_clients_in_lot():
             missing = [m["name"] for m in _members.values() if not m["is_host"] and not m["in_lot"]]
             _notify('Waiting for players to load in: {}'.format(", ".join(missing)))
             network._log("lobby: host in lot, waiting: {}".format(missing))

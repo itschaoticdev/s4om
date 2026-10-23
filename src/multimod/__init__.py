@@ -46,6 +46,7 @@ from multimod import native  # noqa: F401  # fork: native bridge probe (live bui
 from multimod import autoload  # noqa: F401  # fork: open the session save automatically at the main menu
 from multimod import engine  # noqa: F401  # fork: native game calls (Place Lot from Library), mp_lot_apply
 from multimod import world_flow  # noqa: F401  # fork: Manage Worlds / leaving the lot - pause + follow the host
+from multimod import start_hold  # noqa: F401  # fork: stay paused until everyone from the lobby has loaded in, mp_start
 
 
 def _auto_apply_config():

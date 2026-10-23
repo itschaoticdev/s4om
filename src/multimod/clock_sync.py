@@ -49,6 +49,13 @@ def _install_clock_hook():
             try:
                 if _clock_sync_enabled:
                     if _is_host:
+                        # fork: keep the game paused while waiting for everyone to load in
+                        try:
+                            from multimod import start_hold
+                            if start_hold.block_unpause(speed):
+                                return False
+                        except Exception as e:
+                            network._log("start hold clock error: {}".format(e))
                         # 主机：正常执行 + 广播给客机
                         result = _orig_set_clock_speed(self, speed, *args, **kwargs)
                         try:
