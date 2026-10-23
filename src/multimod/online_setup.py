@@ -43,7 +43,7 @@ def set_token(token, region="us"):
     token = str(token or "").strip()
     region = str(region or "us").lower()
     if len(token) < 8:
-        return False, "Usage: mp_online <your S4OM token> [us|eu]  - get it at s4om.gg/patreon/login"
+        return False, "Usage: mp_online <your S4OM token> [us|eu]  - get it at s4om.gg/token"
     if region not in RELAYS:
         return False, "Server must be us or eu"
     cfg = _cfg()
