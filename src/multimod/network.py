@@ -214,6 +214,7 @@ RELAY_ERRORS = {
     "ERR AUTH": "S4OM: your token wasn't accepted - check it in the S4OM launcher (or get one at s4om.gg)",
     "ERR TOKEN_IN_USE": "S4OM: this token is already being used by someone else. Each player needs their own "
                         "token - Duo and Household Party members can hand out friend tokens.",
+    "ERR NOT_ALLOWED": "S4OM: you can't join this game - it has already started, or the host didn't let you in",
     "ERR NO_ROOM": "S4OM: that room isn't open - check the code, and make sure the host is in the game",
     "ERR ROOM_FULL": "S4OM: that room is full (12 players)",
     "ERR ROOM_TAKEN": "S4OM: that room code is already in use - pick a new code in the launcher",
