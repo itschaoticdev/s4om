@@ -105,7 +105,27 @@ def push_go_here(sim, pos):
         return False
 
 
-def handle(sim, sim_id, pos):
+_routes = {}            # sim id -> (dest (x, y, z), time) - walking the owner's own route
+
+
+def route_action(current, dest, has_dest, now, cur_pos, pos):
+    """Pure (tested). The owner's game says where its Sim's walk ends ("dest") the moment the
+    walk starts, so we walk the same route at the same time instead of chasing old positions.
+    Returns 'go' (push Go Here to dest), 'follow' (on that walk - ignore in-between positions),
+    'stop' (owner stopped walking - forget the route) or None (no route info, old behaviour)."""
+    if has_dest and dest is None:
+        return "stop" if current is not None else None
+    if dest is not None:
+        d = (float(dest[0]), float(dest[1]), float(dest[2]))
+        if current is None or _d(current[0], d) > 0.5:
+            return "go"
+        return "follow" if now - current[1] < 30.0 and _d(cur_pos, pos) < TELEPORT_DIST else None
+    if current is not None and now - current[1] < 30.0 and _d(cur_pos, pos) < TELEPORT_DIST:
+        return "follow"
+    return None
+
+
+def handle(sim, sim_id, pos, dest=None, has_dest=False):
     """Called for each remote position. Returns True if the Sim is walking (caller must NOT also
     slide it), False to let the caller slide/jump as before."""
     try:
@@ -115,6 +135,16 @@ def handle(sim, sim_id, pos):
         return False
     target = (float(pos[0]), float(pos[1]), float(pos[2]))
     now = time.time()
+    r = route_action(_routes.get(sim_id), dest, has_dest, now, cur, target)
+    if r == "go":
+        d = (float(dest[0]), float(dest[1]), float(dest[2]))
+        if push_go_here(sim, d):
+            _routes[sim_id] = (d, now)
+            return True
+    elif r == "follow":
+        return True
+    elif r == "stop":
+        _routes.pop(sim_id, None)
     what = decide(cur, target, _pushed.get(sim_id), now)
     try:
         from multimod import interaction_sync

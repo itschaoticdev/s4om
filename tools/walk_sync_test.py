@@ -38,6 +38,18 @@ check("...or the shortest plain one if named differently", walk.pick_go_here([mk
                                                                               mk("GoHere_Adult_Long")]).__name__ == "GoHere_Adult")
 check("none -> None (Sims slide like before)", walk.pick_go_here([]) is None)
 
+print("-- walking the owner's own route (no lag, no restarts)")
+from multimod import sync  # noqa: E402
+o = (0.0, 0.0, 0.0)
+check("owner starts walking to the fridge -> walk there now", walk.route_action(None, [6, 0, 2], True, 100, o, (0.2, 0, 0)) == "go")
+check("in-between positions while on that walk are ignored", walk.route_action(((6, 0, 2), 100), [6, 0, 2], True, 101, (1, 0, 0), (3, 0, 1)) == "follow")
+check("...also delta updates with no route info", walk.route_action(((6, 0, 2), 100), None, False, 101, (1, 0, 0), (3, 0, 1)) == "follow")
+check("owner changes their mind mid-walk -> new walk", walk.route_action(((6, 0, 2), 100), [-4, 0, 0], True, 101, (1, 0, 0), (1, 0, 0)) == "go")
+check("owner stopped walking -> forget the route", walk.route_action(((6, 0, 2), 100), None, True, 104, (6, 0, 2), (6, 0, 2)) == "stop")
+check("no route info at all -> old behaviour", walk.route_action(None, None, False, 100, o, (4, 0, 0)) is None)
+check("sender: a new walk counts as a change", sync.dest_changed(None, [1, 0, 1]) and sync.dest_changed([1, 0, 1], None)
+      and sync.dest_changed([1, 0, 1], [3, 0, 1]) and not sync.dest_changed([1, 0, 1], [1.2, 0, 1]) and not sync.dest_changed(None, None))
+
 print("-- only the player controlling a Sim reports what it does")
 owners = {101: 0, 102: 1}
 check("host reports its own Sim", isync.owns(101, True, owners, None))

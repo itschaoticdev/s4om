@@ -135,6 +135,7 @@ def owns(sim_id, is_host, owners, my_sim_id):
 
 
 _sent_count = 0
+_recv_count = 0
 
 
 def recently_applied(sim_id, within=15.0):
@@ -208,15 +209,21 @@ def process_message(data):
         sim_id = int(data.get("sim_id", 0))
         guid = data.get("affordance")
         target_id = int(data.get("target_id", 0))
+        global _recv_count
+        _recv_count += 1
+        if _recv_count <= 30 or _recv_count % 25 == 0:
+            network._log("interaction_sync: got {} for sim {} (target {}) #{}".format(guid, sim_id, target_id, _recv_count))
         if not guid:
             return
         # 找到目标 sim
         import services  # v9.21.1: 真实游戏无 sims4.services，顶层 services 才是游戏模块
         sim_info = services.sim_info_manager().get(sim_id)
         if sim_info is None:
+            network._log("interaction_sync: sim {} not in this world".format(sim_id))
             return
         sim = sim_info.get_sim_instance()
         if sim is None or getattr(sim, "si_state", None) is None:
+            network._log("interaction_sync: sim {} not on this lot".format(sim_id))
             return
         # 目标对象（可能是对象/Sim）
         target = None
@@ -232,6 +239,7 @@ def process_message(data):
         else:
             aff = guid
         if aff is None:
+            network._log("interaction_sync: unknown interaction {}".format(guid))
             return
         from interactions.context import InteractionContext
         ctx = InteractionContext(sim, InteractionContext.SOURCE_SCRIPT,

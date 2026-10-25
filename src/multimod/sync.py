@@ -154,6 +154,29 @@ def _get_household_sims():
 # ============ 全局状态 ============
 _sync_running = False
 _last_broadcast_pos = None
+_last_dest = None           # fork: where our Sim's current walk ends (sent so others walk the same route)
+
+
+def _route_dest(sim):
+    """[x, y, z] where this Sim's current walk ends, or None when it isn't walking."""
+    try:
+        path = sim.routing_component.current_path
+        loc = path.final_location if path is not None else None
+        if loc is None:
+            return None
+        p = getattr(loc, "position", None) or loc.transform.translation
+        return [p.x, p.y, p.z]
+    except Exception:
+        return None
+
+
+def dest_changed(old, new, tol=0.5):
+    """Pure (tested): did our Sim start a new walk / stop walking?"""
+    if (old is None) != (new is None):
+        return True
+    if old is None:
+        return False
+    return max(abs(a - b) for a, b in zip(old, new)) > tol
 _pos_seq = 0  # v7.0: 位置广播序号（丢包检测）
 _delta_base = {}  # v8.1: delta 压缩基准（sim_id → 绝对坐标）
 
@@ -305,7 +328,10 @@ def _sync_loop():
                     # 位置变化超过阈值才广播（v7.0: 带 seq 序号，接收端可检测丢包）
                     # v8.1: Delta 压缩（研究: Unity delta compression）——发送相对上次的变化量
                     # 大幅减少数值位数（位置通常只变化 0.1-2m，而非绝对坐标 100+）
-                    keyframe = time.time() - _last_keyframe >= KEYFRAME_EVERY
+                    global _last_dest
+                    dest = _route_dest(sim)
+                    new_route = dest_changed(_last_dest, dest)
+                    keyframe = time.time() - _last_keyframe >= KEYFRAME_EVERY or new_route
                     if keyframe or _last_broadcast_pos is None or (
                         abs(pos_list[0] - _last_broadcast_pos[0]) > POS_THRESHOLD
                         or abs(pos_list[1] - _last_broadcast_pos[1]) > POS_THRESHOLD
@@ -333,9 +359,11 @@ def _sync_loop():
                                 "type": "sim_pos",
                                 "sim_id": sim_id,
                                 "position": pos_list,
+                                "dest": dest,           # fork: the other games walk here right away
                                 "ts": time.time(),
                                 "seq": _pos_seq,
                             }
+                            _last_dest = dest
                         # M3d: 多客户端用广播；客户端模式发对端
                         # v9.15: 位置=低优消息（prio=2，可批处理合并）
                         if network._is_host:
@@ -417,7 +445,7 @@ def process_message(data):
         # fork: more than a step away -> the Sim WALKS there (game's own Go Here, walk.py)
         try:
             from multimod import walk
-            if walk.handle(sim, int(sim_id), pos):
+            if walk.handle(sim, int(sim_id), pos, data.get("dest"), "dest" in data):
                 _remote_targets.pop(int(sim_id), None)
                 return
         except Exception as e:
