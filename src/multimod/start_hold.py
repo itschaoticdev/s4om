@@ -123,6 +123,31 @@ def on_host_in_lot():
     return True
 
 
+def hold_for(names, why="to load in"):
+    """Mid-session hold (drop-in): pause until these players' Sims are in the lot too. Expects
+    everyone already here PLUS them - the count decides, so it can't release before they arrive."""
+    global _holding, _since, _expect, _hold_id, _last_press, _timer
+    if not network._is_host:
+        return False
+    names = [str(n) for n in names if str(n).strip()]
+    if not names:
+        return False
+    if _holding:
+        _expect = list(_expect) + names
+    else:
+        _expect = _arrived() + names
+        _hold_id = "dropin-{}".format(int(time.time() * 1000))
+        _holding, _since, _last_press = True, time.time(), 0.0
+        gen = _since
+        _timer = threading.Timer(TIMEOUT, lambda: _timeout(gen))
+        _timer.daemon = True
+        _timer.start()
+    _pause()
+    network._log("start hold: drop-in, waiting for {}".format(names))
+    _announce("⏸ {} {} - time stays paused until they're here.".format(", ".join(names), why))
+    return True
+
+
 def check():
     """A player's lot status changed (lobby.on_in_lot). Lift the hold once everyone is in."""
     if _holding and not _missing():

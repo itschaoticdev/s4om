@@ -323,6 +323,11 @@ def on_hello(player_id, name, ip):
         joined_name = _members[player_id]["name"]
     network._log("lobby: {} joined room".format(joined_name))
     _notify('{} joined the room'.format(joined_name))
+    try:
+        from multimod import living_world
+        living_world.player_joined(joined_name)      # a world member gets their Sim back in
+    except Exception:
+        pass
     _broadcast_state()
 
 

@@ -1,0 +1,105 @@
+# -*- coding: utf-8 -*-
+"""Drop-in (join_request.py + start_hold.hold_for + living_world tick).
+Run:  python tools/dropin_test.py   (Python 3.7)"""
+import json
+import os
+import sys
+import tempfile
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import two_process_test as t  # noqa: E402
+
+res = []
+
+
+def check(name, ok):
+    res.append(bool(ok))
+    print("PASS" if ok else "FAIL", name)
+
+
+t._install_game_stubs()
+sys.path.insert(0, t.SRC)
+from multimod import network, join_request as jr, start_hold as sh, living_world as lw, lobby, resync  # noqa: E402
+
+d = tempfile.mkdtemp()
+network.CMD_PATH = os.path.join(d, "mp_cmd.json")
+notes, sent, order = [], [], []
+network._log = lambda *a: None
+network._notify = notes.append
+network._broadcast = sent.append
+network._send_clock_broadcast = lambda s: order.append(("clock", s))
+network._is_host = True
+cfg = {}
+network._load_launcher_config = lambda: cfg
+
+print("-- the question")
+txt = jr.text_for("Ani", "Jerry")
+check("host is asked: Ani wants to join as Jerry", txt.startswith("Ani wants to join your game as Jerry."))
+check("...and told the game saves + pauses", "saves and stays paused" in txt)
+check("CC / pack warning shows in the question",
+      "custom content" in jr.text_for("Ani", "Jerry", ["Ani uses custom content this server doesn't have - some items may not appear."]))
+
+print("-- Let in: Sim moves in BEFORE the save, then hold")
+lw.move_in = lambda sim, name="", key="": (order.append(("move_in", sim, name)), (True, "moved in"))[1]
+resync._current_slot = lambda: (5, "Kam's world")
+resync._start_save = lambda sid, name: order.append(("save", sid))
+held = []
+sh.hold_for = lambda names, why="": held.append(list(names)) or True
+ok = jr.let_in("rid1", "Ani", 102)
+check("let in succeeds", ok)
+check("order: Jerry moves in, THEN the game saves", [o[0] for o in order if o[0] in ("move_in", "save")] == ["move_in", "save"])
+check("host held until Ani loads in", held == [["Ani"]])
+ans = json.load(open(jr._answer_path()))
+check("answer for the launcher: allowed + which save", ans["rid"] == "rid1" and ans["allow"] is True and ans["save"] == "Slot_00000005.save")
+
+print("-- No / problems")
+lw.move_in = lambda sim, name="", key="": (False, "the household is full (8 Sims)")
+order.clear()
+check("household full -> not let in, launcher told no", jr.let_in("rid2", "Bob", 103) is False
+      and json.load(open(jr._answer_path()))["allow"] is False and not any(o[0] == "save" for o in order))
+check("...host is told why", any("full" in n for n in notes))
+network._is_host = False
+jr.on_request({"rid": "rid3", "name": "X", "sim": 1})
+check("a joiner's game ignores join requests", "rid3" not in jr._asked)
+network._is_host = True
+
+print("-- mid-session hold expects everyone + the newcomer")
+import importlib
+importlib.reload(sh)
+sh.network._is_host = True
+lobby._members.clear()
+lobby._members.update({0: {"name": "Kam", "is_host": True, "in_lot": True}, 1: {"name": "Chaotic", "in_lot": True}})
+sh._pause = lambda: None
+sh._announce = notes.append
+check("hold_for pauses", sh.hold_for(["Ani"]) and sh.holding())
+sh.check()
+check("not released while Ani is still loading", sh.holding())
+lobby._members[2] = {"name": "Ani", "in_lot": True}
+sh.check()
+check("released once Ani's Sim is in the lot", not sh.holding())
+
+print("-- living world tick: members back on rejoin, absent ones out at session start")
+importlib.reload(lw)
+lw.network._is_host = True
+moves = []
+lw.move_in = lambda sim, name="", key="": moves.append(("in", sim)) or (True, "")
+lw.move_out = lambda sim, reason="": moves.append(("out", sim)) or (True, "")
+lw._slot = lambda: "5"
+hh = {101, 102}
+lw._household_ids = lambda: list(hh)
+lw.save_members({"kA": {"name": "Ani", "sim": 102}, "kB": {"name": "Chaotic", "sim": 103}}, slot="5")
+lw._present_names = lambda: {"Kam"}
+lw.tick()
+check("session start: Ani's Jerry (she isn't here) moves out", ("out", 102) in moves)
+check("...only once per save per session", (lw.tick() or True) and moves.count(("out", 102)) == 1)
+hh = {101}
+lw.player_joined("Chaotic")
+lw.tick()
+check("Chaotic connects -> his Bob moves back in", ("in", 103) in moves)
+check("pure: absent member out, present one stays", lw.to_move_out_by_name(
+    {"a": {"name": "Ani", "sim": 1}, "b": {"name": "Bob", "sim": 2}}, {1, 2}, {"Bob"}) == [1])
+
+print("{}/{} passed".format(sum(res), len(res)))
+sys.exit(0 if all(res) else 1)

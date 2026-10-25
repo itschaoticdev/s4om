@@ -1138,6 +1138,10 @@ def _check_launcher_cmd():
             ok, msg = resync.request()
             if not ok:
                 _notify("S4OM: " + msg)
+        elif cmd == "mp_join_request":
+            # fork: drop-in - someone asks to join the running game (join_request.py)
+            from multimod import join_request
+            join_request.on_request(data)
         elif cmd == "mp_world_join":
             # fork: host let a player in as one of the world's Sims (living_world.py)
             from multimod import living_world

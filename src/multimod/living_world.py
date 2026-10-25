@@ -27,6 +27,7 @@ HOUSEHOLD_MAX = 8
 _moved_out_home = {}        # sim id -> household id we parked them in (this PC, this session)
 _cleaned_slot = None
 _left = []                  # names of players who left - handled on the main thread in tick()
+_joined = []                # names of players who connected - members get their Sim back
 
 
 # ---------- pure helpers (tested) ----------
@@ -230,10 +231,50 @@ def player_left(name):
         _left.append(str(name))
 
 
+def player_joined(name):
+    if name:
+        _joined.append(str(name))
+
+
+def to_move_out_by_name(members, household_ids, present_names):
+    """Session start, matched by player name (the game side doesn't see tokens). Pure."""
+    return sorted(m["sim"] for m in members.values()
+                  if m.get("sim") in household_ids and m.get("name") not in present_names)
+
+
+def _present_names():
+    names = set()
+    try:
+        from multimod import lobby
+        names |= {str(m.get("name", "")) for m in lobby._members.values()}
+    except Exception:
+        pass
+    try:
+        names |= {str(n) for n in (network._load_launcher_config() or {}).get("expect_players") or []}
+    except Exception:
+        pass
+    return names
+
+
 def tick():
-    """Main thread (host): players who left -> their Sims move out."""
+    """Main thread (host): session-start clean-up once per save, members who connected get their
+    Sim back in, players who left -> their Sims move out."""
+    global _cleaned_slot
     if not network._is_host:
         return
+    slot = _slot()
+    if slot and slot != _cleaned_slot and _household_ids():
+        _cleaned_slot = slot
+        for sid in to_move_out_by_name(load_members(slot), set(_household_ids()), _present_names()):
+            move_out(sid, reason="player not here at session start")
+    while _joined:
+        name = _joined.pop(0)
+        _key, m = next(((k, v) for k, v in load_members().items() if v.get("name") == name), (None, None))
+        if m and m.get("sim") not in _household_ids():
+            try:
+                move_in(m["sim"], name)
+            except Exception as e:
+                network._log("living_world: move in for {} failed: {}".format(name, e))
     while _left:
         name = _left.pop(0)
         try:
