@@ -132,7 +132,7 @@ HOST_ONLY_TYPES = frozenset([
     "travel_follow", "state_check", "obj_list",
     "challenge_start", "challenge_update", "challenge_end",
     "resync_start", "resync_ready", "resync_failed", "sim_owners", "world_state",
-    "host_left", "host_back", "start_hold",
+    "host_left", "host_back", "start_hold", "control_rules",
 ])
 
 # fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
@@ -481,6 +481,12 @@ def _process_incoming():
                         dialog_router.note_owner(data.get("sim_id"), sender_pid)
                     except Exception:
                         pass
+            if mtype == "control_rules" and sender_pid in (None, 0):
+                try:
+                    from multimod import control
+                    control.on_rules(data)
+                except Exception as e:
+                    _log("control rules err: {}".format(e))
             if mtype in ("dialog_fwd", "dialog_answer", "sim_owners"):
                 # fork: pop-ups go to the player whose Sim they're about (dialog_router.py)
                 try:
@@ -1038,6 +1044,11 @@ def _desync_tick():
     except Exception as e:
         _log("popup tick error: {}".format(e))
     try:
+        from multimod import control
+        control.tick()
+    except Exception as e:
+        _log("control tick error: {}".format(e))
+    try:
         from multimod import world_sync
         world_sync.tick()
     except Exception as e:
@@ -1116,6 +1127,10 @@ def _check_launcher_cmd():
             ok, msg = resync.request()
             if not ok:
                 _notify("S4OM: " + msg)
+        elif cmd == "mp_control":
+            # fork: host set who controls which Sim in the lobby (control.py)
+            from multimod import control
+            control.set_rules(data.get("rules") or {})
         elif cmd == "mp_lot_ready":
             # fork: launcher put another player's Library lot in our Tray (lot_share.py)
             from multimod import lot_share

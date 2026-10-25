@@ -34,14 +34,17 @@ def current_entry():
     hh = services.active_household()
     if slot is None or hh is None:
         return None
-    sims = []
+    sims, detail = [], []
     for si in hh.sim_info_gen():
         name = str(getattr(si, "first_name", "") or "")
         if name:
             sims.append(name[:24])
+            last = str(getattr(si, "last_name", "") or "")
+            detail.append({"id": int(si.sim_id), "name": (name + (" " + last if last else ""))[:40]})
     sid = int(slot.slot_id)
     return str(sid), {"slot": "Slot_{:08x}.save".format(sid), "name": str(slot.slot_name or "")[:60],
                       "household": str(getattr(hh, "name", "") or "")[:40], "sims": sims[:8],
+                      "sim_list": detail[:8],     # [{id, name}] - the lobby's "who controls which Sim"
                       "funds": int(getattr(getattr(hh, "funds", None), "money", 0) or 0)}
 
 

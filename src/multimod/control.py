@@ -1,0 +1,192 @@
+# -*- coding: utf-8 -*-
+"""S4OM Sim control: the host decides which household Sims each player may control.
+
+Set in the launcher's lobby ("Who controls which Sim"), e.g. Kam -> Tom + Jerry, Ani -> Jerry.
+The host's launcher hands the rules to the host's game (mp_cmd "mp_control"); the host's game
+sends them to everyone ("control_rules"). Each player's game then:
+  - keeps only their allowed Sims in the Sim portraits (client.selectable_sims) - the others
+    can't be clicked, selected or given orders on that PC;
+  - refuses a switch to a Sim that isn't theirs (client.set_active_sim_info), even if the game
+    tries on its own after a travel or a birth.
+A player with no rule (or a rule naming no Sim in the household) controls everyone - nobody
+gets locked out of the game by a stale setting.
+"""
+import time
+
+from multimod import network
+
+REAPPLY_EVERY = 5.0
+
+_rules = {}            # player name -> [sim ids]
+_last_apply = 0.0
+_last_send = 0.0
+_patched = False
+_told = set()
+_cfg_seen = None       # last control_rules value seen in the launcher config (host)
+
+
+def _my_name():
+    try:
+        return str((network._load_launcher_config() or {}).get("name") or "")[:16]
+    except Exception:
+        return ""
+
+
+def clean(rules):
+    """{name: [ids]} with bad entries dropped. Pure."""
+    out = {}
+    for name, ids in (rules or {}).items():
+        try:
+            ids = sorted({int(i) for i in ids})
+        except (TypeError, ValueError):
+            continue
+        if str(name).strip() and ids:
+            out[str(name).strip()[:16]] = ids
+    return out
+
+
+def allowed_for(name, household_ids, rules=None):
+    """The Sim ids `name` may control, or None for "all". Pure.
+    Only ids still in the household count; if none are left, no restriction."""
+    rules = _rules if rules is None else rules
+    ids = rules.get(name)
+    if not ids:
+        return None
+    keep = [i for i in ids if i in set(household_ids)]
+    return keep or None
+
+
+def _client():
+    import services
+    return services.client_manager().get_first_client()
+
+
+def _household_ids():
+    import services
+    hh = services.active_household()
+    return [int(si.sim_id) for si in hh.sim_info_gen()] if hh is not None else []
+
+
+def _notify_once(key, text):
+    if key not in _told:
+        _told.add(key)
+        network._notify(text)
+
+
+def apply():
+    """Trim this player's selectable Sims to their allowed ones. Returns a short status."""
+    client = _client()
+    if client is None:
+        return "no client"
+    allowed = allowed_for(_my_name(), _household_ids())
+    if allowed is None:
+        return "all"
+    have = {int(si.sim_id) for si in client.selectable_sims}
+    for sid in allowed:
+        if sid not in have:
+            client.add_selectable_sim_by_id(sid)       # add first so there's always someone to control
+    for si in list(client.selectable_sims):
+        if int(si.sim_id) not in allowed:
+            client.remove_selectable_sim_info(si)
+    active = client.active_sim_info
+    if active is None or int(active.sim_id) not in allowed:
+        client.set_active_sim_by_id(allowed[0])
+    return "limited to {}".format(allowed)
+
+
+def _install_guard():
+    """Refuse switching to a Sim this player doesn't control."""
+    global _patched
+    if _patched:
+        return
+    try:
+        from server.client import Client
+    except Exception:
+        return
+    if getattr(Client.set_active_sim_info, "_s4om_control", False):
+        _patched = True
+        return
+    orig = Client.set_active_sim_info
+
+    def set_active_sim_info(self, sim_info):
+        try:
+            if sim_info is not None and _rules and in_session():
+                allowed = allowed_for(_my_name(), _household_ids())
+                if allowed is not None and int(sim_info.sim_id) not in allowed:
+                    _notify_once(("deny", int(sim_info.sim_id)),
+                                 "S4OM: the host gave {} to another player - you can't control them in this game."
+                                 .format(getattr(sim_info, "first_name", "that Sim")))
+                    return False
+        except Exception as e:
+            network._log("control guard error: {}".format(e))
+        return orig(self, sim_info)
+    set_active_sim_info._s4om_control = True
+    Client.set_active_sim_info = set_active_sim_info
+    _patched = True
+    network._log("control: switch guard installed")
+
+
+def in_session():
+    return bool(network._clients) if network._is_host else network._client_socket is not None
+
+
+# ---------- rules in / out ----------
+def set_rules(rules):
+    """Host (from the launcher): new rules - keep, send to everyone, apply here."""
+    global _rules, _last_send
+    _rules = clean(rules)
+    _told.clear()
+    network._log("control: rules {}".format(_rules))
+    if network._is_host:
+        network._broadcast({"type": "control_rules", "rules": _rules})
+        _last_send = time.time()
+    try:
+        network._log("control: {}".format(apply()))
+    except Exception as e:
+        network._log("control apply failed: {}".format(e))
+
+
+def on_rules(data):
+    """Joiner: rules from the host."""
+    global _rules
+    new = clean(data.get("rules"))
+    if new != _rules:
+        _rules = new
+        _told.clear()
+        network._log("control: rules from host {}".format(_rules))
+        try:
+            network._log("control: {}".format(apply()))
+        except Exception as e:
+            network._log("control apply failed: {}".format(e))
+
+
+def tick(now=None):
+    """Main thread, every frame-ish: keep the guard on, re-apply after travel/births, and let
+    late joiners have the rules (host re-sends every 10 s while any rule is set)."""
+    global _last_apply, _last_send
+    now = time.time() if now is None else now
+    _install_guard()
+    if network._is_host:
+        # the lobby saves the rules in the launcher config (the game may not be running yet when
+        # the host sets them) - pick up any change from there
+        global _cfg_seen
+        try:
+            want = clean((network._load_launcher_config() or {}).get("control_rules") or {})
+        except Exception:
+            want = _cfg_seen
+        if want != _cfg_seen:             # only a CHANGE in the config counts, so rules that came
+            first = _cfg_seen is None     # in another way (mp_control) aren't wiped by an old value
+            _cfg_seen = want
+            if want != _rules and not (first and not want):
+                set_rules(want)
+    if not _rules:
+        return
+    if network._is_host and network._clients and now - _last_send > 10:
+        _last_send = now
+        network._broadcast({"type": "control_rules", "rules": _rules})
+    if now - _last_apply >= REAPPLY_EVERY:
+        _last_apply = now
+        try:
+            apply()
+        except Exception as e:
+            network._log("control re-apply failed: {}".format(e))
