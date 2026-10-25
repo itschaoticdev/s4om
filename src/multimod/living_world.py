@@ -256,12 +256,40 @@ def _present_names():
     return names
 
 
+_session_written = 0.0
+
+
+def write_session(path=None):
+    """Host: who is playing which Sim right now -> Mods\mp_session.json, for the launcher's
+    drop-in list (a Sim someone is on can't be picked). {"active": [sim ids], "household": [ids]}"""
+    try:
+        from multimod import dialog_router, sync
+        active = set(dialog_router._owners.keys())
+        mine = sync._get_my_sim_id()
+        if mine is not None:
+            active.add(int(mine))
+    except Exception:
+        active = set()
+    data = {"active": sorted(active), "household": sorted(_household_ids()), "at": int(time.time())}
+    path = path or os.path.join(os.path.dirname(network.CMD_PATH), "mp_session.json")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+
+
 def tick():
     """Main thread (host): session-start clean-up once per save, members who connected get their
     Sim back in, players who left -> their Sims move out."""
-    global _cleaned_slot
+    global _cleaned_slot, _session_written
     if not network._is_host:
         return
+    if time.time() - _session_written > 5:
+        _session_written = time.time()
+        try:
+            write_session()
+        except Exception as e:
+            network._log("living_world: session file: {}".format(e))
     slot = _slot()
     if slot and slot != _cleaned_slot and _household_ids():
         _cleaned_slot = slot
