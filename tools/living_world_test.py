@@ -148,6 +148,12 @@ check("The save still has Tom friends with Jerry and Bob", tom.friends == {102, 
 
 ok, _ = lw.move_in(102, "Ani", "keyAni")
 check("Ani comes back: the SAME Jerry moves back in", ok and jerry.household is kam_hh and 101 in jerry.friends)
+home_before = lw.load_members()["keyAni"].get("home")
+lw._moved_out_home.clear()                                   # new session: memory gone
+n_hh = len(all_hh)
+lw.player_left("Ani"); lw.tick()
+check("next session: Jerry goes back to the SAME place, no new household",
+      jerry.household.id == home_before and len(all_hh) == n_hh)
 
 print("-- edge cases")
 solo = Household(50, "Solo")

@@ -143,7 +143,7 @@ def do_move_in(sim_id):
     return True, "moved in"
 
 
-def do_move_out(sim_id):
+def do_move_out(sim_id, home_id=None):
     """Move a Sim out of the played household into a household of their own (kept in the save,
     protected from the game's population clean-up), and off the lot."""
     import services
@@ -154,7 +154,8 @@ def do_move_out(sim_id):
     if len(list(hh.sim_info_gen())) <= 1:
         return False, "the household's last Sim can't leave"
     hm = services.household_manager()
-    home = hm.get(_moved_out_home.get(int(sim_id), 0)) if _moved_out_home.get(int(sim_id)) else None
+    known = home_id or _moved_out_home.get(int(sim_id))
+    home = hm.get(int(known)) if known else None           # same place as last time (kept across sessions)
     if home is None:
         home = hm.create_household(hh.account)
         try:
@@ -179,14 +180,21 @@ def move_in(sim_id, name="", key=""):
     if ok and network._is_host:
         if key:
             members = load_members()
-            members[key] = {"name": str(name)[:32], "sim": int(sim_id), "since": int(time.time())}
+            entry = members.get(key) or {"since": int(time.time())}
+            entry.update(name=str(name)[:32], sim=int(sim_id))     # keep "home" + "since" on rejoin
+            members[key] = entry
             save_members(members)
         network._broadcast({"type": "world_move", "dir": "in", "sim": int(sim_id)})
     return ok, msg
 
 
 def move_out(sim_id, reason="left"):
-    ok, msg = do_move_out(sim_id)
+    members = load_members() if network._is_host else {}
+    key, member = member_for_sim(members, int(sim_id))
+    ok, msg = do_move_out(sim_id, (member or {}).get("home"))
+    if ok and key and _moved_out_home.get(int(sim_id)):
+        member["home"] = _moved_out_home[int(sim_id)]
+        save_members(members)
     network._log("living_world: move out {} ({}) -> {} ({})".format(sim_id, reason, ok, msg))
     if ok and network._is_host:
         network._broadcast({"type": "world_move", "dir": "out", "sim": int(sim_id)})
