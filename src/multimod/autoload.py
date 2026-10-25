@@ -25,6 +25,8 @@ KNOWN = {
 _done_ids = set()
 _hooked = False
 last = {}
+_pending = None          # re-sync: {"slot": int, "until": epoch} - load this on the next main menu
+PENDING_MINUTES = 20
 
 
 def _state_path():
@@ -76,9 +78,28 @@ def _mark(aid):
         pass
 
 
+def arm(slot, minutes=PENDING_MINUTES):
+    """Re-sync (joiner): open `slot` the next time the main menu shows, within `minutes`.
+    The Load host's game button goes to the main menu; this makes the save open by itself."""
+    global _pending
+    _pending = {"slot": int(slot), "until": time.time() + minutes * 60}
+    network._log("autoload: armed slot {} for the next main menu".format(slot))
+
+
+def disarm():
+    global _pending
+    _pending = None
+
+
 def maybe_autoload(cfg=None):
     """Called on reaching the main menu. Returns a short status string."""
-    global last
+    global _pending
+    if _pending is not None:
+        slot, until = _pending["slot"], _pending["until"]
+        _pending = None                      # once, even if the load below fails
+        if time.time() <= until:
+            return _load(slot, "re-sync")
+        network._log("autoload: re-sync load for slot {} expired".format(slot))
     cfg = cfg if cfg is not None else (network._load_launcher_config() or {})
     slot, aid = cfg.get("autoload_slot"), str(cfg.get("autoload_id") or "")
     if slot in (None, "") or not aid:
@@ -86,13 +107,18 @@ def maybe_autoload(cfg=None):
     if _used(aid):
         return "already used"
     _mark(aid)                       # once per Start, even if the call below fails
+    return _load(slot, "id " + aid)
+
+
+def _load(slot, label):
+    global last
     fn, why = _load_fn()
     if fn is None:
         network._log("autoload: skipped - " + why)
         network._notify("S4OM: couldn't open the save automatically ({}). Load it from Load Game.".format(why))
         last = {"slot": slot, "ok": False, "why": why}
         return "skipped: " + why
-    network._log("autoload: loading slot {} (id {})".format(slot, aid))
+    network._log("autoload: loading slot {} ({})".format(slot, label))
     fn(int(slot))
     last = {"slot": slot, "ok": True, "at": time.time()}
     _watch_arrival(slot)
