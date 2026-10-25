@@ -1,0 +1,282 @@
+# -*- coding: utf-8 -*-
+"""S4OM living world: players' Sims move into the household when they join and out when they leave.
+
+Nothing is ever deleted. When Ani leaves Kam's game, her Sim Jerry moves OUT of the played
+household into a household of his own that stays in Kam's save - so Tom and Jerry's friendship,
+memories and skills are still there. When Ani comes back she gets the same Jerry back in.
+
+  - Host-authoritative: the host decides every move and tells every player's game to make the
+    same move ("world_move"), so all games agree on who's in the household.
+  - Membership per save, keyed by the player's TOKEN key from the room server (not their typed
+    name - nobody can claim someone else's Sim): Mods\\mp_world_members.json
+      {"<slot>": {"<key>": {"name": "Ani", "sim": 102, "since": 1792900000}}}
+  - The game allows 8 Sims in a household; S4OM refuses a move-in past that.
+  - Session start (host): members whose player isn't in the game are moved out - after a crash
+    the last autosave can still have them in the household.
+
+Console (testing): mp_world_in <sim id> [name], mp_world_out <sim id>, mp_world_list
+"""
+import json
+import os
+import time
+
+from multimod import network
+
+HOUSEHOLD_MAX = 8
+
+_moved_out_home = {}        # sim id -> household id we parked them in (this PC, this session)
+_cleaned_slot = None
+_left = []                  # names of players who left - handled on the main thread in tick()
+
+
+# ---------- pure helpers (tested) ----------
+def can_move_in(household_size, already_member):
+    """(ok, reason). The game won't hold more than 8 Sims in one household."""
+    if already_member:
+        return True, "already in the household"
+    if household_size >= HOUSEHOLD_MAX:
+        return False, "the household is full (8 Sims)"
+    return True, ""
+
+
+def to_move_out(members, household_ids, present_keys):
+    """Session start: members whose Sim is in the household but whose player isn't here."""
+    return sorted(m["sim"] for k, m in members.items()
+                  if m.get("sim") in household_ids and k not in present_keys)
+
+
+def member_for_sim(members, sim_id):
+    for k, m in members.items():
+        if m.get("sim") == sim_id:
+            return k, m
+    return None, None
+
+
+# ---------- membership file ----------
+def _path():
+    return os.path.join(os.path.dirname(network.CMD_PATH), "mp_world_members.json")
+
+
+def _slot():
+    try:
+        import services
+        slot = services.get_persistence_service().get_save_slot_proto_buff()
+        return str(int(slot.slot_id)) if slot is not None else None
+    except Exception:
+        return None
+
+
+def load_members(slot=None, path=None):
+    slot = slot or _slot()
+    try:
+        data = json.load(open(path or _path(), encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    return (data.get(slot) or {}) if slot else {}
+
+
+def save_members(members, slot=None, path=None):
+    slot = slot or _slot()
+    if not slot:
+        return
+    path = path or _path()
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data[slot] = members
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+# ---------- game operations (this PC) ----------
+def _sim_info(sim_id):
+    import services
+    return services.sim_info_manager().get(int(sim_id))
+
+
+def _active_household():
+    import services
+    return services.active_household()
+
+
+def _household_ids():
+    hh = _active_household()
+    return [int(si.sim_id) for si in hh.sim_info_gen()] if hh is not None else []
+
+
+def _despawn(sim_info):
+    sim = sim_info.get_sim_instance()
+    if sim is not None:
+        try:
+            sim.schedule_destroy_asap(source=sim, cause="S4OM: player left the game")
+        except TypeError:
+            sim.schedule_destroy_asap()
+
+
+def _spawn(sim_info):
+    if sim_info.get_sim_instance() is not None:
+        return
+    from sims.sim_spawner import SimSpawner
+    SimSpawner.spawn_sim(sim_info, spawn_at_lot=True)
+
+
+def do_move_in(sim_id):
+    """Move a Sim that lives elsewhere in this world into the played household, and onto the lot."""
+    import services
+    si = _sim_info(sim_id)
+    hh = _active_household()
+    if si is None or hh is None:
+        return False, "Sim or household not found"
+    if si.household is hh:
+        _spawn(si)
+        return True, "already in the household"
+    ok, why = can_move_in(len(list(hh.sim_info_gen())), False)
+    if not ok:
+        return False, why
+    services.household_manager().switch_sim_from_household_to_target_household(
+        si, si.household, hh, destroy_if_empty_household=False)
+    _spawn(si)
+    _moved_out_home.pop(int(sim_id), None)
+    return True, "moved in"
+
+
+def do_move_out(sim_id):
+    """Move a Sim out of the played household into a household of their own (kept in the save,
+    protected from the game's population clean-up), and off the lot."""
+    import services
+    si = _sim_info(sim_id)
+    hh = _active_household()
+    if si is None or hh is None or si.household is not hh:
+        return False, "not in the household"
+    if len(list(hh.sim_info_gen())) <= 1:
+        return False, "the household's last Sim can't leave"
+    hm = services.household_manager()
+    home = hm.get(_moved_out_home.get(int(sim_id), 0)) if _moved_out_home.get(int(sim_id)) else None
+    if home is None:
+        home = hm.create_household(hh.account)
+        try:
+            home.name = "{}'s place".format(getattr(si, "first_name", "") or "S4OM")
+        except Exception:
+            pass
+    hm.switch_sim_from_household_to_target_household(si, hh, home, destroy_if_empty_household=False)
+    try:
+        home.set_played_household(True)       # played households aren't culled -> the Sim stays in the save
+    except Exception as e:
+        network._log("living_world: couldn't protect household: {}".format(e))
+    _moved_out_home[int(sim_id)] = int(home.id)
+    _despawn(si)
+    return True, "moved out"
+
+
+# ---------- host decisions, told to everyone ----------
+def move_in(sim_id, name="", key=""):
+    """Host: a player joined as this Sim."""
+    ok, msg = do_move_in(sim_id)
+    network._log("living_world: move in {} for {} -> {} ({})".format(sim_id, name or "?", ok, msg))
+    if ok and network._is_host:
+        if key:
+            members = load_members()
+            members[key] = {"name": str(name)[:32], "sim": int(sim_id), "since": int(time.time())}
+            save_members(members)
+        network._broadcast({"type": "world_move", "dir": "in", "sim": int(sim_id)})
+    return ok, msg
+
+
+def move_out(sim_id, reason="left"):
+    ok, msg = do_move_out(sim_id)
+    network._log("living_world: move out {} ({}) -> {} ({})".format(sim_id, reason, ok, msg))
+    if ok and network._is_host:
+        network._broadcast({"type": "world_move", "dir": "out", "sim": int(sim_id)})
+    return ok, msg
+
+
+def on_world_move(data):
+    """Joiner: make the host's move in this game too."""
+    try:
+        sim_id = int(data.get("sim"))
+    except (TypeError, ValueError):
+        return
+    if data.get("dir") == "in":
+        ok, msg = do_move_in(sim_id)
+    else:
+        ok, msg = do_move_out(sim_id)
+    network._log("living_world: host said {} {} -> {} ({})".format(data.get("dir"), sim_id, ok, msg))
+
+
+def on_player_left(key=None, name=None):
+    """Host: a player left - their Sim moves out (kept in the world)."""
+    members = load_members()
+    for k, m in members.items():
+        if (key and k == key) or (not key and name and m.get("name") == name):
+            if m.get("sim") in _household_ids():
+                move_out(m["sim"], reason="{} left".format(m.get("name")))
+            return
+
+
+def player_left(name):
+    """Any thread (network): remember it; tick() moves their Sim out on the main thread."""
+    if name:
+        _left.append(str(name))
+
+
+def tick():
+    """Main thread (host): players who left -> their Sims move out."""
+    if not network._is_host:
+        return
+    while _left:
+        name = _left.pop(0)
+        try:
+            on_player_left(name=name)
+        except Exception as e:
+            network._log("living_world: move out for {} failed: {}".format(name, e))
+
+
+def session_cleanup(present_keys):
+    """Host, once per save per session: members still in the household whose player isn't here."""
+    global _cleaned_slot
+    slot = _slot()
+    if not slot or slot == _cleaned_slot:
+        return []
+    _cleaned_slot = slot
+    out = to_move_out(load_members(slot), set(_household_ids()), set(present_keys))
+    for sid in out:
+        move_out(sid, reason="player not here")
+    return out
+
+
+# ---------- console ----------
+try:
+    import sims4.commands
+
+    @sims4.commands.Command('mp_world_in', command_type=sims4.commands.CommandType.Live)
+    def mp_world_in(sim_id=None, name="", _connection=None):
+        out = sims4.commands.CheatOutput(_connection)
+        if not sim_id:
+            out("usage: mp_world_in <sim id> [player name]")
+            return
+        out("move in: {}".format(move_in(int(sim_id), name)))
+
+    @sims4.commands.Command('mp_world_out', command_type=sims4.commands.CommandType.Live)
+    def mp_world_out(sim_id=None, _connection=None):
+        out = sims4.commands.CheatOutput(_connection)
+        if not sim_id:
+            out("usage: mp_world_out <sim id>")
+            return
+        out("move out: {}".format(move_out(int(sim_id), reason="console")))
+
+    @sims4.commands.Command('mp_world_list', command_type=sims4.commands.CommandType.Live)
+    def mp_world_list(_connection=None):
+        out = sims4.commands.CheatOutput(_connection)
+        import services
+        hh = services.active_household()
+        out("household: " + ", ".join("{} {}".format(si.first_name, si.sim_id) for si in hh.sim_info_gen()))
+        others = [si for si in services.sim_info_manager().objects if si.household is not hh][:12]
+        out("others: " + ", ".join("{} {}".format(si.first_name, si.sim_id) for si in others))
+        network._log("living_world list: household {} | others {}".format(
+            [(si.first_name, si.sim_id) for si in hh.sim_info_gen()],
+            [(si.first_name, si.sim_id) for si in others]))
+except Exception:
+    pass

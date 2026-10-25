@@ -242,6 +242,11 @@ def on_client_disconnect(player_id):
             name = _members[player_id].get("name", "?")
             del _members[player_id]
             network._log("lobby: {} left the room".format(name))
+            try:
+                from multimod import living_world
+                living_world.player_left(name)          # their Sim moves out, kept in the world
+            except Exception:
+                pass
             _notify('{} left the room'.format(name))
             _broadcast_state()
     # v9.26: 级联清理（Gemini 架构审查 #4——离线级联结算）

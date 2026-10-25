@@ -132,7 +132,7 @@ HOST_ONLY_TYPES = frozenset([
     "travel_follow", "state_check", "obj_list",
     "challenge_start", "challenge_update", "challenge_end",
     "resync_start", "resync_ready", "resync_failed", "sim_owners", "world_state",
-    "host_left", "host_back", "start_hold", "control_rules",
+    "host_left", "host_back", "start_hold", "control_rules", "world_move",
 ])
 
 # fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
@@ -481,6 +481,12 @@ def _process_incoming():
                         dialog_router.note_owner(data.get("sim_id"), sender_pid)
                     except Exception:
                         pass
+            if mtype == "world_move" and sender_pid in (None, 0):
+                try:
+                    from multimod import living_world
+                    living_world.on_world_move(data)
+                except Exception as e:
+                    _log("world move err: {}".format(e))
             if mtype == "control_rules" and sender_pid in (None, 0):
                 try:
                     from multimod import control
@@ -1049,6 +1055,11 @@ def _desync_tick():
     except Exception as e:
         _log("control tick error: {}".format(e))
     try:
+        from multimod import living_world
+        living_world.tick()
+    except Exception as e:
+        _log("living world tick error: {}".format(e))
+    try:
         from multimod import world_sync
         world_sync.tick()
     except Exception as e:
@@ -1127,6 +1138,10 @@ def _check_launcher_cmd():
             ok, msg = resync.request()
             if not ok:
                 _notify("S4OM: " + msg)
+        elif cmd == "mp_world_join":
+            # fork: host let a player in as one of the world's Sims (living_world.py)
+            from multimod import living_world
+            living_world.move_in(data.get("sim"), data.get("name", ""), data.get("key", ""))
         elif cmd == "mp_control":
             # fork: host set who controls which Sim in the lobby (control.py)
             from multimod import control
