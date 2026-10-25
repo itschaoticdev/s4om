@@ -111,8 +111,16 @@ def library(folder=None):
 
 
 # ---------- game side ----------
-def import_sim(raw, index=0):
-    """Create one Sim from a Library household in the running game. -> (sim_info, message)."""
+def _sim_proto(raw, index):
+    from protocolbuffers import Sims_pb2
+    fam = Sims_pb2.AccountFamilyData()
+    fam.MergeFromString(family_bytes(raw))
+    return fam, (fam.sim[index] if 0 <= index < len(fam.sim) else None)
+
+
+def import_sim(raw, index=0, sim_id=None, hh_id=None):
+    """Create one Sim from a Library household in the running game. -> (sim_info, message).
+    The host picks fresh ids; every other game imports with the host's ids (byos_import)."""
     import services
     import id_generator
     from protocolbuffers import Sims_pb2
@@ -126,7 +134,7 @@ def import_sim(raw, index=0):
     del one.sim[:]
     sim = one.sim.add()
     sim.CopyFrom(fam.sim[index])
-    sim_id, hh_id = id_generator.generate_object_id(), id_generator.generate_object_id()
+    sim_id, hh_id = sim_id or id_generator.generate_object_id(), hh_id or id_generator.generate_object_id()
     sim.sim_id = sim_id
     sim.household_id = hh_id
     sim.significant_other = 0       # their Library spouse isn't in this world
@@ -147,14 +155,62 @@ def import_sim(raw, index=0):
     return sim_info, "imported"
 
 
+def apply_look(sim_info, raw, index=0):
+    """A returning player: keep their Sim's life in this world, take the look from their Library
+    (face, body, skin, voice, outfits) - same calls the game uses for Gallery Sims."""
+    from sims.sim_info_base_wrapper import SimInfoBaseWrapper
+    _fam, proto = _sim_proto(raw, index)
+    if proto is None:
+        return False
+    base = SimInfoBaseWrapper(first_name=proto.first_name, sim_id=proto.sim_id)
+    base.load_sim_info(proto)
+    SimInfoBaseWrapper.copy_physical_attributes(sim_info, base)
+    sim_info.load_outfits(base.save_outfits())
+    sim_info.resend_physical_attributes()
+    network._log("byos: refreshed {}'s look from their Library".format(sim_info.first_name))
+    return True
+
+
 def bring(raw, index=0, name="", key=""):
-    """Host: import the Sim, then move them into the played household. -> (ok, msg, sim id)."""
+    """Host: import the Sim (or, for a returning player, refresh their Sim's look), tell every
+    game to do the same, then move them into the played household. -> (ok, msg, sim id)."""
+    import base64
+    import services
     from multimod import living_world
-    sim_info, msg = import_sim(raw, index)
-    if sim_info is None:
-        return False, msg, 0
+    member = living_world.load_members().get(key) if key else None
+    sim_info = services.sim_info_manager().get(int(member["sim"])) if member and member.get("sim") else None
+    if sim_info is not None:
+        try:
+            apply_look(sim_info, raw, index)
+        except Exception as e:
+            network._log("byos: look refresh failed: {!r}".format(e))
+        look_only = True
+    else:
+        sim_info, msg = import_sim(raw, index)
+        if sim_info is None:
+            return False, msg, 0
+        look_only = False
+    network._broadcast({"type": "byos_import", "household": base64.b64encode(raw).decode(), "index": int(index),
+                        "sim": int(sim_info.sim_id), "household_id": int(sim_info.household_id),
+                        "look_only": look_only})
     ok, msg = living_world.move_in(sim_info.sim_id, name, key)
     return ok, msg, sim_info.sim_id
+
+
+def on_byos_import(data):
+    """Every other game: the host imported a player's own Sim - import it with the same ids, so
+    the move-in that follows finds them here too."""
+    import base64
+    import services
+    if network._is_host:
+        return
+    raw = base64.b64decode(str(data.get("household") or ""))
+    index, sim_id = int(data.get("index") or 0), int(data.get("sim") or 0)
+    existing = services.sim_info_manager().get(sim_id)
+    if existing is not None:
+        apply_look(existing, raw, index)
+    elif not data.get("look_only"):
+        import_sim(raw, index, sim_id, int(data.get("household_id") or 0) or None)
 
 
 def _resolve(arg):
@@ -185,7 +241,8 @@ try:
             out("usage: mp_byos_import <file name|part of it> [sim #] [player name]")
             return
         try:
-            res = bring(open(p, "rb").read(), int(index), name)
+            with open(p, "rb") as f:
+                res = bring(f.read(), int(index), name, ("console:" + name) if name else "")
         except Exception as e:
             res = (False, "error: {}".format(e), 0)
             network._log("byos import failed: {!r}".format(e))

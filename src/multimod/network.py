@@ -132,7 +132,7 @@ HOST_ONLY_TYPES = frozenset([
     "travel_follow", "state_check", "obj_list",
     "challenge_start", "challenge_update", "challenge_end",
     "resync_start", "resync_ready", "resync_failed", "sim_owners", "world_state",
-    "host_left", "host_back", "start_hold", "control_rules", "world_move",
+    "host_left", "host_back", "start_hold", "control_rules", "world_move", "byos_import",
 ])
 
 # fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
@@ -481,6 +481,12 @@ def _process_incoming():
                         dialog_router.note_owner(data.get("sim_id"), sender_pid)
                     except Exception:
                         pass
+            if mtype == "byos_import" and sender_pid in (None, 0):
+                try:
+                    from multimod import byos
+                    byos.on_byos_import(data)
+                except Exception as e:
+                    _log("byos import err: {}".format(e))
             if mtype == "world_move" and sender_pid in (None, 0):
                 try:
                     from multimod import living_world

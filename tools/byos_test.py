@@ -50,5 +50,50 @@ open(os.path.join(d, "0x0!0x2.householdbinary"), "wb").write(b"broken")
 lib = byos.library(d)
 check("good household listed, broken one skipped", len(lib) == 1 and lib[0]["household"] == "French")
 
+print("-- host: new player imports + tells everyone; returning player keeps their Sim")
+import types  # noqa: E402
+from multimod import network, living_world  # noqa: E402
+sent, calls = [], []
+network._broadcast = sent.append
+network._log = lambda *a: None
+world = {}
+services = sys.modules.setdefault("services", types.ModuleType("services"))
+services.sim_info_manager = lambda: types.SimpleNamespace(get=lambda i: world.get(i))
+members = {}
+living_world.load_members = lambda slot=None, path=None: members
+living_world.move_in = lambda sim, name="", key="": (calls.append(("in", sim, key)), (True, "moved in"))[1]
+byos.import_sim = lambda raw, index=0, sim_id=None, hh_id=None: (
+    calls.append(("import", sim_id, hh_id)),
+    world.setdefault(sim_id or 900, types.SimpleNamespace(sim_id=sim_id or 900, household_id=hh_id or 901, first_name="E")),
+    (world[sim_id or 900], "imported"))[2]
+byos.apply_look = lambda si, raw, index=0: calls.append(("look", si.sim_id)) or True
+ok, msg, sid = byos.bring(raw, 0, "Ed", "kEd")
+check("new player: imported, then moved in", ok and sid == 900 and [c[0] for c in calls] == ["import", "in"])
+check("...every game told to import with the host's ids", sent and sent[-1]["type"] == "byos_import"
+      and sent[-1]["sim"] == 900 and sent[-1]["household_id"] == 901 and sent[-1]["look_only"] is False
+      and byos.family_bytes(__import__("base64").b64decode(sent[-1]["household"])) == byos.family_bytes(raw))
+members["kEd"] = {"name": "Ed", "sim": 900}
+calls.clear()
+ok, msg, sid = byos.bring(raw, 0, "Ed", "kEd")
+check("returning player: same Sim, look refreshed, no second copy", ok and sid == 900
+      and [c[0] for c in calls] == ["look", "in"] and sent[-1]["look_only"] is True)
+calls.clear()
+members["kEd"] = {"name": "Ed", "sim": 12345}          # their Sim was deleted from this world
+byos.bring(raw, 0, "Ed", "kEd")
+check("member's Sim gone -> imported fresh", calls and calls[0][0] == "import")
+
+print("-- every other game")
+network._is_host = False
+world.clear()
+calls.clear()
+byos.on_byos_import({"household": sent[0]["household"], "index": 0, "sim": 777, "household_id": 778, "look_only": False})
+check("peer imports with the host's ids", calls == [("import", 777, 778)])
+calls.clear()
+byos.on_byos_import({"household": sent[0]["household"], "index": 0, "sim": 777, "household_id": 778, "look_only": True})
+check("peer already has them -> look only", calls == [("look", 777)])
+network._is_host = True
+calls.clear()
+byos.on_byos_import({"household": sent[0]["household"], "sim": 5})
+check("host ignores its own broadcast", calls == [])
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)
