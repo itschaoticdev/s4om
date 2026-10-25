@@ -15,8 +15,8 @@ save is sent to everyone:
 Automatic triggers (host): leaving build/buy mode after changes, a new Sim joining the
 household (birth, adoption). Manual: mp_resync, or the launcher's Re-sync button.
 Turn the build-mode trigger off with launcher config "resync_after_build": false.
-Build-mode trigger only runs with "build_share": "save" - the default is the Library route
-(lot_share.py), which doesn't need anyone to reload.
+Build-mode trigger runs for the host with "build_share" "auto" (default) or "save"; with
+"library" everyone shares builds through the Library instead (lot_share.py).
 """
 import os
 import threading
@@ -219,8 +219,8 @@ def _on_build_buy_exit(*args, **kwargs):
     if not network._is_host or not network._clients or not _cfg_on("resync_after_build"):
         return
     from multimod import lot_share
-    if lot_share.share_mode() != "save":
-        return               # default: build changes go through the Library (lot_share.py)
+    if lot_share.share_mode() == "library":
+        return               # everyone builds through the Library (lot_share.py)
     try:
         import services
         if not services.get_zone_manager().build_buy_zones_changed:

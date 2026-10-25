@@ -14,8 +14,8 @@ Library lot onto the current lot with Sims still on it. So:
 Build lock: entering build mode tells the others "<name> is building" so two people don't
 change the same lot at once. It's a warning, nobody is kicked out of build mode.
 
-Launcher config "build_share": "library" (default) or "save" (old way: host saves and
-everyone reloads, resync.py).
+Launcher config "build_share": "auto" (default - the host's changes go out as a re-sync, see
+resync.py; joiners use the Library), "library" (everyone uses the Library) or "save" (host only).
 """
 import os
 import time
@@ -63,11 +63,20 @@ def _zone_id():
 
 
 def share_mode():
+    """"auto" (default): the host's build changes go out as a re-sync the moment they leave build
+    mode (resync.py - one click for everyone to load), a joiner's go through the Library.
+    "library": everyone uses the Library. "save": host only, re-sync (the old behaviour)."""
     try:
-        v = (network._load_launcher_config() or {}).get("build_share", "library")
-        return "save" if v == "save" else "library"
+        v = (network._load_launcher_config() or {}).get("build_share", "auto")
+        return v if v in ("auto", "library", "save") else "auto"
     except Exception:
-        return "library"
+        return "auto"
+
+
+def uses_library():
+    """Whether THIS player's build changes go through the Library."""
+    mode = share_mode()
+    return mode == "library" or (mode == "auto" and not network._is_host)
 
 
 def library_saved_since(since, tray=None):
@@ -102,7 +111,11 @@ def lock_text(lock, now=None):
 def _on_enter(*args, **kwargs):
     global _enter_at
     _enter_at = time.time()
-    if not _in_session() or share_mode() != "library":
+    if not _in_session() or share_mode() == "save":
+        return
+    if not uses_library():          # host in auto: re-sync on exit, nothing to remember
+        network._notify("S4OM: build away - when you leave build mode your changes go to everyone automatically.")
+        _send({"type": "build_lock", "on": True, "name": _my_name(), "zone": _zone_id()})
         return
     text = lock_text(_lock if _lock and _lock.get("zone") in (0, _zone_id()) else None)
     if text:
@@ -114,9 +127,11 @@ def _on_enter(*args, **kwargs):
 
 
 def _on_exit(*args, **kwargs):
-    if not _in_session() or share_mode() != "library":
+    if not _in_session() or share_mode() == "save":
         return
     _send({"type": "build_lock", "on": False, "name": _my_name(), "zone": _zone_id()})
+    if not uses_library():          # host in auto: resync.py sends the save
+        return
     changed = True
     try:
         import services

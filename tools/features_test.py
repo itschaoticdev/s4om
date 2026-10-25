@@ -213,9 +213,21 @@ def part_a():
     os.utime(old, (t0 - 3600, t0 - 3600))
     os.remove(os.path.join(tray, "0x00000003!0x0000000000000abc.blueprint"))
     check("lot: only an old Library lot -> not saved", not ls.library_saved_since(t0, tray))
-    check("lot: default share mode = library", ls.share_mode() == "library")
+    check("lot: default share mode = auto", ls.share_mode() == "auto")
+    was_host = network._is_host
+    network._is_host = True
+    check("lot: auto - host re-syncs instead of the Library", not ls.uses_library())
+    network._is_host = False
+    check("lot: auto - joiner uses the Library", ls.uses_library())
+    network._is_host = was_host
     network._load_launcher_config = lambda: {"build_share": "save"}
     check("lot: build_share save -> old resync way", ls.share_mode() == "save")
+    network._load_launcher_config = lambda: {"build_share": "library"}
+    network._is_host = True
+    check("lot: library mode - host uses the Library too", ls.uses_library())
+    network._is_host = was_host
+    network._load_launcher_config = lambda: {"build_share": "nonsense"}
+    check("lot: unknown setting falls back to auto", ls.share_mode() == "auto")
     network._load_launcher_config = lambda: {}
     logs.clear()
     ls.on_lock({"on": True, "name": "Sam", "zone": 5})

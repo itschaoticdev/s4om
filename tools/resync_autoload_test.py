@@ -65,5 +65,30 @@ autoload._load_fn = lambda version=None: (None, "game version 9.9 not supported 
 autoload.arm(0xff40)
 check("unsupported game version: skipped, not a crash", autoload.maybe_autoload().startswith("skipped"))
 
+# build mode exit -> automatic re-sync (host, default "auto"); not with "library"
+import types
+calls = []
+resync.request = lambda reason="", auto=False: (calls.append((reason, auto)), (True, "ok"))[1]
+zm = types.SimpleNamespace(build_buy_zones_changed=True)
+services_mod = sys.modules.get("services") or types.ModuleType("services")
+services_mod.get_zone_manager = lambda: zm
+sys.modules["services"] = services_mod
+network._is_host, network._clients = True, {2: ("s", None)}
+cfg.clear()
+resync._on_build_buy_exit()
+check("auto: host leaving build mode with changes re-syncs", calls and calls[-1][1] is True)
+calls.clear()
+zm.build_buy_zones_changed = False
+resync._on_build_buy_exit()
+check("auto: looked around, changed nothing -> no re-sync", calls == [])
+zm.build_buy_zones_changed = True
+cfg["build_share"] = "library"
+resync._on_build_buy_exit()
+check("library mode: host doesn't re-sync", calls == [])
+cfg.clear()
+network._is_host = False
+resync._on_build_buy_exit()
+check("joiner never triggers a re-sync", calls == [])
+
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)
