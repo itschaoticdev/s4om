@@ -125,14 +125,41 @@ def collect_running_interactions(sim):
     return result
 
 
+def owns(sim_id, is_host, owners, my_sim_id):
+    """Only the player controlling a Sim reports what it does (pure, tested). The host owns every
+    Sim no joiner is playing; a joiner owns only the Sim they have selected. Before this both
+    games reported every household Sim, so each echoed the other player's actions back."""
+    if is_host:
+        return owners.get(sim_id) in (None, 0)
+    return my_sim_id is not None and sim_id == my_sim_id
+
+
+_sent_count = 0
+
+
+def recently_applied(sim_id, within=15.0):
+    """walk.py: a Sim we just told to do something (sit, cook...) - don't route it elsewhere."""
+    t = _applied_ts.get(sim_id)
+    return t is not None and time.time() - t < within
+
+
 # ---------------- 广播 ----------------
 def _broadcast_loop():
     global _running
     while _running:
         try:
             sims = _iter_sims()
+            try:
+                from multimod import dialog_router
+                owners = dict(dialog_router._owners)
+            except Exception:
+                owners = {}
+            me = _get_my_sim()
+            my_id = getattr(getattr(me, "sim_info", None), "id", None)
             for sim in sims:
                 sim_id = getattr(getattr(sim, "sim_info", None), "id", 0)
+                if not owns(sim_id, network._is_host, owners, my_id):
+                    continue
                 if sim_id in _applied_ts and time.time() - _applied_ts[sim_id] < SUPPRESS_SEC:
                     continue  # 回环抑制：本端刚 push 的交互不广播
                 seen = _seen_interactions.setdefault(sim_id, set())
@@ -153,9 +180,13 @@ def _broadcast_loop():
 
 
 def _broadcast_interaction(sim_id, key):
+    global _sent_count
     if network is None:
         return
     guid, target_id = key
+    _sent_count += 1
+    if _sent_count <= 30 or _sent_count % 25 == 0:
+        network._log("interaction_sync: sent {} on sim {} (target {}) #{}".format(guid, sim_id, target_id, _sent_count))
     try:
         if network._is_host:
             network._broadcast({"type": "interaction", "sim_id": sim_id,

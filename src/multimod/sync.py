@@ -289,7 +289,9 @@ def _sync_loop():
                 pass
             sim_id = _get_my_sim_id()
             sim = _get_active_sim()
-            if sim is not None and sim_id is not None and network._client_socket is not None:
+            # fork: the host has no _client_socket (it broadcasts) - this used to skip every
+            # round on the host, so joiners never saw the host's Sims move at all.
+            if sim is not None and sim_id is not None and (network._is_host or network._client_socket is not None):
                 pos = _get_sim_position(sim)
                 if pos is not None:
                     pos_list = [pos.x, pos.y, pos.z]
@@ -412,6 +414,14 @@ def process_message(data):
             if _disable_sim_autonomy(sim):
                 _disabled_autonomy_sims.add(sim_id)
                 network._log("auto-disabled AI for remote sim {}".format(sim_id))
+        # fork: more than a step away -> the Sim WALKS there (game's own Go Here, walk.py)
+        try:
+            from multimod import walk
+            if walk.handle(sim, int(sim_id), pos):
+                _remote_targets.pop(int(sim_id), None)
+                return
+        except Exception as e:
+            network._log("walk error: {}".format(e))
         # v7.0: 快照插值——缓存目标位置，由插值循环平滑逼近（不再直接瞬移）
         try:
             from sims4.math import Vector3

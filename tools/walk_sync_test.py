@@ -1,0 +1,74 @@
+# -*- coding: utf-8 -*-
+"""Seeing each other: walking (walk.py), who reports actions (interaction_sync.owns),
+no double load on reconnect (resync.needs_resync), host sends positions (sync loop).
+Run:  python tools/walk_sync_test.py   (Python 3.7)"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import two_process_test as t  # noqa: E402
+
+res = []
+
+
+def check(name, ok):
+    res.append(bool(ok))
+    print("PASS" if ok else "FAIL", name)
+
+
+t._install_game_stubs()
+sys.path.insert(0, t.SRC)
+from multimod import walk, interaction_sync as isync, resync  # noqa: E402
+
+print("-- walking instead of sliding")
+here = (0.0, 0.0, 0.0)
+check("half a metre off -> slide the last bit", walk.decide(here, (0.5, 0, 0), None, 100) == "slide")
+check("4 m away -> walk there (Go Here)", walk.decide(here, (4, 0, 0), None, 100) == "walk")
+check("other side of the world -> jump", walk.decide(here, (80, 0, 0), None, 100) == "teleport")
+check("already walking to that spot -> leave them be", walk.decide(here, (4, 0, 0), ((4.2, 0, 0), 99), 100) == "walking")
+check("target moved 3 m but we just sent them -> wait a moment", walk.decide(here, (7, 0, 0), ((4, 0, 0), 99.5), 100) == "walking")
+check("target moved 3 m, a second later -> new Go Here", walk.decide(here, (7, 0, 0), ((4, 0, 0), 98), 100) == "walk")
+check("walking 10 s and still not there -> slide instead", walk.decide(here, (4, 0, 0), ((4, 0, 0), 90), 100) == "slide")
+
+mk = lambda n: type("T", (), {}) if False else type(n.replace("-", "_"), (), {})
+check("picks the plain Go Here", walk.pick_go_here([mk("terrain-GoHere_Toddler"), mk("terrain-GoHere"),
+                                                     mk("terrain-GoHere_Bike")]).__name__ == "terrain_GoHere")
+check("...or the shortest plain one if named differently", walk.pick_go_here([mk("terrain_GoHereRally"), mk("GoHere_Adult"),
+                                                                              mk("GoHere_Adult_Long")]).__name__ == "GoHere_Adult")
+check("none -> None (Sims slide like before)", walk.pick_go_here([]) is None)
+
+print("-- only the player controlling a Sim reports what it does")
+owners = {101: 0, 102: 1}
+check("host reports its own Sim", isync.owns(101, True, owners, None))
+check("host reports a Sim nobody is playing", isync.owns(103, True, owners, None))
+check("host does NOT echo Ani's Sim back", not isync.owns(102, True, owners, None))
+check("joiner reports the Sim they're playing", isync.owns(102, False, owners, 102))
+check("joiner does NOT report the host's Sims", not isync.owns(101, False, owners, 102))
+check("joiner with no Sim selected reports nothing", not isync.owns(102, False, owners, None))
+
+print("-- sitting: a Sim told to sit isn't routed away")
+import time  # noqa: E402
+isync._applied_ts[555] = time.time()
+check("just told to sit -> busy", isync.recently_applied(555))
+isync._applied_ts[556] = time.time() - 60
+check("a minute ago -> free to walk again", not isync.recently_applied(556))
+
+print("-- no second load when a player's Sim moves back in")
+check("first look: nothing to compare", resync.needs_resync(None, {1, 2}, set()) == set())
+check("player reconnects, their Sim moved back in -> no re-sync", resync.needs_resync({1, 2}, {1, 2, 3}, {3}) == set())
+check("a baby is born -> re-sync", resync.needs_resync({1, 2}, {1, 2, 9}, set()) == {9})
+check("baby + reconnect at once -> re-sync for the baby only", resync.needs_resync({1}, {1, 3, 9}, {3}) == {9})
+resync._expected.clear()
+resync.expect(77)
+check("living_world.move_in marks the Sim expected", 77 in resync._expected)
+
+print("-- the host sends its Sims' positions")
+src = open(os.path.join(t.SRC, "multimod", "sync.py"), encoding="utf-8").read()
+check("send loop no longer needs a client socket on the host",
+      "(network._is_host or network._client_socket is not None)" in src)
+lw = open(os.path.join(t.SRC, "multimod", "living_world.py"), encoding="utf-8").read()
+check("living_world.move_in tells resync to expect the Sim", "resync.expect(sim_id)" in lw)
+
+print("{}/{} passed".format(sum(res), len(res)))
+sys.exit(0 if all(res) else 1)

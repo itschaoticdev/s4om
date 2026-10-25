@@ -42,7 +42,6 @@ _reason = ""
 _display = ""
 _last_done = 0.0
 _hooks_installed = False
-_household_count = None
 
 
 def _saves_dir():
@@ -244,23 +243,43 @@ def _install_hooks():
         pass
 
 
+_household_ids = None
+_expected = set()       # Sims living_world/byos moved in - every game already got them
+
+
+def expect(sim_id):
+    """living_world.move_in: this Sim joining the household is already on everyone's PC
+    (world_move / byos_import), so it is NOT a reason to re-sync. Before this, a player
+    reconnecting got their Sim moved back in -> 'new Sim' -> a second full load."""
+    _expected.add(int(sim_id))
+
+
+def needs_resync(old_ids, new_ids, expected):
+    """Pure (tested): Sims that appeared in the household that no other game knows about."""
+    if old_ids is None:
+        return set()
+    return set(new_ids) - set(old_ids) - set(expected)
+
+
 def _check_household():
     """A new Sim in the household (newborn, adoption) only exists on the host's PC -> re-sync."""
-    global _household_count
+    global _household_ids
     if not network._is_host:
         return
     try:
         import services
         hh = services.active_household()
-        n = len(list(hh.sim_info_gen())) if hh is not None else None
+        ids = {int(si.sim_id) for si in hh.sim_info_gen()} if hh is not None else None
     except Exception:
         return
-    if n is None:
+    if ids is None:
         return
-    if _household_count is not None and n > _household_count and network._clients:
+    new = needs_resync(_household_ids, ids, _expected)
+    if new and network._clients:
         ok, msg = request("has a new Sim in the household", auto=True)
-        network._log("resync: household grew {} -> {}: {}".format(_household_count, n, msg))
-    _household_count = n
+        network._log("resync: new Sim(s) {} in the household: {}".format(sorted(new), msg))
+    _expected.difference_update(ids - set(_household_ids or ()))
+    _household_ids = ids
 
 
 if sims4 is not None:

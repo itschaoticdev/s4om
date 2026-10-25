@@ -176,6 +176,11 @@ def do_move_out(sim_id, home_id=None):
 # ---------- host decisions, told to everyone ----------
 def move_in(sim_id, name="", key=""):
     """Host: a player joined as this Sim."""
+    try:
+        from multimod import resync
+        resync.expect(sim_id)         # everyone gets this move - no re-sync for it
+    except Exception:
+        pass
     ok, msg = do_move_in(sim_id)
     network._log("living_world: move in {} for {} -> {} ({})".format(sim_id, name or "?", ok, msg))
     if ok and network._is_host:
