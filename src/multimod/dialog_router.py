@@ -83,16 +83,31 @@ def owner_sim_id(dialog):
         return None
 
 
-def route_target(sim_id, me, my_active):
+def route_target(sim_id, me, my_active, allowed_pids=None):
     """Who should see a pop-up about `sim_id`. Pure - the whole routing rule in one place:
-      - the Sim I'm actively controlling        -> me
-      - a Sim another player actively controls  -> that player
-      - a Sim nobody controls right now          -> the host (someone has to answer, and only once)
+      - the Sim I'm actively controlling          -> me
+      - a Sim another player actively controls    -> that player
+      - nobody on it now, but the host gave it to players (control.py) -> one of them (host first)
+      - a Sim nobody controls                      -> the host (someone has to answer, and only once)
     """
     if sim_id is None or sim_id == my_active:
         return me
     pid = _owners.get(sim_id)
-    return pid if pid is not None else 0
+    if pid is not None:
+        return pid
+    if allowed_pids:
+        return 0 if 0 in allowed_pids else allowed_pids[0]
+    return 0
+
+
+def _allowed_pids(sim_id):
+    if sim_id is None:
+        return []
+    try:
+        from multimod import control
+        return control.players_allowed(sim_id)
+    except Exception:
+        return []
 
 
 def note_my_sim():
@@ -166,7 +181,8 @@ def maybe_forward(service, dialog, kwargs):
     if not (in_session() and enabled()):
         return False
     me = 0 if network._is_host else network._my_player_id
-    pid = route_target(owner_sim_id(dialog), me, _my_active_sim())
+    sid = owner_sim_id(dialog)
+    pid = route_target(sid, me, _my_active_sim(), _allowed_pids(sid))
     if pid == me:
         return False
     try:

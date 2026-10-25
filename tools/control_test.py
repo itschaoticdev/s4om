@@ -131,5 +131,32 @@ client.selectable_sims = list(sims.values())
 check("rules cleared -> everyone controls everyone again",
       control.apply() == "all" and client.set_active_sim_info(sims[TOM]) is not False)
 
+print("-- audit 10-25: solo games are never limited; Sims come back when the session ends")
+control.set_rules({"Ani": [JERRY]})
+client.selectable_sims = list(sims.values())
+network._is_host, network._clients, network._client_socket = False, {}, "hostsock"
+control.apply()
+check("in session: Ani limited to Jerry", [s.sim_id for s in client.selectable_sims] == [JERRY])
+network._client_socket = None                     # host left / session over
+control.tick(now=_t.time() + 100)
+check("session over: every household Sim selectable again", sorted(s.sim_id for s in client.selectable_sims) == [TOM, JERRY, SPIKE])
+check("solo: apply() doesn't limit", control.apply() == "not in a session" and len(client.selectable_sims) == 3)
+check("solo: switching to anyone allowed", client.set_active_sim_info(sims[TOM]) is not False)
+
+print("-- audit: pop-ups for a Sim nobody is on go to a player allowed to control it")
+control._rules = {"Kam": [TOM, JERRY], "Ani": [JERRY]}
+members = {0: {"name": "Host"}, 1: {"name": "Kam"}, 2: {"name": "Ani"}}
+check("players allowed Jerry: Kam + Ani", control.players_allowed(JERRY, members) == [1, 2])
+check("players allowed Tom: Kam", control.players_allowed(TOM, members) == [1])
+check("no rules -> nobody singled out", control.players_allowed(SPIKE, members) == [])
+from multimod import dialog_router as dr
+dr._owners.clear()
+check("Tom unattended -> Kam (allowed) not the host", dr.route_target(TOM, 0, None, [1]) == 1)
+check("host allowed too -> host first", dr.route_target(TOM, 2, None, [0, 1]) == 0)
+check("nobody allowed -> host", dr.route_target(SPIKE, 2, None, []) == 0)
+dr._owners[TOM] = 2
+check("someone actively on it still wins", dr.route_target(TOM, 0, None, [1]) == 2)
+dr._owners.clear()
+
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)

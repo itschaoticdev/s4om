@@ -23,6 +23,7 @@ _last_send = 0.0
 _patched = False
 _told = set()
 _cfg_seen = None       # last control_rules value seen in the launcher config (host)
+_limited = False       # we trimmed this player's Sims - give them all back when the session ends
 
 
 def _my_name():
@@ -56,6 +57,19 @@ def allowed_for(name, household_ids, rules=None):
     return keep or None
 
 
+def players_allowed(sim_id, members=None):
+    """Player ids whose rules include this Sim (host's lobby member map: pid -> {"name"})."""
+    if not _rules:
+        return []
+    if members is None:
+        try:
+            from multimod import lobby
+            members = dict(lobby._members)
+        except Exception:
+            members = {}
+    return sorted(pid for pid, m in members.items() if int(sim_id) in _rules.get(str(m.get("name", "")), []))
+
+
 def _client():
     import services
     return services.client_manager().get_first_client()
@@ -73,14 +87,39 @@ def _notify_once(key, text):
         network._notify(text)
 
 
+def restore():
+    """Session over (or rules cleared): every household Sim is selectable again. The game doesn't
+    save the selectable list, but a player who stays in the game after the host leaves - or the
+    host playing the same save solo later - must get everyone back without a reload."""
+    global _limited
+    client = _client()
+    if client is None:
+        return
+    have = {int(si.sim_id) for si in client.selectable_sims}
+    for sid in _household_ids():
+        if sid not in have:
+            client.add_selectable_sim_by_id(sid)
+    _limited = False
+    network._log("control: all household Sims selectable again")
+
+
 def apply():
-    """Trim this player's selectable Sims to their allowed ones. Returns a short status."""
+    """Trim this player's selectable Sims to their allowed ones. Returns a short status.
+    Only during a multiplayer session - rules left in the config never limit a solo game."""
+    global _limited
+    if not in_session():
+        if _limited:
+            restore()
+        return "not in a session"
     client = _client()
     if client is None:
         return "no client"
     allowed = allowed_for(_my_name(), _household_ids())
     if allowed is None:
+        if _limited:
+            restore()
         return "all"
+    _limited = True
     have = {int(si.sim_id) for si in client.selectable_sims}
     for sid in allowed:
         if sid not in have:
@@ -180,6 +219,12 @@ def tick(now=None):
             if want != _rules and not (first and not want):
                 set_rules(want)
     if not _rules:
+        if _limited:
+            restore()
+        return
+    if not in_session():
+        if _limited:
+            restore()
         return
     if network._is_host and network._clients and now - _last_send > 10:
         _last_send = now
