@@ -54,6 +54,26 @@ check("host held until Ani loads in", held == [["Ani"]])
 ans = json.load(open(jr._answer_path()))
 check("answer for the launcher: allowed + which save", ans["rid"] == "rid1" and ans["allow"] is True and ans["save"] == "Slot_00000005.save")
 
+print("-- bring your own Sim: imported, THEN moved in, THEN saved")
+from multimod import byos  # noqa: E402
+check("host is asked about their own Sim", jr.text_for("Ed", "Edna", own=True).startswith("Ed wants to join your game with their own Sim Edna."))
+order.clear()
+os.makedirs(os.path.join(d, "mp_byos"), exist_ok=True)
+hf = os.path.join(d, "mp_byos", "ed.householdbinary")
+open(hf, "wb").write(b"HH")
+byos.bring = lambda raw, index=0, name="", key="": (order.append(("bring", raw, index, name)), (True, "moved in", 555))[1]
+check("let in with own Sim", jr.let_in("rid9", "Ed", None, hf, 0))
+check("answer tells the launcher the new Sim's id", json.load(open(jr._answer_path()))["sim"] == 555)
+check("their household was imported before the save", [o[0] for o in order if o[0] in ("bring", "save")] == ["bring", "save"]
+      and order[0][1] == b"HH")
+open(os.path.join(d, "elsewhere.householdbinary"), "wb").write(b"HH")
+order.clear()
+check("a file outside Mods\mp_byos is never read", jr.let_in("rid11", "Ed", None, os.path.join(d, "elsewhere.householdbinary"), 0) is False
+      and not order)
+os.remove(hf)
+check("household file gone -> not let in", jr.let_in("rid10", "Ed", None, hf, 0) is False
+      and json.load(open(jr._answer_path()))["allow"] is False)
+
 print("-- No / problems")
 lw.move_in = lambda sim, name="", key="": (False, "the household is full (8 Sims)")
 order.clear()
