@@ -50,13 +50,49 @@ def in_session():
 
 # ---------- who controls which Sim ----------
 def note_owner(sim_id, pid):
-    """Host: called for every sim_pos / sim_state - the sender controls that Sim."""
+    """Host: called for every sim_pos / sim_state - the sender is actively controlling that Sim.
+    One active Sim per player: switching to another Sim releases the old one, so a pop-up about
+    the Sim you just left no longer chases you (2026-10-25 - Kody saw other players' prompts)."""
     try:
         sim_id, pid = int(sim_id), int(pid)
     except (TypeError, ValueError):
         return
-    if _owners.get(sim_id) != pid:
-        _owners[sim_id] = pid
+    if _owners.get(sim_id) == pid:
+        return
+    for sid in [s for s, p in _owners.items() if p == pid]:
+        del _owners[sid]
+    _owners[sim_id] = pid
+
+
+def _my_active_sim():
+    try:
+        from multimod import sync
+        sid = sync._get_my_sim_id()
+        return int(sid) if sid is not None else None
+    except Exception:
+        return None
+
+
+def owner_sim_id(dialog):
+    """The Sim a pop-up is about, or None (household/world pop-ups)."""
+    try:
+        owner = dialog.owner
+        sid = getattr(owner, "sim_id", None) or getattr(owner, "id", None)
+        return int(sid) if sid else None
+    except Exception:
+        return None
+
+
+def route_target(sim_id, me, my_active):
+    """Who should see a pop-up about `sim_id`. Pure - the whole routing rule in one place:
+      - the Sim I'm actively controlling        -> me
+      - a Sim another player actively controls  -> that player
+      - a Sim nobody controls right now          -> the host (someone has to answer, and only once)
+    """
+    if sim_id is None or sim_id == my_active:
+        return me
+    pid = _owners.get(sim_id)
+    return pid if pid is not None else 0
 
 
 def note_my_sim():
@@ -87,15 +123,6 @@ def on_owners(data):
         _owners.update({int(k): int(v) for k, v in (data.get("owners") or {}).items()})
     except Exception:
         pass
-
-
-def owner_of(dialog):
-    try:
-        owner = dialog.owner
-        sid = int(getattr(owner, "sim_id", None) or getattr(owner, "id", 0))
-    except Exception:
-        return None
-    return _owners.get(sid)
 
 
 # ---------- sending ----------
@@ -138,9 +165,9 @@ def maybe_forward(service, dialog, kwargs):
     """True when the dialog was sent to its owner instead of being shown here."""
     if not (in_session() and enabled()):
         return False
-    pid = owner_of(dialog)
     me = 0 if network._is_host else network._my_player_id
-    if pid is None or pid == me:
+    pid = route_target(owner_sim_id(dialog), me, _my_active_sim())
+    if pid == me:
         return False
     try:
         if not dialog.has_responses():

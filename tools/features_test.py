@@ -316,6 +316,30 @@ def part_a():
     check("popups: option off -> shown where raised", not dr.maybe_forward(svc, Dialog(), {}))
     network._load_launcher_config = lambda: {}
 
+    # 2026-10-25 (Kody): other players' prompts showed up on his screen. Rule now: a prompt goes
+    # only to whoever is ACTIVELY controlling that Sim; nobody controlling it -> the host.
+    dr._owners.clear()
+    dr.note_owner(222, 2)
+    dr.note_owner(333, 2)
+    check("popups: one active Sim per player (switching releases the old one)", dr._owners == {333: 2})
+    check("popups: rule - my active Sim -> me", dr.route_target(555, 1, 555) == 1)
+    check("popups: rule - another player's active Sim -> them", dr.route_target(333, 1, 555) == 2)
+    check("popups: rule - nobody controls it -> host", dr.route_target(222, 1, 555) == 0)
+    check("popups: rule - no Sim (household pop-up) -> shown where raised", dr.route_target(None, 1, 555) == 1)
+    dr._owners[555] = 2                   # stale map says p2, but I'm the one controlling 555 now
+    check("popups: rule - my active Sim wins over a stale map", dr.route_target(555, 1, 555) == 1)
+    del dr._owners[555]
+    old_sim = Dialog()                    # p2 switched from 222 to 333: a prompt about 222 stays on the host
+    out.clear()
+    network._clients = {2: ("sock2", None)}
+    check("popups: prompt about a Sim p2 left is NOT sent to p2", not dr.maybe_forward(svc, old_sim, {}) and not out)
+    # joiner side: a prompt about a Sim nobody controls goes to the host, not shown on the joiner
+    network._is_host, network._my_player_id, network._client_socket = False, 1, "hostsock"
+    out.clear()
+    check("popups: joiner - uncontrolled Sim's prompt goes to the host",
+          dr.maybe_forward(svc, old_sim, {}) and out and out[-1][1]["to"] == 0)
+    network._is_host, network._my_player_id, network._client_socket = True, 0, None
+
 
 def run_peer(role):
     t._install_game_stubs()
