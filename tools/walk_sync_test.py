@@ -163,6 +163,13 @@ check("we watch TV (12), owner doesn't -> not cancelled on the first snapshot", 
 st, ca = act.reconcile({10: 5, 11: 0}, {11: 0, 12: 7}, {(1, 10): 98}, X, 1, 100)
 check("...second snapshot in a row -> cancel it; don't re-start what we just started", ca == [12] and st == [])
 check("idle/standing is never reconciled", act.ignorable("sim-stand") and act.ignorable("stand_Passive") and not act.ignorable("bed_sleep"))
+print("-- joiners don't spawn their own NPCs")
+check("joiner in a session: a walk-by is refused", ns.should_block(False, True, False, False, False, False))
+check("host spawns normally", not ns.should_block(True, True, False, False, False, False))
+check("loading the save spawns normally", not ns.should_block(False, True, True, False, False, False))
+check("household / selectable Sims spawn", not ns.should_block(False, True, False, True, False, False) and not ns.should_block(False, True, False, False, True, False))
+check("a Sim the host reported (npc_sync) spawns", not ns.should_block(False, True, False, False, False, True))
+check("solo play untouched", not ns.should_block(False, False, False, False, False, False))
 print("-- refused actions are retried")
 isync._retry[:] = []
 seen_ = []

@@ -49,21 +49,70 @@ def reported(sim_id, pos):
         if si is None:
             if sid not in _missing_logged:
                 _missing_logged.add(sid)
-                network._log("npc_sync: host has Sim {} that isn't in this save yet".format(sid))
+                network._log("npc_sync: host has Sim {} that isn't in this save yet - asking for them".format(sid))
+                network._send_json(network._client_socket, {"type": "npc_req", "sim_id": sid})
             return
         if si.get_sim_instance() is not None or not should_spawn(sid, now, _tried):
             return
         _tried[sid] = now
         from sims.sim_spawner import SimSpawner
         from sims4.math import Vector3
-        SimSpawner.spawn_sim(si, sim_position=Vector3(float(pos[0]), float(pos[1]), float(pos[2])),
-                             spawn_at_lot=False, use_fgl=True)
+        global _allow
+        _allow = True
+        try:
+            SimSpawner.spawn_sim(si, sim_position=Vector3(float(pos[0]), float(pos[1]), float(pos[2])),
+                                 spawn_at_lot=False, use_fgl=True)
+        finally:
+            _allow = False
         network._log("npc_sync: spawned {} {} like on the host".format(si.first_name, sid))
     except Exception as e:
         network._log("npc_sync spawn error: {}".format(e))
 
 
 _joined_at = None
+_allow = False          # True while npc_sync itself spawns a host-reported Sim
+_blocked = 0
+
+
+def should_block(is_host, in_session, from_load, selectable, in_household, allowed):
+    """Pure (tested): refuse the joiner's own NPC spawns (walk-bys, visitors, service Sims) -
+    the host's game decides who is on the lot and npc_sync spawns them here."""
+    return (not is_host) and in_session and not from_load and not selectable and not in_household and not allowed
+
+
+def install():
+    """Wrap SimSpawner.spawn_sim (sims/sim_spawner.py). The game has its own switch that refuses
+    non-selectable spawns (disable_spawning_non_selectable_sims), so callers handle False."""
+    try:
+        from sims.sim_spawner import SimSpawner
+        if getattr(SimSpawner.spawn_sim, "_s4om", False):
+            return True
+        orig = SimSpawner.spawn_sim.__func__
+
+        def spawn_sim(cls, sim_info, *args, **kwargs):
+            global _blocked
+            try:
+                import services
+                hh = services.active_household()
+                block = should_block(network._is_host, network._client_socket is not None,
+                                     bool(kwargs.get("from_load")), bool(getattr(sim_info, "is_selectable", False)),
+                                     hh is not None and sim_info.household is hh, _allow)
+            except Exception:
+                block = False
+            if block:
+                _blocked += 1
+                if _blocked <= 20 or _blocked % 50 == 0:
+                    network._log("npc_sync: kept {} off the lot (the host decides who's here) #{}".format(
+                        getattr(sim_info, "first_name", "?"), _blocked))
+                return False
+            return orig(cls, sim_info, *args, **kwargs)
+        spawn_sim._s4om = True
+        SimSpawner.spawn_sim = classmethod(spawn_sim)
+        network._log("npc_sync: spawn guard installed")
+        return True
+    except Exception as e:
+        network._log("npc_sync: spawn guard failed: {}".format(e))
+        return False
 
 
 def tick():
@@ -78,6 +127,7 @@ def tick():
     if now - _last_tick < 3.0:
         return
     _last_tick = now
+    install()
     try:
         import services
         from multimod import sync
@@ -91,3 +141,90 @@ def tick():
             _reported[sid] = now        # don't spam while it's leaving
     except Exception as e:
         network._log("npc_sync tick error: {}".format(e))
+
+
+# ---------- brand-new NPCs (made during play on the host's PC) ----------
+def on_request(data, sender_pid=None):
+    """Host: a joiner doesn't have this Sim (generated during play) - send the Sim and their
+    household as the game saves them (persistence protos), so the joiner can load them."""
+    if not network._is_host:
+        return
+    try:
+        import base64
+        import services
+        sid = int(data.get("sim_id", 0))
+        si = services.sim_info_manager().get(sid)
+        if si is None or si.household is None:
+            return
+        hh = si.household
+        ps = services.get_persistence_service()
+        sims = []
+        for member in hh.sim_info_gen():
+            member.save_sim()
+            proto = ps.get_sim_proto_buff(member.sim_id)
+            if proto is not None:
+                sims.append(base64.b64encode(proto.SerializeToString()).decode())
+        hh.save_data()
+        hproto = ps.get_household_proto_buff(hh.id)
+        if hproto is None:
+            return
+        network._broadcast({"type": "npc_data", "sim_id": sid, "household_id": int(hh.id), "sims": sims,
+                            "household": base64.b64encode(hproto.SerializeToString()).decode()})
+        network._log("npc_sync: sent {} {} (+{} household) to joiners".format(si.first_name, sid, len(sims) - 1))
+    except Exception as e:
+        network._log("npc_sync: send npc failed: {}".format(e))
+
+
+def on_data(data):
+    """Joiner: load a Sim (and household) the host made during play into this game."""
+    if network._is_host:
+        return
+    try:
+        import base64
+        import services
+        from protocolbuffers import FileSerialization_pb2, Sims_pb2
+        from sims.household_manager import HouseholdFixupHelper
+        sim_cls = type(Sims_pb2.AccountFamilyData().sim.add())   # the save's Sim record type (byos.py loads these)
+        hm = services.household_manager()
+        if hm.get(int(data.get("household_id", 0))) is not None:
+            return
+        ps = services.get_persistence_service()
+        for b in data.get("sims") or []:
+            raw = base64.b64decode(b)
+            probe = sim_cls()
+            probe.ParseFromString(raw)
+            if ps.get_sim_proto_buff(probe.sim_id) is None:
+                ps.add_sim_proto_buff(probe.sim_id).MergeFrom(probe)
+        hproto = FileSerialization_pb2.HouseholdData()
+        hproto.ParseFromString(base64.b64decode(data.get("household") or ""))
+        fixup = HouseholdFixupHelper()
+        hm.load_household_from_household_proto(hproto, fixup_helper=fixup)
+        fixup.fix_shared_sim_households()
+        _missing_logged.discard(int(data.get("sim_id", 0)))
+        network._log("npc_sync: loaded new Sim {} from the host".format(data.get("sim_id")))
+    except Exception as e:
+        network._log("npc_sync: load npc failed: {}".format(e))
+
+
+# ---------- testing ----------
+try:
+    import sims4.commands
+
+    @sims4.commands.Command('mp_npc_test', command_type=sims4.commands.CommandType.Live)
+    def mp_npc_test(_connection=None):
+        """Testing: make a brand-new Sim (new household) and put them on the lot near the selected Sim."""
+        import services
+        from sims.sim_spawner import SimSpawner
+        from sims.sim_info_types import Age, Gender
+        try:
+            from sims.sim_spawner import SimCreator
+        except ImportError:
+            from sims.sim_creator import SimCreator      # moved between game versions
+        (infos, hh) = SimSpawner.create_sim_infos((SimCreator(age=Age.ADULT, gender=Gender.FEMALE),),
+                                                  creation_source="S4OM npc test")
+        si = infos[0]
+        me = services.client_manager().get_first_client().active_sim
+        SimSpawner.spawn_sim(si, sim_position=me.position, spawn_at_lot=False)
+        network._log("npc test: new Sim {} {} (household {})".format(si.first_name, si.sim_id, hh.id))
+except Exception:
+    pass

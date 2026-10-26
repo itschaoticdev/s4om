@@ -132,7 +132,7 @@ HOST_ONLY_TYPES = frozenset([
     "travel_follow", "state_check", "obj_list",
     "challenge_start", "challenge_update", "challenge_end",
     "resync_start", "resync_ready", "resync_failed", "sim_owners", "world_state",
-    "host_left", "host_back", "start_hold", "control_rules", "world_move", "byos_import", "object_state",
+    "host_left", "host_back", "start_hold", "control_rules", "world_move", "byos_import", "object_state", "npc_data",
 ])
 
 # fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
@@ -614,6 +614,13 @@ def _process_incoming():
                     mood_sync.process_message(data)
                 except Exception as e:
                     _log("mood process error: {}".format(e))
+            elif mtype in ("npc_req", "npc_data"):
+                # fork 2026-10-26: Sims generated during play on the host (npc_sync.py)
+                try:
+                    from multimod import npc_sync
+                    (npc_sync.on_request(data, sender_pid) if mtype == "npc_req" else npc_sync.on_data(data))
+                except Exception as e:
+                    _log("npc err: {}".format(e))
             elif mtype == "activity":
                 # fork 2026-10-26: what each Sim is doing right now - reconcile (activity_sync.py)
                 try:
