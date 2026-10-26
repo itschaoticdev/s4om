@@ -61,18 +61,27 @@ def _iter_lot_objects():
     """Movable objects on the current lot (no Sims, no build-mode pieces)."""
     try:
         import services
-        zone = services.current_zone()
-        if zone is None:
+        # fork 2026-10-26: was zone.object_manager.get_objects() - not a game API, so this always
+        # returned [] and Buy mode never synced anything. The object manager's own generator:
+        mgr = services.object_manager()
+        if mgr is None:
             return []
         objs = []
-        for obj in zone.object_manager.get_objects():
+        for obj in mgr.get_valid_objects_gen():
             if obj is None or getattr(obj, "is_sim", False):
+                continue
+            try:
+                if not obj.is_on_active_lot():
+                    continue            # street furniture, other lots
+            except Exception:
                 continue
             if any(t in obj.__class__.__name__ for t in _IGNORED_TYPES):
                 continue
             objs.append(obj)
         return objs
-    except Exception:
+    except Exception as e:
+        if network is not None:
+            network._log("buy_sync: can't list lot objects: {}".format(e))
         return []
 
 
@@ -215,7 +224,9 @@ def process_message(data):
             if obj is not None:
                 with _lock:
                     _last_objs.pop(int(obj.id), None)
+                oid = int(obj.id)
                 obj.destroy(source=obj, cause="S4OM: removed by another player")
+                network._log("buy_sync: removed {}".format(oid))
             _remote_ids.pop(rid, None)
             return
         x, y, z = float(data.get("x", 0)), float(data.get("y", 0)), float(data.get("z", 0))
@@ -235,11 +246,13 @@ def process_message(data):
             except Exception as e:
                 network._log("buy_sync place error: {}".format(e))
             _remember(obj)
+            network._log("buy_sync: placed def {} as {} at {:.1f},{:.1f}".format(data.get("def_id"), int(obj.id), x, z))
             return
         if obj is None:
             return
         obj.location = _location(x, y, z, rot, level)
         _remember(obj)
+        network._log("buy_sync: moved {} to {:.1f},{:.1f}".format(int(obj.id), x, z))
     except Exception as e:
         if network is not None:
             try:
@@ -256,6 +269,33 @@ if sims4 is not None:
         else:
             start()
         _out('mp_buysync: buy-mode furniture sync {}'.format('on' if _running else 'off'), _connection)
+
+
+if sims4 is not None:
+    @sims4.commands.Command('mp_buy_test', command_type=sims4.commands.CommandType.Live)
+    def mp_buy_test(action="list", n=0, _connection=None):
+        """Testing: 'list' logs the lot's furniture; 'copy <n>' places a copy of item n 1 m away
+        (same as buying it); 'move <n>' nudges item n 1 m; 'del <n>' deletes item n."""
+        objs = sorted((o for o in _iter_lot_objects()), key=lambda o: o.id)
+        if action == "list":
+            for i, o in enumerate(objs[:40]):
+                st = _obj_state(o)
+                network._log("buy test: #{} id {} def {} at {}".format(i, o.id, st[5] if st else "?", st[:3] if st else "?"))
+            _out("buy test: {} objects listed in the log".format(len(objs)), _connection)
+            return
+        o = objs[int(n)]
+        st = _obj_state(o)
+        if action == "copy":
+            import objects.system
+            new = objects.system.create_object(st[5])
+            new.location = _location(st[0] + 1.0, st[1], st[2], st[3], st[4])
+            network._log("buy test: copied def {} -> new id {}".format(st[5], new.id))
+        elif action == "move":
+            o.location = _location(st[0] + 1.0, st[1], st[2], st[3], st[4])
+            network._log("buy test: moved id {}".format(o.id))
+        elif action == "del":
+            o.destroy(source=o, cause="S4OM buy test")
+            network._log("buy test: deleted id {}".format(o.id))
 
 
 def start():
