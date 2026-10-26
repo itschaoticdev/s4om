@@ -139,7 +139,7 @@ HOST_ONLY_TYPES = frozenset([
 # every other joiner - before this, in rooms of 3+ joiners never saw each other move.
 PEER_RELAY_TYPES = frozenset([
     "sim_pos", "mood", "interaction", "inventory", "relationship", "object_pos",
-    "stats_sync", "money_sync", "object_new", "object_del", "sim_state", "event_start", "event_end", "sim_look",
+    "stats_sync", "money_sync", "object_new", "object_del", "sim_state", "event_start", "event_end", "sim_look", "object_state",
     "build_lock", "player_left_lot",
 ])
 
@@ -614,6 +614,12 @@ def _process_incoming():
                     mood_sync.process_message(data)
                 except Exception as e:
                     _log("mood process error: {}".format(e))
+            elif mtype == "object_state":
+                try:
+                    from multimod import object_state_sync
+                    object_state_sync.process_message(data)
+                except Exception as e:
+                    _log("object state err: {}".format(e))
             elif mtype == "sim_look":
                 # fork 2026-10-26: outfit changes / CAS edits mid-game (look_sync.py)
                 try:
@@ -1067,6 +1073,11 @@ def _desync_tick():
         control.tick()
     except Exception as e:
         _log("control tick error: {}".format(e))
+    try:
+        from multimod import object_state_sync
+        object_state_sync.tick()
+    except Exception as e:
+        _log("object state tick error: {}".format(e))
     try:
         from multimod import look_sync
         look_sync.tick()

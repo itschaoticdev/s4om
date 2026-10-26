@@ -144,6 +144,10 @@ L1 = {"facial": b"ab", "physique": "1,1", "skin": 5, "skin_shift": 0.0, "outfits
 check("same look -> same fingerprint", lk.fingerprint(L1) == lk.fingerprint(dict(L1)))
 check("changed outfit -> new fingerprint", lk.fingerprint(L1) != lk.fingerprint(dict(L1, current=[1, 0])))
 check("CAS edit (face) -> new fingerprint", lk.fingerprint(L1) != lk.fingerprint(dict(L1, facial=b"ac")))
+print("-- object states")
+from multimod import object_state_sync as oss  # noqa: E402
+check("broken / dirty / burnt states are synced", all(oss.interesting(n) for n in ("objectState_Broken", "Dirtiness_Dirty", "FoodState_Burnt", "Spoiled")))
+check("internal states are not", not oss.interesting("objectState_LightOnOff_Auto"))
 print("-- refused actions are retried")
 isync._retry[:] = []
 seen_ = []

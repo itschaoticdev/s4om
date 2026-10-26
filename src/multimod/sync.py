@@ -209,8 +209,9 @@ def reset_pos_baseline(reason=""):
         except Exception:
             pass
     try:
-        from multimod import look_sync
+        from multimod import look_sync, object_state_sync
         look_sync.reset()
+        object_state_sync.reset()
     except Exception:
         pass
     for mod, field in (("money_sync", "_last_funds"), ("mood_sync", "_last_broadcast_mood")):
