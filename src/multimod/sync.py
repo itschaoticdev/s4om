@@ -484,8 +484,12 @@ def process_message(data):
             return
         # 收到的是别人控制的 sim 的位置 → 查找并移动它（快照插值缓存目标）
         sim = _get_sim_by_id(sim_id)
+        try:
+            from multimod import npc_sync
+            npc_sync.reported(sim_id, pos)      # fork: show the host's visitors/walk-bys here too
+        except Exception:
+            pass
         if sim is None:
-            network._log("sim not found: {}".format(sim_id))
             return
         # M3b: 自动关闭远端 sim 的 AI（只做一次），防止本地 AI 抢控制乱跑
         if sim_id not in _disabled_autonomy_sims:

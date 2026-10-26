@@ -80,7 +80,15 @@ def read_state(si):
                 stats[str(int(stat.guid64))] = int(stat.get_value())
         except Exception:
             continue
+    buffs = []
+    try:
+        for b in si.Buffs:              # moodlets (fork 2026-10-26: mood was only logged, never shown)
+            if getattr(b, "visible", True) and getattr(b, "commodity", None) is None:
+                buffs.append(int(b.guid64))   # commodity-driven ones follow the synced needs by themselves
+    except Exception:
+        pass
     return {"traits": sorted(traits), "careers": sorted(careers), "sat": sat, "stats": stats, "motives": motives,
+            "buffs": sorted(buffs),
             "at_work": sorted(at_work)}
 
 
@@ -146,6 +154,10 @@ def plan(local, remote):
            if "at_work" in remote else [],
            "stats": {g: v for g, v in (remote.get("stats") or {}).items()
                      if g not in (local.get("stats") or {}) or abs(int(v) - int(local["stats"][g])) >= 1},
+           "add_buffs": sorted(set(remote.get("buffs") or []) - set(local.get("buffs") or []))
+           if "buffs" in remote else [],
+           "remove_buffs": sorted(set(local.get("buffs") or []) - set(remote.get("buffs") or []))
+           if "buffs" in remote else [],
            "motives": {g: v for g, v in (remote.get("motives") or {}).items()
                        if g not in (local.get("motives") or {})
                        or abs(int(v) - int(local["motives"][g])) >= MOTIVE_STEP}}
@@ -225,9 +237,21 @@ def process_message(data):
                 if tracker is not None:
                     tracker.set_value(st, int(v))
 
+    def do_buffs():
+        if p["add_buffs"] or p["remove_buffs"]:
+            mgr = _manager("BUFF")
+            for g in p["add_buffs"]:
+                bt = mgr.get(int(g))
+                if bt is not None:
+                    si.Buffs.add_buff_from_op(bt)
+            for g in p["remove_buffs"]:
+                bt = mgr.get(int(g))
+                if bt is not None:
+                    si.Buffs.remove_buff_by_type(bt)
+
     try:
         for name, fn in (("traits", do_traits), ("careers", do_careers), ("reward points", do_sat),
-                         ("skills/needs", do_stats)):
+                         ("skills/needs", do_stats), ("moodlets", do_buffs)):
             step(name, fn)
         changed = [k for k, v in p.items() if v]
         if changed:

@@ -1061,6 +1061,11 @@ def _desync_tick():
     except Exception as e:
         _log("control tick error: {}".format(e))
     try:
+        from multimod import npc_sync
+        npc_sync.tick()
+    except Exception as e:
+        _log("npc tick error: {}".format(e))
+    try:
         from multimod import living_world
         living_world.tick()
     except Exception as e:

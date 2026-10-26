@@ -28,7 +28,6 @@ except Exception:
     network = None
 
 SYNC_INTERVAL = 3.0       # 背包变化较慢，3s 轮询
-_APPLY_THRESHOLD = 3      # 接收端差异 >3 个物品才应用（防抖动）
 
 _running = False
 _thread = None
@@ -93,8 +92,18 @@ def _broadcast_loop():
     global _running
     while _running:
         try:
+            try:
+                from multimod import dialog_router, interaction_sync
+                owners = dict(dialog_router._owners)
+                me = interaction_sync._get_my_sim()
+                my_id = getattr(getattr(me, "sim_info", None), "id", None)
+            except Exception:
+                owners, my_id = {}, None
             for sim in _iter_sims():
                 sim_id = getattr(getattr(sim, "sim_info", None), "id", 0)
+                # fork 2026-10-26: both games reported every Sim -> each echoed the other's bags back
+                if not interaction_sync.owns(sim_id, network._is_host, owners, my_id):
+                    continue
                 items = collect_inventory(sim)
                 prev = _last_items.get(sim_id, {})
                 if items != prev:
@@ -121,48 +130,44 @@ def _broadcast(sim_id, items):
         pass
 
 
+def inventory_plan(local, remote, cap=10):
+    """Pure (tested): what to add / remove here so this Sim's bag matches the owner's.
+    {def_id: count} both ways; at most `cap` of one item per update (no item storms)."""
+    remote = {int(k): int(v) for k, v in (remote or {}).items()}
+    local = {int(k): int(v) for k, v in (local or {}).items()}
+    add = {d: min(cap, n - local.get(d, 0)) for d, n in remote.items() if n > local.get(d, 0)}
+    rem = {d: min(cap, n - remote.get(d, 0)) for d, n in local.items() if n > remote.get(d, 0)}
+    return add, rem
+
+
 def _apply_inventory(sim, remote_items):
-    """应用远端背包状态（缺的补、多的删）"""
+    """Make this Sim's inventory match the owner's PC (fork 2026-10-26 rewrite: the old code called
+    object_manager.create_new_object - not a game API - so nothing was ever added, only acted on
+    3+ differences, and on smaller ones sent ITS OWN stale bag back, undoing the owner's change)."""
     try:
-        local = collect_inventory(sim)
-        # 计算差异
-        to_add = {k: v for k, v in remote_items.items() if local.get(k, 0) < v}
-        to_remove = {k: v for k, v in local.items() if remote_items.get(k, 0) < v}
-        if not to_add and not to_remove:
-            return
-        if len(to_add) + len(to_remove) < _APPLY_THRESHOLD:
-            # 微小差异（可能是本地刚拾取）——反向广播修正而不是删
-            _broadcast(getattr(getattr(sim, "sim_info", None), "id", 0), local)
+        add, rem = inventory_plan(collect_inventory(sim), remote_items)
+        if not add and not rem:
             return
         inv = sim.inventory_component
-        import services  # v9.21.1: 真实游戏无 sims4.services，顶层 services 才是游戏模块
-        mgr = services.object_manager()
-        # 删多余的
-        for def_id, count in to_remove.items():
-            try:
-                for obj in list(inv):
-                    if obj is not None and getattr(getattr(obj, "definition", None), "id", 0) == def_id:
-                        inv.try_remove_object_by_id(obj.id, count=min(count, getattr(obj, "stack_count", 1) or 1))
-                        break
-            except Exception:
-                continue
-        # 补缺的
-        for def_id, count in to_add.items():
-            try:
-                for _ in range(min(count, 5)):  # 单次最多补 5 个防风暴
-                    new_obj = services.get_instance_manager(sims4.resources.Types.OBJECT).get(def_id)
-                    if new_obj is None:
-                        break
-                    obj = services.get_instance_manager(sims4.resources.Types.OBJECT).get(def_id)
-                    if obj is None:
-                        break
-                    new = mgr.create_new_object(obj)
-                    if new is not None:
-                        inv.player_try_add_object(new)
-            except Exception:
-                break
-        network._log("inventory_sync: applied +{} -{} on sim {}".format(
-            len(to_add), len(to_remove), getattr(getattr(sim, "sim_info", None), "id", 0)))
+        for def_id, count in rem.items():
+            for obj in list(inv):
+                if count <= 0:
+                    break
+                if obj is not None and getattr(getattr(obj, "definition", None), "id", 0) == def_id:
+                    n = min(count, getattr(obj, "stack_count", 1) or 1)
+                    inv.try_remove_object_by_id(obj.id, count=n)
+                    count -= n
+        from objects.system import create_object
+        for def_id, count in add.items():
+            for _ in range(count):
+                obj = create_object(def_id)
+                if obj is None:
+                    break
+                if not inv.player_try_add_object(obj):
+                    obj.destroy(source=obj, cause="S4OM: couldn't put the item in the inventory")
+                    break
+        network._log("inventory_sync: sim {} +{} -{}".format(
+            getattr(getattr(sim, "sim_info", None), "id", 0), add, rem))
     except Exception as e:
         if network is not None:
             try:
@@ -185,9 +190,17 @@ def process_message(data):
         sim = sim_info.get_sim_instance()
         if sim is None or getattr(sim, "inventory_component", None) is None:
             return
+        try:
+            from multimod import interaction_sync
+            me = interaction_sync._get_my_sim()
+            if me is not None and int(me.sim_info.id) == sim_id:
+                return                  # nobody else decides what's in the bag of the Sim I play
+        except Exception:
+            pass
         _apply_inventory(sim, items)
-    except Exception:
-        pass
+    except Exception as e:
+        if network is not None:
+            network._log("inventory_sync error: {}".format(e))
 
 
 @sims4.commands.Command('mp_invsync', command_type=sims4.commands.CommandType.Live)

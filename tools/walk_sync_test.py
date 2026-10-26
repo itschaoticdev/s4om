@@ -107,5 +107,27 @@ check("skills are read now (keyword list)", "skill" in sss.STAT_KEYWORDS)
 check("money: host has 9999 more -> add 9999", ms.money_delta(4158, 14157) == 9999)
 check("money: spent 300 -> take 300", ms.money_delta(4158, 3858) == -300)
 check("money: same -> nothing", ms.money_delta(4158, 4158) == 0)
+print("-- inventory")
+from multimod import inventory_sync as inv  # noqa: E402
+add, rem = inv.inventory_plan({"5": 1, "7": 2}, {"5": 3, "9": 1})
+check("owner picked up 2 more apples and a book; dropped both pens", add == {5: 2, 9: 1} and rem == {7: 2})
+check("same bag -> nothing", inv.inventory_plan({5: 1}, {"5": 1}) == ({}, {}))
+check("a single item difference is applied (old code ignored <3)", inv.inventory_plan({}, {5: 1}) == ({5: 1}, {}))
+check("no item storms: at most 10 of one item per update", inv.inventory_plan({}, {5: 500})[0] == {5: 10})
+print("-- relationships")
+from multimod import relationship_sync as rs  # noqa: E402
+t, add_b, rem_b = rs.rel_plan({"1": 10.0, "2": 0.0}, ("a", "b"), {"1": 10.4, "2": 35.0, "3": 5.0}, ["a", "c"])
+check("romance went up on the host -> set here; tiny friendship drift left alone; new track added", t == {"2": 35.0, "3": 5.0})
+check("bits: new one added, one the host no longer has removed (break-up)", add_b == ["c"] and rem_b == ["b"])
+p = sss.plan(dict(base, buffs=[1, 2]), dict(base, buffs=[2, 3]))
+check("moodlets: new one on the owner's PC added, one that ended removed", p["add_buffs"] == [3] and p["remove_buffs"] == [1])
+check("an old-version peer that sends no moodlets doesn't wipe ours", sss.plan(dict(base, buffs=[1]), base)["remove_buffs"] == [])
+print("-- visitors / walk-bys follow the host")
+from multimod import npc_sync as ns  # noqa: E402
+rep_ = {10: 95, 11: 60}
+check("joiner removes an NPC the host stopped reporting; keeps household, own Sim, reported ones",
+      ns.to_remove({1, 2, 10, 11, 12}, {1}, 2, rep_, 100, 0) == [11, 12])
+check("nothing removed in the first 20 s after joining", ns.to_remove({12}, set(), 0, {}, 100, 90) == [])
+check("spawn retried at most every 10 s", ns.should_spawn(5, 100, {5: 95}) is False and ns.should_spawn(5, 100, {5: 85}))
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)
