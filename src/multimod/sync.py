@@ -280,6 +280,50 @@ KEYFRAME_EVERY = 5.0
 _last_keyframe = 0.0
 
 
+# fork 2026-10-26: the host used to send ONLY its selected Sim. Every other Sim (the rest of
+# the household, visitors) ran its own AI on each PC, so players saw different things. The
+# host now reports every Sim no joiner is playing; joiners switch those Sims' AI off on first
+# report (process_message), so they do exactly what the host's Sims do.
+OTHERS_KEYFRAME = 5.0
+_others = {}                # sim id -> (last pos, last dest, last sent time)
+
+
+def others_to_send(sims, owners, my_id, last, now, keyframe=OTHERS_KEYFRAME, move=0.3):
+    """Pure (tested). sims: [(id, pos, dest)]. Which of the host's other Sims need a position
+    report now: moved, started/stopped/changed a walk, or the periodic keyframe."""
+    out = []
+    for sid, pos, dest in sims:
+        if sid == my_id or owners.get(sid) not in (None, 0):
+            continue                    # our selected Sim has its own loop; a joiner's Sim is theirs
+        prev = last.get(sid)
+        if prev is None or now - prev[2] >= keyframe or dest_changed(prev[1], dest) or                 max(abs(a - b) for a, b in zip(prev[0], pos)) > move:
+            out.append((sid, pos, dest))
+    return out
+
+
+def _send_others(my_id):
+    if not network._is_host or not network._clients:
+        return
+    try:
+        import services
+        from multimod import dialog_router
+        owners = dict(dialog_router._owners)
+        sims = []
+        for sim in services.sim_info_manager().instanced_sims_gen():
+            try:
+                p = sim.position
+                sims.append((int(sim.sim_info.id), [p.x, p.y, p.z], _route_dest(sim)))
+            except Exception:
+                continue
+    except Exception:
+        return
+    now = time.time()
+    for sid, pos, dest in others_to_send(sims, owners, my_id, _others, now):
+        _others[sid] = (pos, dest, now)
+        network._broadcast({"type": "sim_pos", "sim_id": sid, "position": pos, "dest": dest,
+                            "ts": now, "seq": 0})
+
+
 def _sync_loop():
     """位置广播循环：每 SYNC_INTERVAL 秒发送一次本机 sim 位置（带 sim_id）
 
@@ -312,6 +356,10 @@ def _sync_loop():
                 pass
             sim_id = _get_my_sim_id()
             sim = _get_active_sim()
+            try:
+                _send_others(sim_id)
+            except Exception as e:
+                network._log("send others error: {}".format(e))
             # fork: the host has no _client_socket (it broadcasts) - this used to skip every
             # round on the host, so joiners never saw the host's Sims move at all.
             if sim is not None and sim_id is not None and (network._is_host or network._client_socket is not None):
@@ -401,6 +449,8 @@ def process_message(data):
         sim_id = data.get("sim_id")
         if not sim_id:
             return
+        if int(sim_id) == (_get_my_sim_id() or 0):
+            return              # fork: never steer the Sim I'm playing (host may report it before it knows it's mine)
         # v8.1: delta 模式（研究: Unity delta compression）——
         # 收到变化量后累加恢复绝对值（每 sim 维护基准）
         global _delta_base

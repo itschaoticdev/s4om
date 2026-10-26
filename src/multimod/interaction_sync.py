@@ -215,6 +215,9 @@ def process_message(data):
             network._log("interaction_sync: got {} for sim {} (target {}) #{}".format(guid, sim_id, target_id, _recv_count))
         if not guid:
             return
+        me = _get_my_sim()
+        if me is not None and getattr(getattr(me, "sim_info", None), "id", None) == sim_id:
+            return              # never push actions on the Sim I'm playing
         # 找到目标 sim
         import services  # v9.21.1: 真实游戏无 sims4.services，顶层 services 才是游戏模块
         sim_info = services.sim_info_manager().get(sim_id)
@@ -241,12 +244,16 @@ def process_message(data):
         if aff is None:
             network._log("interaction_sync: unknown interaction {}".format(guid))
             return
-        from interactions.context import InteractionContext
-        ctx = InteractionContext(sim, InteractionContext.SOURCE_SCRIPT,
-                                 InteractionContext.PRIORITY_MEDIUM)
-        sim.push_super_affordance(aff, target, ctx)
+        from interactions.context import InteractionContext, QueueInsertStrategy
+        from interactions.priority import Priority
+        # fork 2026-10-26: used a PRIORITY_MEDIUM constant on InteractionContext, which doesn't exist in this
+        # game - every received action raised, so no synced action (sit, cook, chat...) EVER
+        # played on another player's screen. Priority lives in interactions.priority.
+        ctx = InteractionContext(sim, InteractionContext.SOURCE_SCRIPT, Priority.High,
+                                 insert_strategy=QueueInsertStrategy.NEXT)
+        res = sim.push_super_affordance(aff, target, ctx)
         _applied_ts[sim_id] = time.time()  # 回环抑制
-        network._log("interaction_sync: applied {} on sim {}".format(aff, sim_id))
+        network._log("interaction_sync: applied {} on sim {} -> {}".format(aff, sim_id, bool(res) if res is not None else res))
     except Exception as e:
         if network is not None:
             try:

@@ -138,7 +138,9 @@ def handle(sim, sim_id, pos, dest=None, has_dest=False):
     r = route_action(_routes.get(sim_id), dest, has_dest, now, cur, target)
     if r == "go":
         d = (float(dest[0]), float(dest[1]), float(dest[2]))
-        if push_go_here(sim, d):
+        ok = push_go_here(sim, d)
+        network._log("walk: sim {} walking to {:.1f},{:.1f} -> {}".format(sim_id, d[0], d[2], ok))
+        if ok:
             _routes[sim_id] = (d, now)
             return True
     elif r == "follow":

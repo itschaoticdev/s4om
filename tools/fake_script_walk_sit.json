@@ -1,0 +1,59 @@
+[
+ {
+  "at": 1,
+  "msg": {
+   "type": "clock",
+   "speed": 1
+  }
+ },
+ {
+  "at": 6,
+  "msg": {
+   "type": "sim_pos",
+   "sim_id": 367068995001597388,
+   "position": [
+    236.5,
+    158.5,
+    188.9
+   ],
+   "dest": [
+    236.5,
+    158.5,
+    188.9
+   ],
+   "seq": 0
+  }
+ },
+ {
+  "at": 22,
+  "msg": {
+   "type": "sim_pos",
+   "sim_id": 367068995001597388,
+   "position": [
+    236.5,
+    158.5,
+    188.9
+   ],
+   "dest": null,
+   "seq": 0
+  }
+ },
+ {
+  "at": 24,
+  "msg": {
+   "type": "interaction",
+   "sim_id": 367068995001597388,
+   "affordance": 13094,
+   "target_id": 367068995406237171
+  }
+ },
+ {
+  "at": 28,
+  "msg": {
+   "type": "interaction",
+   "sim_id": 367068994989534932,
+   "affordance": 30917,
+   "target_id": 367068995001597388
+  }
+ }
+]

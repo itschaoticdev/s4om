@@ -50,6 +50,17 @@ check("no route info at all -> old behaviour", walk.route_action(None, None, Fal
 check("sender: a new walk counts as a change", sync.dest_changed(None, [1, 0, 1]) and sync.dest_changed([1, 0, 1], None)
       and sync.dest_changed([1, 0, 1], [3, 0, 1]) and not sync.dest_changed([1, 0, 1], [1.2, 0, 1]) and not sync.dest_changed(None, None))
 
+print("-- the host reports ALL its Sims, not just the selected one")
+L = {}
+sims = [(1, [0, 0, 0], None), (2, [5, 0, 5], [9, 0, 9]), (3, [1, 0, 1], None), (4, [2, 0, 2], None)]
+out = sync.others_to_send(sims, {3: 1}, 1, L, 100)
+check("household Sims + visitors reported, not my selected one, not a joiner's", [x[0] for x in out] == [2, 4])
+L = {2: ([5, 0, 5], [9, 0, 9], 99), 4: ([2, 0, 2], None, 99)}
+check("nothing changed -> nothing sent", sync.others_to_send(sims, {3: 1}, 1, L, 100) == [])
+check("moved 1 m -> sent", [x[0] for x in sync.others_to_send([(4, [3, 0, 2], None)], {}, 1, L, 100)] == [4])
+check("started a new walk -> sent at once", [x[0] for x in sync.others_to_send([(4, [2, 0, 2], [8, 0, 8])], {}, 1, L, 100)] == [4])
+check("keyframe every 5 s even standing still", [x[0] for x in sync.others_to_send([(4, [2, 0, 2], None)], {}, 1, L, 105)] == [4])
+
 print("-- only the player controlling a Sim reports what it does")
 owners = {101: 0, 102: 1}
 check("host reports its own Sim", isync.owns(101, True, owners, None))
@@ -82,5 +93,8 @@ check("send loop no longer needs a client socket on the host",
 lw = open(os.path.join(t.SRC, "multimod", "living_world.py"), encoding="utf-8").read()
 check("living_world.move_in tells resync to expect the Sim", "resync.expect(sim_id)" in lw)
 
+src_i = open(os.path.join(t.SRC, "multimod", "interaction_sync.py"), encoding="utf-8").read()
+check("received actions use a priority that exists (Priority.High, not PRIORITY_MEDIUM)",
+      "Priority.High" in src_i and "InteractionContext.PRIORITY_" not in src_i)
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)
