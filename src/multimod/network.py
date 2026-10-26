@@ -383,10 +383,50 @@ def _flush_pending_notifs():
     items = [t for ts, t in _pending_notifs if now - ts <= PENDING_NOTIF_TTL]
     del _pending_notifs[:]
     for text in items:
+        _notif_recent.pop(text, None)      # it was held back, not shown - don't treat it as a repeat
         _notify(text)
 
 
+NOTIF_GAP = 2.5            # seconds between pop-ups: a burst used to stack on top of itself
+NOTIF_DEDUPE = 12.0        # the same text again within this long is dropped
+NOTIF_MAX_WAITING = 4
+_notif_q = []              # texts waiting their turn
+_notif_recent = {}         # text -> when it was shown/queued
+_notif_last = 0.0
+
+
+def notif_enqueue(queue, recent, text, now, dedupe=NOTIF_DEDUPE, max_waiting=NOTIF_MAX_WAITING):
+    """Pure (tested). Queue a pop-up unless the same text was shown/queued a moment ago."""
+    if now - recent.get(text, -1e9) < dedupe:
+        return False
+    recent[text] = now
+    queue.append(text)
+    del queue[:-max_waiting]          # a long backlog is stale news - keep the latest few
+    return True
+
+
+def notif_next(queue, last_shown, now, gap=NOTIF_GAP):
+    """Pure (tested). The next text to show now, or None (nothing waiting / shown too recently)."""
+    if queue and now - last_shown >= gap:
+        return queue.pop(0)
+    return None
+
+
 def _notify(text):
+    """Pop-up for the player, spaced out (see notif_next). Shown by _drain_notifs on the game tick."""
+    notif_enqueue(_notif_q, _notif_recent, text, time.time())
+
+
+def _drain_notifs():
+    global _notif_last
+    now = time.time()
+    text = notif_next(_notif_q, _notif_last, now)
+    if text is not None:
+        _notif_last = now
+        _notify_now(text)
+
+
+def _notify_now(text):
     """游戏内弹通知（S4MP 同款: sim_info + distributor 直发）"""
     try:
         import services
@@ -1258,6 +1298,10 @@ _last_lot_status = None
 def _check_lot_status():
     """每 500ms 检查本机是否在家庭地段（有 active sim = 已进图）"""
     global _last_lot_status
+    try:
+        _drain_notifs()
+    except Exception as e:
+        _log("notify drain failed: {}".format(e))
     try:
         in_lot = _has_active_sim()
         if in_lot != _last_lot_status:
@@ -2382,3 +2426,14 @@ def mp_apply(_connection=None):
     ok, desc = _apply_launcher_config()
     output(desc)
     _log("mp_apply: {}".format(desc))
+
+
+try:
+    @sims4.commands.Command('mp_notify_test', command_type=sims4.commands.CommandType.Live)
+    def mp_notify_test(_connection=None):
+        """Testing: five pop-ups at once - they should come one at a time, repeats dropped."""
+        for i in range(5):
+            _notify("S4OM test pop-up {}".format(i + 1))
+        _notify("S4OM test pop-up 5")
+except Exception:
+    pass
