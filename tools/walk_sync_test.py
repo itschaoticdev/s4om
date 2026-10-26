@@ -96,5 +96,16 @@ check("living_world.move_in tells resync to expect the Sim", "resync.expect(sim_
 src_i = open(os.path.join(t.SRC, "multimod", "interaction_sync.py"), encoding="utf-8").read()
 check("received actions use a priority that exists (Priority.High, not PRIORITY_MEDIUM)",
       "Priority.High" in src_i and "InteractionContext.PRIORITY_" not in src_i)
+print("-- needs, skills, money")
+from multimod import sim_state_sync as sss, money_sync as ms  # noqa: E402
+base = {"traits": [], "careers": [], "sat": None, "stats": {}, "motives": {"1": 50, "2": 20}}
+p = sss.plan(base, dict(base, motives={"1": 50, "2": -40}, stats={"9": 300}))
+check("hunger dropped on the owner's PC -> set here; unchanged need left alone", p["motives"] == {"2": -40})
+check("a skill level change is applied", p["stats"] == {"9": 300})
+check("tiny need drift (<5) isn't sent back and forth", sss.plan(base, dict(base, motives={"1": 52, "2": 20}))["motives"] == {})
+check("skills are read now (keyword list)", "skill" in sss.STAT_KEYWORDS)
+check("money: host has 9999 more -> add 9999", ms.money_delta(4158, 14157) == 9999)
+check("money: spent 300 -> take 300", ms.money_delta(4158, 3858) == -300)
+check("money: same -> nothing", ms.money_delta(4158, 4158) == 0)
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)

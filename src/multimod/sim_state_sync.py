@@ -22,13 +22,14 @@ from multimod import network
 SYNC_TRAIT_TYPES = (0, 1, 6, 21, 22, 23, 29, 36)   # PERSONALITY GAMEPLAY ASPIRATION LIFESTYLE LIKE DISLIKE FEAR CHILD_REWARD
 # statistics worth sharing, matched on the tuning name: Social Bunny followers, occult ranks and
 # power/perk/talent points (vampire, spellcaster, werewolf...), fame and reputation
-STAT_KEYWORDS = ("follower", "rank", "perk", "point", "power", "fame", "reputation", "talent",
+STAT_KEYWORDS = ("skill", "follower", "rank", "perk", "point", "power", "fame", "reputation", "talent",
                  "spellcaster", "vampire", "werewolf", "occult", "mermaid", "alien")
 SEND_EVERY = 3.0
 NEEDS_EVERY = 10.0
 NEED_LOW, NEED_REFILL = -40.0, 30.0               # motive commodities run -100..100
 
-_last_sent = None
+_last_sent = {}            # sim id -> last state sent (fork: the host sends ALL the Sims it controls)
+MOTIVE_STEP = 5           # needs are sent rounded to 5 (they drift every second)
 _last_read = 0.0
 _last_needs = 0.0
 _applying = False
@@ -64,17 +65,22 @@ def read_state(si):
         sat = int(si.get_satisfaction_points())
     except Exception:
         sat = None
-    stats = {}
+    stats, motives = {}, {}
     for tracker in (getattr(si, "statistic_tracker", None), getattr(si, "commodity_tracker", None)):
         try:
             for stat in (tracker or ()):
                 name = type(stat).__name__.lower()
-                if name.startswith("motive") or not any(k in name for k in STAT_KEYWORDS):
+                if name.startswith("motive"):
+                    # fork 2026-10-26: needs (hunger, energy, bladder, hygiene, fun, social) -
+                    # the owner's PC decides them, everyone else shows the same bars
+                    motives[str(int(stat.guid64))] = int(round(stat.get_value() / MOTIVE_STEP) * MOTIVE_STEP)
                     continue
+                if not any(k in name for k in STAT_KEYWORDS):
+                    continue                # skills now included (were skipped - Painting never synced)
                 stats[str(int(stat.guid64))] = int(stat.get_value())
         except Exception:
             continue
-    return {"traits": sorted(traits), "careers": sorted(careers), "sat": sat, "stats": stats,
+    return {"traits": sorted(traits), "careers": sorted(careers), "sat": sat, "stats": stats, "motives": motives,
             "at_work": sorted(at_work)}
 
 
@@ -84,11 +90,10 @@ def tick(now=None):
     now = now or time.time()
     if now - _last_read >= SEND_EVERY and _session():
         _last_read = now
-        si = _my_sim_info()
-        if si is not None:
+        for si in _sims_to_send():
             state = read_state(si)
-            if state != _last_sent:
-                _last_sent = state
+            if state != _last_sent.get(int(si.id)):
+                _last_sent[int(si.id)] = state
                 msg = dict(state, type="sim_state", sim_id=int(si.id), ts=now)
                 if network._is_host:
                     network._broadcast(msg)
@@ -99,6 +104,24 @@ def tick(now=None):
 
 def _session():
     return bool(network._clients) if network._is_host else network._client_socket is not None
+
+
+def _sims_to_send():
+    """Joiner: the Sim they play. Host: its own Sim + every household Sim no joiner plays
+    (fork 2026-10-26 - before, only the host's selected Sim was ever sent)."""
+    mine = _my_sim_info()
+    out = [mine] if mine is not None else []
+    if network._is_host:
+        try:
+            import services
+            from multimod import dialog_router
+            owners = dict(dialog_router._owners)
+            for si in services.active_household().sim_info_gen():
+                if si is not mine and owners.get(int(si.id)) in (None, 0) and si.is_instanced():
+                    out.append(si)
+        except Exception:
+            pass
+    return out
 
 
 # ---------- applying ----------
@@ -122,7 +145,10 @@ def plan(local, remote):
            "back_from_work": sorted(set(local.get("at_work") or []) - set(remote.get("at_work") or []))
            if "at_work" in remote else [],
            "stats": {g: v for g, v in (remote.get("stats") or {}).items()
-                     if g not in (local.get("stats") or {}) or abs(int(v) - int(local["stats"][g])) >= 1}}
+                     if g not in (local.get("stats") or {}) or abs(int(v) - int(local["stats"][g])) >= 1},
+           "motives": {g: v for g, v in (remote.get("motives") or {}).items()
+                       if g not in (local.get("motives") or {})
+                       or abs(int(v) - int(local["motives"][g])) >= MOTIVE_STEP}}
     if isinstance(remote.get("sat"), int) and isinstance(local.get("sat"), int):
         out["sat_delta"] = remote["sat"] - local["sat"]
     return out
@@ -142,7 +168,17 @@ def process_message(data):
         return                     # nobody else decides about our own Sim
     p = plan(read_state(si), data)
     _applying = True
-    try:
+    errors = []
+
+    def step(name, fn):
+        # fork 2026-10-26: one failing part used to abort the whole apply (the reward-points
+        # call below raised on every update, so needs/skills after it NEVER applied)
+        try:
+            fn()
+        except Exception as e:
+            errors.append("{}: {}".format(name, e))
+
+    def do_traits():
         traits = _manager("TRAIT")
         for g in p["remove_traits"]:
             t = traits.get(g)
@@ -152,6 +188,8 @@ def process_message(data):
             t = traits.get(g)
             if t is not None:
                 si.add_trait(t)
+
+    def do_careers():
         careers = _manager("CAREER")
         for g, lvl in p["join"]:
             ct = careers.get(g)
@@ -165,8 +203,6 @@ def process_message(data):
             c = si.career_tracker.careers.get(g)
             if c is not None:
                 (c.promote(levels_to_promote=diff) if diff > 0 else c.demote(levels_to_demote=-diff))
-        if p["sat_delta"]:
-            si.apply_satisfaction_points_delta(p["sat_delta"], "S4OM sync")
         for g in p["go_to_work"]:          # their Sim left for work -> leaves here too
             c = si.career_tracker.careers.get(g)
             if c is not None:
@@ -175,18 +211,29 @@ def process_message(data):
             c = si.career_tracker.careers.get(g)
             if c is not None:
                 c.remove_sim_from_career_rabbit_hole(suppress_error=True)
-        if p["stats"]:
+
+    def do_sat():
+        if p["sat_delta"]:
+            si.apply_satisfaction_points_delta(p["sat_delta"], 0)   # reason is a telemetry int, not text
+
+    def do_stats():
+        if p["stats"] or p["motives"]:
             stat_mgr = _manager("STATISTIC")
-            for g, v in p["stats"].items():
+            for g, v in list(p["stats"].items()) + list(p["motives"].items()):
                 st = stat_mgr.get(int(g))
                 tracker = si.get_tracker(st) if st is not None else None
                 if tracker is not None:
                     tracker.set_value(st, int(v))
+
+    try:
+        for name, fn in (("traits", do_traits), ("careers", do_careers), ("reward points", do_sat),
+                         ("skills/needs", do_stats)):
+            step(name, fn)
         changed = [k for k, v in p.items() if v]
         if changed:
             network._log("sim_state: sim {} synced {}".format(si.id, ", ".join(changed)))
-    except Exception as e:
-        network._log("sim_state apply error: {}".format(e))
+        if errors:
+            network._log("sim_state apply errors: {}".format("; ".join(errors)))
     finally:
         _applying = False
 

@@ -17,8 +17,17 @@ import collections
 import json
 import os
 import sys
+import tempfile
 import threading
 import time
+
+# The mod reads/writes Documents\Electronic Arts\The Sims 4\Mods (launcher config, mp_cmd.json the
+# real game polls, logs). Give this fake player its own Documents so it can never touch the
+# real game's files - it used to pick up the real config and write where the real game reads.
+_HOME = tempfile.mkdtemp(prefix="s4om_fakepeer_")
+os.makedirs(os.path.join(_HOME, "Documents", "Electronic Arts", "The Sims 4", "Mods"), exist_ok=True)
+os.environ["USERPROFILE"] = _HOME
+os.environ["HOME"] = _HOME
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)

@@ -19,26 +19,17 @@ except Exception:
 SYNC_INTERVAL = 5.0  # 资金检查间隔（秒）
 _last_funds = None
 _running = False
+_err = None
 
 
 def _get_funds():
     """获取当前家庭资金（sim_info.household.funds 或 house_hold 资金）"""
     try:
         import services  # v9.21.1: 真实游戏无 sims4.services，顶层 services 才是游戏模块
-        sim_info_manager = services.sim_info_manager()
-        if sim_info_manager is None:
-            return None
-        # 找本机控制的 sim 所属家庭
-        from sims4.resources import Types
-        for sim_info in sim_info_manager.get_all():
-            if sim_info is None:
-                continue
-            household = getattr(sim_info, "household", None)
-            if household is not None:
-                funds = getattr(household, "funds", None)
-                if funds is not None:
-                    return int(funds)
-        return None
+        # fork 2026-10-26: was the funds of whichever household came first (often a neighbour's)
+        # and int(FamilyFunds) - nothing was ever sent. The played household's money:
+        hh = services.active_household()
+        return int(hh.funds.money) if hh is not None else None
     except Exception:
         return None
 
@@ -60,8 +51,21 @@ def _broadcast_funds():
             network._broadcast(payload)
         else:
             network._send_json(network._client_socket, payload)
-    except Exception:
-        pass
+        network._log("money sync: sent {}".format(funds))
+    except Exception as e:
+        global _err
+        if network is not None and str(e) != _err:
+            _err = str(e)
+            network._log("money sync send error: {!r}".format(e))
+
+
+_REASON = 0          # telemetry reason code - any int; the game only reports it
+
+
+def money_delta(have, want, tol=1):
+    """Pure (tested): how much to add (+) or take (-) so we show the same funds."""
+    d = int(want) - int(have)
+    return d if abs(d) >= tol else 0
 
 
 def process_message(data):
@@ -79,10 +83,15 @@ def process_message(data):
             return
         funds_obj = getattr(household, "funds", None)
         if funds_obj is not None:
-            # 只在差异 >50 时应用（避免微小抖动）
-            if abs(int(funds_obj) - int(funds)) > 50:
-                funds_obj.set(int(funds))
-                network._log('money sync: applied funds {}'.format(funds))
+            delta = money_delta(int(funds_obj.money), int(funds))
+            if delta:
+                global _last_funds
+                _last_funds = int(funds)        # don't send the same change back
+                if delta > 0:
+                    funds_obj.add(delta, _REASON)
+                else:
+                    funds_obj.try_remove(-delta, _REASON, require_full_amount=False)
+                network._log("money sync: {:+d} -> {}".format(delta, funds))
     except Exception as e:
         if network:
             network._log("money sync error: {}".format(e))
@@ -151,6 +160,6 @@ def collect_snapshot():
         hh = services.active_household()
         if hh is None:
             return None
-        return int(hh.funds)
+        return int(hh.funds.money)
     except Exception:
         return None
