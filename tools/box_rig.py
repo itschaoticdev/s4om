@@ -76,7 +76,8 @@ def start():
         time.sleep(8)
     import shutil
     shutil.copy2(BUILD, os.path.join(MODS, "S4OM.ts4script"))
-    json.dump({"autoload_slot": 0xff41, "autoload_id": uuid.uuid4().hex, "name": "Claude"}, open(CFG, "w"))
+    json.dump({"autoload_slot": 0xff41, "autoload_id": uuid.uuid4().hex, "name": "Claude",
+               "dev_console": True}, open(CFG, "w"))
     n = len(log_lines())
     subprocess.run(["powershell", "-NoProfile", "-Command", "Start-Process 'steam://rungameid/1222670'"])
     end = time.time() + 150
@@ -89,13 +90,20 @@ def start():
     return ok
 
 
+CMD = os.path.join(MODS, "mp_cmd.json")
+
+
 def console(*cmds, gap=2.0):
-    r = ui()
+    """Run console commands through the mod's command file (no keypresses - typing into the game
+    hit hotkeys and closed it). Needs "dev_console": true in the config (start() sets it)."""
     for c in cmds:
-        print(c, "->", r.run_console(c))
-        time.sleep(gap)
-    if r.console_open():
-        r.key("esc")
+        tmp = CMD + ".tmp"
+        json.dump({"cmd": "console", "line": c, "ts": time.time()}, open(tmp, "w"))
+        os.replace(tmp, CMD)
+        time.sleep(1.2)
+        ok = any("console via file: " + c in l for l in log_lines()[-40:])
+        print(c, "->", ok)
+        time.sleep(max(0.0, gap - 1.2))
 
 
 def fake(args):
@@ -106,7 +114,7 @@ def fake(args):
 def send(seconds, *cmds):
     mark()
     console("mp_host 7799", "mp_sync")
-    ui().click(925, 1029)                 # play (normal speed)
+    console("clock.setspeed one")
     p = fake(["join", "127.0.0.1", "7799", str(seconds)])
     time.sleep(8)
     console(*cmds, gap=6.0)

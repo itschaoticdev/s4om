@@ -180,8 +180,12 @@ def _broadcast_loop():
     while _running:
         try:
             poll_once()
-        except Exception:
-            pass
+        except Exception as e:
+            # fork 2026-10-26: was a bare pass - this loop failing silently is how several sync
+            # features stayed broken unnoticed. Log each new error once.
+            if network is not None and str(e) != getattr(_broadcast_loop, "_err", None):
+                _broadcast_loop._err = str(e)
+                network._log("{} loop error: {!r}".format(__name__.split(".")[-1], e))
         for _ in range(int(SYNC_INTERVAL / 0.05)):
             if not _running:
                 return

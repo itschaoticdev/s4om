@@ -66,6 +66,14 @@ def on_lot_loaded(zone_id):
     global _following
     _following = False
     network._log("world_flow: lot {} loaded (session={})".format(zone_id, _in_session()))
+    try:
+        # fork 2026-10-26: test rig - read mp_cmd.json before any session (dev_console only;
+        # players' behaviour unchanged: the tick still starts when they host or join)
+        if (network._load_launcher_config() or {}).get("dev_console") is True:
+            from multimod import core_hooks
+            core_hooks.install_on_tick_hook()
+    except Exception as e:
+        network._log("world_flow: dev tick failed: {}".format(e))
     if not _in_session():
         return
     if network._is_host:

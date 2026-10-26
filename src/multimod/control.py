@@ -169,6 +169,37 @@ def in_session():
     return bool(network._clients) if network._is_host else network._client_socket is not None
 
 
+def with_members(base, members, present):
+    """Pure (tested). The host's rules plus, for every connected player who has a Sim in this
+    world (living_world members: brought from their Library, or let in as one), "plays that Sim"
+    - unless the host set a rule for them. Live test 2026-10-26: the launcher's rule for a
+    drop-in player got lost and they could control everyone."""
+    out = {k: list(v) for k, v in (base or {}).items()}
+    for m in (members or {}).values():
+        name, sim = str(m.get("name") or ""), m.get("sim")
+        if name and sim and name in present and name not in out:
+            out[name] = [int(sim)]
+    return clean(out)
+
+
+_base = None            # host: rules from the launcher config / mp_control, before member rules
+_last_members = 0.0
+
+
+def _member_rules(now):
+    global _last_members
+    if now - _last_members < 5.0:
+        return None
+    _last_members = now
+    try:
+        from multimod import living_world
+        return with_members(_base if _base is not None else _rules, living_world.load_members(),
+                            living_world._present_names())
+    except Exception as e:
+        network._log("control: member rules failed: {}".format(e))
+        return None
+
+
 # ---------- rules in / out ----------
 def set_rules(rules):
     """Host (from the launcher): new rules - keep, send to everyone, apply here."""
@@ -213,11 +244,17 @@ def tick(now=None):
             want = clean((network._load_launcher_config() or {}).get("control_rules") or {})
         except Exception:
             want = _cfg_seen
+        global _base
         if want != _cfg_seen:             # only a CHANGE in the config counts, so rules that came
             first = _cfg_seen is None     # in another way (mp_control) aren't wiped by an old value
             _cfg_seen = want
+            if not (first and not want):
+                _base = want
             if want != _rules and not (first and not want):
                 set_rules(want)
+        eff = _member_rules(now)
+        if eff is not None and eff != _rules:
+            set_rules(eff)
     if not _rules:
         if _limited:
             restore()

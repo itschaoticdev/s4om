@@ -132,7 +132,7 @@ HOST_ONLY_TYPES = frozenset([
     "travel_follow", "state_check", "obj_list",
     "challenge_start", "challenge_update", "challenge_end",
     "resync_start", "resync_ready", "resync_failed", "sim_owners", "world_state",
-    "host_left", "host_back", "start_hold", "control_rules", "world_move", "byos_import",
+    "host_left", "host_back", "start_hold", "control_rules", "world_move", "byos_import", "object_state",
 ])
 
 # fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
@@ -1177,6 +1177,15 @@ def _check_launcher_cmd():
             ok, msg = resync.request()
             if not ok:
                 _notify("S4OM: " + msg)
+        elif cmd == "console" and (_load_launcher_config() or {}).get("dev_console") is True:
+            # fork 2026-10-26: test rig - run a console command without faking keypresses (typed
+            # keys went into the game as hotkeys and closed it). Off unless the config says so.
+            import services
+            import sims4.commands
+            client = services.client_manager().get_first_client()
+            line = str(data.get("line") or "")
+            sims4.commands.execute(line, client.id if client is not None else None)
+            _log("console via file: {}".format(line))
         elif cmd == "mp_join_request":
             # fork: drop-in - someone asks to join the running game (join_request.py)
             from multimod import join_request

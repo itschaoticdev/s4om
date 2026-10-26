@@ -107,6 +107,43 @@ def _interaction_key(si):
         return None
 
 
+_crafts_sent = set()       # crafting processes already announced (id)
+_dbg_seen = set()
+
+
+def _kind(si):
+    """'craft_step' for steps of a recipe (fridge->counter->stove...), 'craft_start' for the
+    'Cook...' picker, else None. Classes from crafting/crafting_interactions.py."""
+    try:
+        from crafting.crafting_interactions import StartCraftingMixin, CraftingInteractionMixin
+        aff = getattr(si, "affordance", None) or type(si)
+        if isinstance(aff, type) and issubclass(aff, StartCraftingMixin):
+            return "craft_start"
+        if isinstance(si, CraftingInteractionMixin) or getattr(si, "process", None) is not None:
+            return "craft_step"
+    except Exception:
+        pass
+    return None
+
+
+def craft_announcements(sim):
+    """New crafting processes this Sim is running -> [(process id, recipe guid)]."""
+    out = []
+    try:
+        sis = list(sim.si_state.sis_actor_gen()) + list(getattr(sim, "queue", None) or [])
+        for si in sis:
+            proc = getattr(si, "process", None)
+            if proc is None:
+                proc = (getattr(si, "interaction_parameters", None) or {}).get("crafting_process")
+            rec = getattr(proc, "recipe", None) if proc is not None else None
+            if rec is not None and id(proc) not in _crafts_sent:
+                _crafts_sent.add(id(proc))
+                out.append((id(proc), int(rec.guid64)))
+    except Exception as e:
+        network._log("interaction_sync: craft scan error: {!r}".format(e))
+    return out
+
+
 def collect_running_interactions(sim):
     """收集 sim 当前运行中的交互 → [(key, sim_id)]"""
     result = []
@@ -117,6 +154,8 @@ def collect_running_interactions(sim):
         sim_id = getattr(getattr(sim, "sim_info", None), "id", 0)
         for si in si_state.sis_actor_gen():
             try:
+                if _kind(si) == "craft_step":
+                    continue        # fork 2026-10-26: the receiver's own recipe runs these steps
                 key = _interaction_key(si)
                 if key is None:
                     continue
@@ -171,6 +210,14 @@ def _broadcast_loop():
                 if sim_id in _applied_ts and time.time() - _applied_ts[sim_id] < SUPPRESS_SEC:
                     continue  # 回环抑制：本端刚 push 的交互不广播
                 seen = _seen_interactions.setdefault(sim_id, set())
+                for si_ in list(sim.si_state.sis_actor_gen()):
+                    nm = getattr(getattr(si_, "affordance", None), "__name__", "")
+                    if ("create" in nm.lower() or "craft" in nm.lower() or "cook" in nm.lower()) and nm not in _dbg_seen:
+                        _dbg_seen.add(nm)
+                        network._log("interaction_sync: craft-ish SI {} class {} process={}".format(
+                            nm, type(si_).__mro__[1].__name__, getattr(si_, "process", "n/a")))
+                for _pid, recipe in craft_announcements(sim):
+                    _send_craft(sim_id, recipe)
                 for key, sid in collect_running_interactions(sim):
                     if key not in seen:
                         seen.add(key)
@@ -178,13 +225,27 @@ def _broadcast_loop():
                         if len(seen) > 100:
                             seen.clear()
                         _broadcast_interaction(sid, key)
-        except Exception:
-            pass
+        except Exception as e:
+            # fork 2026-10-26: was a bare pass - this loop failing silently is how several sync
+            # features stayed broken unnoticed. Log each new error once.
+            if network is not None and str(e) != getattr(_broadcast_loop, "_err", None):
+                _broadcast_loop._err = str(e)
+                network._log("{} loop error: {!r}".format(__name__.split(".")[-1], e))
         # 等一个短周期（线程可中断）
         for _ in range(int(SYNC_INTERVAL / 0.05)):
             if not _running:
                 return
             time.sleep(0.05)
+
+
+def _send_craft(sim_id, recipe):
+    msg = {"type": "interaction", "sim_id": sim_id, "craft_recipe": recipe, "affordance": 0,
+           "target_id": 0, "ts": time.time()}
+    if network._is_host:
+        network._broadcast(msg)
+    elif network._client_socket is not None:
+        network._send_json(network._client_socket, msg)
+    network._log("interaction_sync: sim {} started recipe {}".format(sim_id, recipe))
 
 
 def _broadcast_interaction(sim_id, key):
@@ -204,6 +265,63 @@ def _broadcast_interaction(sim_id, key):
             network._send_json(network._client_socket, msg)
     except Exception:
         pass
+
+
+_craft_start = {}           # sim id -> (start affordance, target, when) waiting for its recipe
+
+
+def _find_start(recipe):
+    """(start affordance, object, now) on this lot that offers `recipe` - a fridge for food,
+    a bar for drinks... Used when the owner's 'Cook...' step was too quick to be sent."""
+    try:
+        import services
+        from crafting.crafting_interactions import StartCraftingMixin
+        for obj in services.object_manager().get_valid_objects_gen():
+            if getattr(obj, "is_sim", False):
+                continue
+            try:
+                affs = obj.super_affordances()
+            except Exception:
+                continue
+            for aff in affs:
+                if isinstance(aff, type) and issubclass(aff, StartCraftingMixin) and recipe in (getattr(aff, "recipes", ()) or ()):
+                    return aff, obj, time.time()
+    except Exception as e:
+        network._log("interaction_sync: no place found for recipe: {}".format(e))
+    return None
+
+
+def _begin_craft(sim_id, recipe_guid):
+    """Start the owner's recipe on this Sim the way the game does when the player picks it in the
+    'Cook...' menu (StartCraftingSuperInteraction.on_choice_selected) - then the whole chain
+    (fridge, counter, stove, serve) plays here too. Live test 2026-10-26: cooking didn't show."""
+    try:
+        import services
+        from interactions.aop import AffordanceObjectPair
+        from interactions.context import InteractionContext, QueueInsertStrategy
+        from interactions.priority import Priority
+        si_ = services.sim_info_manager().get(sim_id)
+        sim = si_.get_sim_instance() if si_ is not None else None
+        recipe = services.get_instance_manager(sims4.resources.Types.RECIPE).get(recipe_guid)
+        start = _craft_start.pop(sim_id, None) or _find_start(recipe)
+        if sim is None or recipe is None or start is None:
+            network._log("interaction_sync: can't start recipe {} on {} (sim/recipe/start missing)".format(recipe_guid, sim_id))
+            return
+        aff, target, _when = start
+        ctx = InteractionContext(sim, InteractionContext.SOURCE_SCRIPT, Priority.High,
+                                 insert_strategy=QueueInsertStrategy.NEXT)
+        res = AffordanceObjectPair(aff, target, aff, None).interaction_factory(ctx)
+        inter = getattr(res, "interaction", None)
+        if inter is None:
+            network._log("interaction_sync: recipe start failed: {}".format(res))
+            return
+        if hasattr(inter, "on_choice_selected"):            # 'Cook...' picked by a player
+            out = inter.on_choice_selected(recipe, ingredient_data={})
+        else:                                               # a Sim cooking on its own
+            out = inter._handle_begin_crafting(recipe, sim, orderer_ids=[sim.id])
+        network._log("interaction_sync: {} cooks {} -> {}".format(sim_id, recipe.__name__, out))
+    except Exception as e:
+        network._log("interaction_sync: recipe start error: {!r}".format(e))
 
 
 def _find_copy(sim, remote_id, def_id):
@@ -253,6 +371,10 @@ def process_message(data):
         target_id = int(data.get("target_id", 0))
         global _recv_count
         _recv_count += 1
+        if data.get("craft_recipe"):
+            _applied_ts[sim_id] = time.time()       # don't echo it back
+            _begin_craft(sim_id, int(data["craft_recipe"]))
+            return
         if _recv_count <= 30 or _recv_count % 25 == 0:
             network._log("interaction_sync: got {} for sim {} (target {}) #{}".format(guid, sim_id, target_id, _recv_count))
         if not guid:
@@ -288,6 +410,14 @@ def process_message(data):
         if aff is None:
             network._log("interaction_sync: unknown interaction {}".format(guid))
             return
+        try:
+            from crafting.crafting_interactions import StartCraftingMixin
+            if isinstance(aff, type) and issubclass(aff, StartCraftingMixin):
+                # the 'Cook...' picker: don't open a picker here - wait for the recipe (craft_recipe)
+                _craft_start[sim_id] = (aff, target, time.time())
+                return
+        except Exception:
+            pass
         from interactions.context import InteractionContext, QueueInsertStrategy
         from interactions.priority import Priority
         # fork 2026-10-26: used a PRIORITY_MEDIUM constant on InteractionContext, which doesn't exist in this
@@ -321,6 +451,31 @@ def tick(now=None):
     _retry[:] = [(t, m) for t, m in _retry if t > now]
     for m in due:
         process_message(m)
+
+
+@sims4.commands.Command('mp_cook_test', command_type=sims4.commands.CommandType.Live)
+def mp_cook_test(sim_id=None, _connection=None):
+    """Testing: start the first recipe a fridge offers on a Sim, like picking it in 'Cook...'."""
+    import services
+    sim = services.client_manager().get_first_client().active_sim
+    sid = int(sim_id) if sim_id else int(sim.sim_info.id)
+    from crafting.crafting_interactions import StartCraftingMixin
+    found = []
+    for obj in services.object_manager().get_valid_objects_gen():
+        try:
+            for aff in obj.super_affordances():
+                if isinstance(aff, type) and issubclass(aff, StartCraftingMixin) and getattr(aff, "recipes", None):
+                    found.append((aff, obj))
+        except Exception:
+            continue
+    found.sort(key=lambda f: ("food" not in f[1].__class__.__name__.lower() and "fridge" not in str(f[0].__name__).lower()))
+    if not found:
+        network._log("cook test: nothing to cook with")
+        return
+    aff, obj = found[0]
+    _craft_start[sid] = (aff, obj, time.time())
+    network._log("cook test: {} at {} recipe {}".format(aff.__name__, obj.id, aff.recipes[0].__name__))
+    _begin_craft(sid, int(aff.recipes[0].guid64))
 
 
 # ---------------- 命令 ----------------

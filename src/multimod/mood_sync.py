@@ -159,11 +159,9 @@ def process_message(data):
                 label = v
                 break
         if label and _last_notify_mood != label:
+            # fork 2026-10-26: no more "Remote Sim - Uncomfortable" toasts on every mood change -
+            # moods now show for real (moodlets + needs sync in sim_state_sync), so only log it
             _notified_moods[sim_id] = label
-            try:
-                network._notify('remote Sim {}'.format(label))
-            except Exception:
-                pass
         # 记录到状态（mood 状态文件供启动器/调试显示）
         try:
             network._log("remote mood: sim={} mood={} intensity={}".format(sim_id, mood, intensity))

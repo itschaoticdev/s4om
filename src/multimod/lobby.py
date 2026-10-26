@@ -593,12 +593,14 @@ def on_save_chunk_done(data):
         with open(dest, "wb") as f:
             f.write(raw)
         _recv_save_cache.pop(filename, None)
-        _notify('Save received: {} ({:.1f}KB, verified ✅)'.format(filename, len(raw) / 1024))
+        network._log('Save received: {} ({:.1f}KB, verified)'.format(filename, len(raw) / 1024))
         network._log("lobby: save received and written {} ({}B, sha={})".format(
             filename, len(raw), actual[:12] if expect_sha else "n/a"))
         # v9.20.1: 提示重新加载——游戏运行中无法热切换存档，
         # 文件已就位但必须回主菜单读档才能生效（修复"同步了但游戏里没变"的另一半）
-        _notify('Save synced! Go back to the main menu and load save {}'.format(filename))
+        # fork 2026-10-26: S4OM reloads it by itself (resync.py arms autoload) - the old text told
+        # players to go to the main menu and load it by hand
+        _notify("Got the host's latest game - S4OM reloads it for you in a moment.")
         # 同步完成
         if network._client_socket is not None:
             network._send_json(network._client_socket, {"type": "save_sync_ack", "ok": True, "filename": filename})

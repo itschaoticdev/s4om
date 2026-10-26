@@ -148,6 +148,12 @@ print("-- object states")
 from multimod import object_state_sync as oss  # noqa: E402
 check("broken / dirty / burnt states are synced", all(oss.interesting(n) for n in ("objectState_Broken", "Dirtiness_Dirty", "FoodState_Burnt", "Spoiled")))
 check("internal states are not", not oss.interesting("objectState_LightOnOff_Auto"))
+print("-- drop-in players control their own Sim even without a launcher rule")
+from multimod import control as ctl_  # noqa: E402
+mem = {"k1": {"name": "Claude", "sim": 99}, "k2": {"name": "Ani", "sim": 5}}
+check("connected member gets their Sim", ctl_.with_members({"chaotic": [1, 2]}, mem, {"chaotic", "Claude"}) == {"chaotic": [1, 2], "Claude": [99]})
+check("host's own rule for them wins", ctl_.with_members({"Claude": [7]}, mem, {"Claude"}) == {"Claude": [7]})
+check("member not connected -> no rule", ctl_.with_members({}, mem, {"chaotic"}) == {})
 print("-- refused actions are retried")
 isync._retry[:] = []
 seen_ = []
