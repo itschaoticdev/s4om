@@ -69,19 +69,22 @@ check("unsupported game version: skipped, not a crash", autoload.maybe_autoload(
 import types
 calls = []
 resync.request = lambda reason="", auto=False: (calls.append((reason, auto)), (True, "ok"))[1]
-zm = types.SimpleNamespace(build_buy_zones_changed=True)
-services_mod = sys.modules.get("services") or types.ModuleType("services")
-services_mod.get_zone_manager = lambda: zm
-sys.modules["services"] = services_mod
+# fork 2026-10-26: "changed" = funds or lot objects differ from when build mode was entered
+# (the old build_buy_zones_changed flag is only set when apartment units change)
+snap = {"now": (3000, ())}
+resync._lot_snapshot = lambda: snap["now"]
 network._is_host, network._clients = True, {2: ("s", None)}
 cfg.clear()
+resync._on_build_buy_enter()
+snap["now"] = (2950, ())                     # built a wall: cost 50
 resync._on_build_buy_exit()
 check("auto: host leaving build mode with changes re-syncs", calls and calls[-1][1] is True)
 calls.clear()
-zm.build_buy_zones_changed = False
+resync._on_build_buy_enter()
 resync._on_build_buy_exit()
 check("auto: looked around, changed nothing -> no re-sync", calls == [])
-zm.build_buy_zones_changed = True
+resync._on_build_buy_enter()
+snap["now"] = (2900, ())
 cfg["build_share"] = "library"
 resync._on_build_buy_exit()
 check("library mode: host doesn't re-sync", calls == [])

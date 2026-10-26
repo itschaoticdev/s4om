@@ -214,18 +214,57 @@ def _cfg_on(key, default=True):
         return default
 
 
+_build_snapshot = None
+
+
+def _lot_snapshot():
+    """(household funds, objects on the lot with where they are) - what building changes."""
+    funds, objs = None, ()
+    try:
+        import services
+        hh = services.active_household()
+        funds = int(hh.funds.money) if hh is not None else None
+    except Exception:
+        pass
+    try:
+        from multimod import buy_sync
+        objs = tuple(sorted((int(o.id),) + tuple(round(v, 2) for v in (buy_sync._obj_state(o) or ())[:4])
+                            for o in buy_sync._iter_lot_objects()))
+    except Exception:
+        pass
+    return funds, objs
+
+
+def lot_changed(before, after):
+    """Pure (tested). No snapshot from entering (mod loaded mid-build) -> assume changed."""
+    if before is None:
+        return True
+    return before[0] != after[0] or before[1] != after[1]
+
+
+def _on_build_buy_enter(*args, **kwargs):
+    global _build_snapshot
+    try:
+        _build_snapshot = _lot_snapshot()
+    except Exception:
+        _build_snapshot = None
+
+
 def _on_build_buy_exit(*args, **kwargs):
     if not network._is_host or not network._clients or not _cfg_on("resync_after_build"):
+        network._log("resync: build exit - not hosting with players / option off")
         return
     from multimod import lot_share
     if lot_share.share_mode() == "library":
+        network._log("resync: build exit - Library share mode")
         return               # everyone builds through the Library (lot_share.py)
-    try:
-        import services
-        if not services.get_zone_manager().build_buy_zones_changed:
-            return           # looked around in build mode but changed nothing
-    except Exception:
-        pass
+    # fork 2026-10-26: this used zone_manager.build_buy_zones_changed, which the game only sets
+    # when APARTMENT UNITS change - so walls/floors/paint never re-synced. Compare what we
+    # noted on entering build mode: building and painting cost money, buying moves objects.
+    if not lot_changed(_build_snapshot, _lot_snapshot()):
+        network._log("resync: build exit - nothing changed")
+        return
+    network._log("resync: build exit - the lot changed")
     ok, msg = request("changed the lot in build mode", auto=True)
     network._log("resync: build mode exit -> {}".format(msg))
 
@@ -237,6 +276,7 @@ def _install_hooks():
     try:
         import build_buy
         build_buy.register_build_buy_exit_callback(_on_build_buy_exit)
+        build_buy.register_build_buy_enter_callback(_on_build_buy_enter)
         _hooks_installed = True
         network._log("resync: build mode hook installed")
     except Exception:
