@@ -196,6 +196,23 @@ def reset_pos_baseline(reason=""):
     _last_broadcast_pos = None
     _pos_seq = 0
     _delta_base = {}
+    _others.clear()
+    # fork 2026-10-26: everything else is also "send when it changes" - a player joining later got
+    # nothing until something happened to change. Forget what was sent -> full picture again.
+    for mod, fields in (("sim_state_sync", ("_last_sent",)), ("inventory_sync", ("_last_items",)),
+                        ("relationship_sync", ("_last_scores", "_last_bits")),
+                        ("interaction_sync", ("_seen_interactions",))):
+        try:
+            m = __import__("multimod." + mod, fromlist=[mod])
+            for f in fields:
+                getattr(m, f).clear()
+        except Exception:
+            pass
+    for mod, field in (("money_sync", "_last_funds"), ("mood_sync", "_last_broadcast_mood")):
+        try:
+            setattr(__import__("multimod." + mod, fromlist=[mod]), field, None)
+        except Exception:
+            pass
     try:
         network._log("sync: pos baseline reset ({})".format(reason or "manual"))
     except Exception:

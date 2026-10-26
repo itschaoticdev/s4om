@@ -67,6 +67,17 @@ def _iter_sims():
         return []
 
 
+def _stack(obj):
+    """How many items this inventory slot holds. stack_count is a METHOD in the game; reading it
+    as a number made every item raise and get skipped - inventories always looked empty."""
+    c = getattr(obj, "stack_count", 1)
+    try:
+        c = c() if callable(c) else c
+    except Exception:
+        c = 1
+    return int(c or 1)
+
+
 def collect_inventory(sim):
     """收集 sim 背包 → {def_id: count}"""
     items = {}
@@ -79,7 +90,7 @@ def collect_inventory(sim):
                 def_id = getattr(getattr(obj, "definition", None), "id", 0)
                 if not def_id:
                     continue
-                count = getattr(obj, "stack_count", 1) or 1
+                count = _stack(obj)
                 items[def_id] = items.get(def_id, 0) + count
             except Exception:
                 continue
@@ -154,7 +165,7 @@ def _apply_inventory(sim, remote_items):
                 if count <= 0:
                     break
                 if obj is not None and getattr(getattr(obj, "definition", None), "id", 0) == def_id:
-                    n = min(count, getattr(obj, "stack_count", 1) or 1)
+                    n = min(count, _stack(obj))
                     inv.try_remove_object_by_id(obj.id, count=n)
                     count -= n
         from objects.system import create_object
@@ -230,3 +241,27 @@ def start():
 def stop():
     global _running
     _running = False
+
+
+# ---------- testing ----------
+@sims4.commands.Command('mp_inv_test', command_type=sims4.commands.CommandType.Live)
+def mp_inv_test(def_id=None, _connection=None):
+    """Testing: log the selected Sim's inventory; with a definition id, put one in it first."""
+    try:
+        import services
+        sim = services.client_manager().get_first_client().active_sim
+        if def_id == "auto":            # any object on the lot that can go in an inventory
+            for o in services.object_manager().get_valid_objects_gen():
+                if getattr(o, "inventoryitem_component", None) is not None and not getattr(o, "is_sim", False):
+                    def_id = int(o.definition.id)
+                    break
+        if def_id:
+            from objects.system import create_object
+            obj = create_object(int(def_id))
+            ok = sim.inventory_component.player_try_add_object(obj) if obj is not None else False
+            if obj is not None and not ok:
+                obj.destroy(source=obj, cause="S4OM inv test")
+            network._log("inv test: added def {} -> {}".format(def_id, ok))
+        network._log("inv test: sim {} has {}".format(sim.sim_info.id, collect_inventory(sim)))
+    except Exception as e:
+        network._log("inv test error: {}".format(e))
