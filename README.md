@@ -1,7 +1,7 @@
 # S4OM - online multiplayer for The Sims 4
 
 S4OM is a script mod that lets several players share one household in The Sims 4,
-each controlling their own Sim, live. Website: https://s4om.gg - Discord: https://discord.gg/XgJe2T5MBc
+each controlling their own Sim, live. Website: https://s4om.gg - Discord: https://discord.s4om.gg
 
 > **Status:** in testing, not released. Not affiliated with or endorsed by Electronic Arts or Maxis.
 

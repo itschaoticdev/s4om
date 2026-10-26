@@ -268,7 +268,7 @@ _session_written = 0.0
 
 
 def write_session(path=None):
-    """Host: who is playing which Sim right now -> Mods\mp_session.json, for the launcher's
+    """Host: who is playing which Sim right now -> Mods\\mp_session.json, for the launcher's
     drop-in list (a Sim someone is on can't be picked). {"active": [sim ids], "household": [ids]}"""
     try:
         from multimod import dialog_router, sync
