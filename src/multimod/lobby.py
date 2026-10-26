@@ -24,6 +24,7 @@
 
 import json
 import os
+import re
 import random  # v9.4: 重连退避 jitter（研究: 防 thundering herd）
 import socket
 import time
@@ -418,7 +419,10 @@ def host_send_save_file(filename, save_as=None):
         import base64
         import hashlib
         path = os.path.join(SAVES_DIR, filename)
-        out_name = save_as or filename      # fork: re-sync stores it in its own slot on joiners
+        # fork: re-sync stores it in its own slot on joiners. Anything else goes to a slot number
+        # that is S4OM's alone (derived from this host + save), so it can never land on a
+        # joiner's own Slot_00000001.save / Slot_00000002.save.
+        out_name = save_as or s4om_slot_name(_host_name(), filename)
         if not os.path.exists(path):
             return False, 'Save not found: {}'.format(path)
         with open(path, "rb") as f:
@@ -458,14 +462,36 @@ def host_send_save_file(filename, save_as=None):
 _recv_save_cache = {}
 
 
-SYNC_SLOT_NAME = "Slot_0000ff40.save"      # S4OM's own slot (resync.SYNC_SLOT) - the only one we replace
+SYNC_SLOT_NAME = "Slot_0000ff40.save"      # S4OM's own slot (resync.SYNC_SLOT)
+S4OM_SLOT_BASE = 0x53000000                # 0x53000000-0x53FFFFFF: slots only S4OM creates ('S')
+
+
+def s4om_slot_name(host_name, filename):
+    """Pure (tested). The slot a host's save is stored under on joiners. The Sims only lists
+    Slot_<8 hex>.save, so it is a number: stable for the same host + save (re-syncs update it in
+    place), and nowhere near the sequential numbers the game gives people's own saves."""
+    import hashlib as _h
+    h = _h.sha256("{}|{}".format(str(host_name).lower(), str(filename).lower()).encode("utf-8")).digest()
+    return "Slot_{:08x}.save".format(S4OM_SLOT_BASE | (int.from_bytes(h[:3], "big")))
+
+
+def is_s4om_slot(filename):
+    m = re.match(r"^slot_([0-9a-f]{8})\.save$", str(filename).lower())
+    return bool(m) and (int(m.group(1), 16) & 0xFF000000) == S4OM_SLOT_BASE
+
+
+def _host_name():
+    try:
+        return str((network._load_launcher_config() or {}).get("name") or "host")
+    except Exception:
+        return "host"
 
 
 def landing_name(filename, existing_sha, new_sha, listing):
     """Pure (tested). Where a received save is written: the same name if nothing is there (or it is
     S4OM's own sync slot); None if an identical save is already there; otherwise a free slot
     (0x100 up) so the player's own save is never overwritten."""
-    if existing_sha is None or filename.lower() == SYNC_SLOT_NAME.lower():
+    if existing_sha is None or filename.lower() == SYNC_SLOT_NAME.lower() or is_s4om_slot(filename):
         return filename
     if existing_sha == new_sha:
         return None
