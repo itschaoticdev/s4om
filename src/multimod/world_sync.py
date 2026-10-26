@@ -145,7 +145,7 @@ def tick(now=None):
     _last_sent = now
     msg = {"type": "world_state", "ts": now}
     for key, reader in (("drama", read_drama), ("civic", read_civic), ("business", read_business),
-                        ("trends", read_trends)):
+                        ("trends", read_trends), ("weather", read_weather)):
         try:
             msg[key] = reader()
         except Exception as e:
@@ -171,6 +171,32 @@ def apply_world(data):
         _apply_business(data["business"])
     if data.get("trends"):
         _apply_trends(data["trends"])
+    if data.get("weather"):
+        _apply_weather(data["weather"])
+
+
+# ---------- weather (fork 2026-10-26: each PC rolled its own weather with Seasons) ----------
+def read_weather():
+    """Host: the weather event playing on this lot (Seasons), or None."""
+    import services
+    ws = services.weather_service()
+    ev = getattr(ws, "_current_event", None) if ws is not None else None
+    return int(ev.guid64) if ev is not None else None
+
+
+def _apply_weather(guid):
+    import services
+    ws = services.weather_service()
+    if ws is None:
+        return
+    cur = getattr(ws, "_current_event", None)
+    if cur is not None and int(cur.guid64) == int(guid):
+        return
+    ev = _manager("WEATHER_EVENT").get(int(guid))
+    if ev is None:
+        return
+    ws.force_start_weather_event(ev, 6.0)          # hours; the host's next change follows anyway
+    network._log("world_sync: weather -> {}".format(ev.__name__))
 
 
 def _apply_trends(trends):
@@ -429,3 +455,26 @@ def install():
 
 
 install()
+
+
+# ---------- testing ----------
+try:
+    import sims4.commands
+
+    @sims4.commands.Command('mp_event_test', command_type=sims4.commands.CommandType.Live)
+    def mp_event_test(name="houseparty", _connection=None):
+        """Testing: throw a social event (first situation whose name contains `name`) hosted by
+        the selected Sim - same as planning one, so it syncs like a real one."""
+        import services
+        from situations.situation_guest_list import SituationGuestList
+        sim = services.client_manager().get_first_client().active_sim
+        st = next((t for t in _manager("SITUATION").types.values()
+                   if name.lower() in getattr(t, "__name__", "").lower()), None)
+        if st is None:
+            network._log("event test: no situation like {}".format(name))
+            return
+        sid = services.get_zone_situation_manager().create_situation(
+            st, guest_list=SituationGuestList(invite_only=True, host_sim_id=sim.sim_info.id), user_facing=True)
+        network._log("event test: started {} -> {}".format(st.__name__, sid))
+except Exception:
+    pass
