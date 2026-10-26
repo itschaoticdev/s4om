@@ -904,6 +904,11 @@ def get_health_label():
 _ALARM_INTERVAL_MS = 100   # fork: was 500 - fallback alarm path (before the tick hook) drains messages faster
 _process_alarm_handle = None
 _host_port = DEFAULT_PORT       # v9.23: 看门狗重启 server 线程用
+# fork 2026-10-26: True while this player is joined to a game (mp_join / auto join) and hasn't
+# left. The watchdog used to reconnect ANY joiner that wasn't connected - a player who had left,
+# or never joined this run, kept redialing an old host (from a stale migration claim) and new
+# joins were refused as "already connecting".
+_want_session = False
 _last_watchdog_check = 0.0      # v9.23: 看门狗节流（10s 一次）
 
 
@@ -953,7 +958,7 @@ def _network_watchdog():
                 _network_thread.start()
         else:
             # 客机：无连接、无连接进行中、线程死 → 调度重连
-            if (_client_socket is None and not _client_connecting
+            if (_want_session and _client_socket is None and not _client_connecting
                     and (_network_thread is None or not _network_thread.is_alive())):
                 from multimod import lobby
                 lobby.schedule_reconnect_with_backoff()
@@ -2031,7 +2036,21 @@ def mp_join(host=None, port=None, _connection=None):
         clock_sync._install_clock_hook()
     except Exception as e:
         _log("clock_sync setup error: {}".format(e))
-    _network_thread = threading.Thread(target=_client_thread, args=(host, port), daemon=True)
+    global _want_session
+    _want_session = True
+    try:
+        from multimod import lobby
+        lobby.cancel_reconnect()
+    except Exception as e:
+        _log("cancel reconnect failed: {}".format(e))
+
+    def _connect_when_free():
+        # a reconnect attempt may still be dialling (up to ~20 s) - wait for it, then join
+        end = time.time() + 30
+        while _client_connecting and time.time() < end:
+            time.sleep(0.5)
+        _client_thread(host, port)
+    _network_thread = threading.Thread(target=_connect_when_free, daemon=True)
     _network_thread.start()
     # v9.19: 安装 core_services.on_tick hook
 
@@ -2214,7 +2233,7 @@ def _apply_launcher_config():
     """
     # fork: _is_host/_my_player_id were missing here, so launcher-started hosts never
     # actually became host (assignments below only set locals).
-    global _network_thread, _host_port, _is_host, _my_player_id  # ⚠️ 必须声明！否则赋值被当局部变量 → referenced before assignment
+    global _network_thread, _host_port, _is_host, _my_player_id, _want_session  # ⚠️ 必须声明！否则赋值被当局部变量 → referenced before assignment
     cfg = _load_launcher_config()
     if not cfg:
         return False, 'No launcher settings found (mp_launcher_config.json)'
@@ -2264,6 +2283,7 @@ def _apply_launcher_config():
         ok, desc = _join_via_relay(cfg["room_code"])
         if not ok:
             return False, desc
+        _want_session = True
         _log("auto join " + desc)
         _ensure_alarm_retry()
     elif mode == "join":
@@ -2289,6 +2309,7 @@ def _apply_launcher_config():
             from multimod import core_hooks; core_hooks.install_on_tick_hook()
         except Exception as e:
             _log("on_tick hook install error: {}".format(e))
+        _want_session = True
         _log("auto join {}:{}".format(host, port))
         _ensure_alarm_retry()
     else:

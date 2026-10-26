@@ -49,6 +49,8 @@ _start_granted = False       # 存档同步完成后所有成员获得开始权
 _player_name = 'Player'
 _last_broadcast_state = None
 _reconnect_in_progress = False  # v9.20.4: 重连循环防重入（断线风暴时避免循环叠加）
+_reconnect_gen = 0              # fork: bumped by an explicit join -> older reconnect loops stop
+CLAIM_MAX_AGE = 600             # a migration claim older than this is from another session
 
 # M3d 增强（十轮研究 2026-08-04）:
 # - 房间码: 房主建房生成 6 位短码，加入者输码免输 IP
@@ -646,6 +648,8 @@ def schedule_reconnect_with_backoff(broken_sock=None):
         import threading
         from multimod import network as net
 
+        my_gen = _reconnect_gen
+
         def _reconnect_loop():
             global _reconnect_in_progress
             try:
@@ -653,6 +657,9 @@ def schedule_reconnect_with_backoff(broken_sock=None):
                 attempts = 0
                 while attempts < 20:
                     time.sleep(delay)
+                    if my_gen != _reconnect_gen or not getattr(net, "_want_session", True):
+                        network._log("reconnect: cancelled (joined another game / left)")
+                        return
                     # v9.19.1: socket 已被替换 → 已恢复，退出（防止误杀新连接）
                     # v9.20.4: 修复回归——断线后 _client_socket 被清理为 None,
                     # None is not broken_sock 恒为 True → 首次检查就误判"已替换"而退出,
@@ -860,10 +867,24 @@ def _schedule_reconnect():
         network._log("schedule reconnect error: {}".format(e))
 
 
+def cancel_reconnect():
+    """Explicit join: stop any reconnect loop and forget a stale host-migration claim."""
+    global _reconnect_gen
+    _reconnect_gen += 1
+    try:
+        if os.path.exists(MIGRATION_CLAIM_PATH) and \
+                time.time() - os.path.getmtime(MIGRATION_CLAIM_PATH) > CLAIM_MAX_AGE:
+            os.remove(MIGRATION_CLAIM_PATH)
+            network._log("lobby: removed stale migration claim")
+    except Exception:
+        pass
+
+
 def claim_get_host_ip():
     """从竞选文件读原主机 IP"""
     try:
-        if os.path.exists(MIGRATION_CLAIM_PATH):
+        if os.path.exists(MIGRATION_CLAIM_PATH) and \
+                time.time() - os.path.getmtime(MIGRATION_CLAIM_PATH) <= CLAIM_MAX_AGE:
             with open(MIGRATION_CLAIM_PATH, "r", encoding="utf-8") as f:
                 return json.load(f).get("host_ip", "")
     except Exception:
@@ -880,6 +901,7 @@ def leave_room():
         _members = {}
         _save_sync_phase = "idle"
         _start_granted = False
+        network._want_session = False       # fork: left on purpose - no reconnecting
         _write_state_file()
         network._log("lobby: left room")
     except Exception as e:
