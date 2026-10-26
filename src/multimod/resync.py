@@ -217,8 +217,53 @@ def _cfg_on(key, default=True):
 _build_snapshot = None
 
 
+def _pt(v):
+    try:
+        return (round(float(v.x), 1), round(float(v.z), 1))
+    except Exception:
+        return tuple(round(float(c), 1) for c in v)
+
+
+def _structure(objs_gen=None):
+    """What only a re-sync can carry (the game keeps it in C++): the lot's value without
+    furniture (walls, floors, paint, roofs, stairs, pools all cost money), the room outlines
+    (walls), and objects that sit in walls/fences (doors, windows, gates). None = unreadable."""
+    out = {"value": None, "rooms": None, "wall_objs": None}
+    try:
+        import services
+        import build_buy
+        out["value"] = int(build_buy.get_lot_value(services.current_zone_id(), False)[0])
+    except Exception:
+        pass
+    try:
+        import services
+        import build_buy
+        try:
+            plex_id = services.get_plex_service().get_active_zone_plex_id() or 0
+        except Exception:
+            plex_id = 0
+        rooms = []
+        for polys, level in build_buy.get_all_block_polygons(plex_id).values():
+            rooms.append((int(level), tuple(sorted(tuple(_pt(v) for v in p) for p in polys))))
+        out["rooms"] = tuple(sorted(rooms))
+    except Exception:
+        pass
+    try:
+        import build_buy
+        from multimod import buy_sync
+        wall = build_buy.PlacementFlags.WALL_GRAPH_PLACEMENT
+        objs = []
+        for o in (objs_gen if objs_gen is not None else buy_sync._iter_lot_objects()):
+            if build_buy.get_object_placement_flags(o.definition.id) & wall:
+                objs.append((int(o.id),) + tuple(round(v, 2) for v in (buy_sync._obj_state(o) or ())[:3]))
+        out["wall_objs"] = tuple(sorted(objs))
+    except Exception:
+        pass
+    return out
+
+
 def _lot_snapshot():
-    """(household funds, objects on the lot with where they are) - what building changes."""
+    """(household funds, objects on the lot with where they are, structure) - what building changes."""
     funds, objs = None, ()
     try:
         import services
@@ -232,14 +277,24 @@ def _lot_snapshot():
                             for o in buy_sync._iter_lot_objects()))
     except Exception:
         pass
-    return funds, objs
+    return funds, objs, _structure()
 
 
 def lot_changed(before, after):
-    """Pure (tested). No snapshot from entering (mod loaded mid-build) -> assume changed."""
+    """Pure (tested). -> "structure" (walls/floors/paint... only a re-sync carries them),
+    "objects" (bought/moved/sold furniture - buy_sync + money_sync already sent it live) or None.
+    No snapshot from entering (mod loaded mid-build) -> assume structure."""
     if before is None:
-        return True
-    return before[0] != after[0] or before[1] != after[1]
+        return "structure"
+    objects = before[0] != after[0] or before[1] != after[1]
+    sb = before[2] if len(before) > 2 else {}
+    sa = after[2] if len(after) > 2 else {}
+    readable = [k for k in ("value", "rooms", "wall_objs") if sb.get(k) is not None and sa.get(k) is not None]
+    if not readable:
+        return "structure" if objects else None       # can't tell -> the old, safe way
+    if any(sb[k] != sa[k] for k in readable):
+        return "structure"
+    return "objects" if objects else None
 
 
 def _on_build_buy_enter(*args, **kwargs):
@@ -261,10 +316,23 @@ def _on_build_buy_exit(*args, **kwargs):
     # fork 2026-10-26: this used zone_manager.build_buy_zones_changed, which the game only sets
     # when APARTMENT UNITS change - so walls/floors/paint never re-synced. Compare what we
     # noted on entering build mode: building and painting cost money, buying moves objects.
-    if not lot_changed(_build_snapshot, _lot_snapshot()):
+    # fork 2026-10-26: only walls/floors/paint/roofs need the full re-sync. Buying, moving and
+    # selling furniture already reached everyone live (buy_sync, money_sync) - no reload for it.
+    after = _lot_snapshot()
+    what = lot_changed(_build_snapshot, after)
+    if what is None:
         network._log("resync: build exit - nothing changed")
         return
-    network._log("resync: build exit - the lot changed")
+    if what == "objects":
+        network._log("resync: build exit - only furniture changed, already synced live (no reload)")
+        return
+    try:
+        sb = _build_snapshot[2] if _build_snapshot and len(_build_snapshot) > 2 else {}
+        sa = after[2]
+        network._log("resync: build exit - the lot's structure changed ({})".format(
+            ", ".join(k for k in ("value", "rooms", "wall_objs") if sb.get(k) != sa.get(k)) or "unknown"))
+    except Exception:
+        network._log("resync: build exit - the lot changed")
     ok, msg = request("changed the lot in build mode", auto=True)
     network._log("resync: build mode exit -> {}".format(msg))
 
@@ -336,3 +404,17 @@ if sims4 is not None:
     def mp_resync(_connection=None):
         ok, msg = request()
         sims4.commands.CheatOutput(_connection)(msg)
+
+    @sims4.commands.Command('mp_build_probe', command_type=sims4.commands.CommandType.Live)
+    def mp_build_probe(what="show", _connection=None):
+        """Testing: 'mark' notes the lot like entering build mode, 'check' compares like leaving it."""
+        global _build_snapshot
+        snap = _lot_snapshot()
+        s = snap[2]
+        network._log("build probe {}: value={} rooms={} wall_objs={} objs={} funds={}".format(
+            what, s["value"], None if s["rooms"] is None else len(s["rooms"]),
+            None if s["wall_objs"] is None else len(s["wall_objs"]), len(snap[1]), snap[0]))
+        if what == "mark":
+            _build_snapshot = snap
+        elif what == "check":
+            network._log("build probe: lot_changed -> {}".format(lot_changed(_build_snapshot, snap)))

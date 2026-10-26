@@ -684,7 +684,12 @@ def schedule_reconnect_with_backoff(broken_sock=None):
                         net._client_socket = None
                     host_ip = _last_known_host_ip or claim_get_host_ip()
                     if not host_ip or host_ip == "127.0.0.1":
-                        network._log("reconnect: no host ip")
+                        # fork 2026-10-26: nowhere to reconnect to (direct game on this PC / host
+                        # gone) - say so once and stop; the watchdog used to retry every 10 s forever
+                        network._log("reconnect: no host ip - the host left, playing on alone")
+                        net._want_session = False
+                        _notify("The host left the game - you can keep playing on your own. "
+                                "Join again from the S4OM launcher when they're back.")
                         return
                     attempts += 1
                     try:

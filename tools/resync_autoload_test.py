@@ -71,12 +71,16 @@ calls = []
 resync.request = lambda reason="", auto=False: (calls.append((reason, auto)), (True, "ok"))[1]
 # fork 2026-10-26: "changed" = funds or lot objects differ from when build mode was entered
 # (the old build_buy_zones_changed flag is only set when apartment units change)
-snap = {"now": (3000, ())}
+def st(value=20000, rooms=((0, ()),), wall_objs=()):
+    return {"value": value, "rooms": rooms, "wall_objs": wall_objs}
+
+
+snap = {"now": (3000, (), st())}
 resync._lot_snapshot = lambda: snap["now"]
 network._is_host, network._clients = True, {2: ("s", None)}
 cfg.clear()
 resync._on_build_buy_enter()
-snap["now"] = (2950, ())                     # built a wall: cost 50
+snap["now"] = (2950, (), st(value=20050))    # built a wall: cost 50, lot worth 50 more
 resync._on_build_buy_exit()
 check("auto: host leaving build mode with changes re-syncs", calls and calls[-1][1] is True)
 calls.clear()
@@ -84,7 +88,26 @@ resync._on_build_buy_enter()
 resync._on_build_buy_exit()
 check("auto: looked around, changed nothing -> no re-sync", calls == [])
 resync._on_build_buy_enter()
-snap["now"] = (2900, ())
+snap["now"] = (2500, ((7, 1.0, 0.0, 2.0, 0.0),), st(value=20050))   # bought a sofa
+resync._on_build_buy_exit()
+check("only furniture bought -> no reload (buy_sync sent it live)", calls == [])
+resync._on_build_buy_enter()
+snap["now"] = (2500, ((7, 1.0, 0.0, 2.0, 0.0),), st(value=20050, rooms=((0, (((0, 0), (4, 0), (4, 4)),)),)))
+resync._on_build_buy_exit()
+check("walls moved at no cost (rooms differ) -> re-sync", calls and calls[-1][1] is True)
+calls.clear()
+resync._on_build_buy_enter()
+snap["now"] = (2400, ((7, 1.0, 0.0, 2.0, 0.0), (9, 3.0, 0.0, 1.0, 0.0)),
+               st(value=20050, rooms=((0, (((0, 0), (4, 0), (4, 4)),)),), wall_objs=((9, 3.0, 0.0, 1.0),)))
+resync._on_build_buy_exit()
+check("a window/door put in a wall -> re-sync", calls and calls[-1][1] is True)
+calls.clear()
+check("structure unreadable + something changed -> re-sync (safe)",
+      resync.lot_changed((1, (), {}), (2, (), {})) == "structure")
+check("structure unreadable + nothing changed -> nothing", resync.lot_changed((1, (), {}), (1, (), {})) is None)
+check("no snapshot from entering -> re-sync", resync.lot_changed(None, (1, (), st())) == "structure")
+resync._on_build_buy_enter()
+snap["now"] = (2300, (), st(value=19000))
 cfg["build_share"] = "library"
 resync._on_build_buy_exit()
 check("library mode: host doesn't re-sync", calls == [])
