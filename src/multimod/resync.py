@@ -335,9 +335,9 @@ def _on_build_buy_exit(*args, **kwargs):
         network._log("resync: build exit - the lot changed")
     # fork 2026-10-26: live building - the lot goes over as a Library lot and is placed on
     # everyone's lot in seconds (lot_live.py); a full re-sync only if that can't start/fails.
-    # opt-in ("live_build": true): the joiner's game only places Library lots it saved itself or
-    # scanned at startup - a lot that just arrived over the network is refused (verified on the box)
-    if _cfg_on("live_build", default=False) and (network._load_launcher_config() or {}).get("live_build") is True:
+    # on by default; "live_build": false in the launcher config turns it off (full re-sync instead).
+    # Verified on the box both ways: host sends, joiner places it in ~10 s with the Sims still on the lot.
+    if _cfg_on("live_build"):
         try:
             from multimod import lot_live
             if lot_live.send():

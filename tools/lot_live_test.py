@@ -37,5 +37,10 @@ check("same type + nearest spot", m == {1: 92, 2: 91, 3: 93})
 check("too far -> not matched", lot_live.match_objects([(5, 77, 50.0, 0, 50.0)], local) == {})
 check("each local object used once",
       lot_live.match_objects([(1, 50, 0, 0, 0), (2, 50, 0, 0, 0)], [(9, 50, 0, 0, 0)]) == {1: 9})
+check("the .trayitem is written last",
+      lot_live.write_order(["0x00000002!%s.trayitem" % A, "0x00000000!%s.blueprint" % A, "0x00000003!%s.bpi" % A])[-1]
+      .endswith(".trayitem"))
+check("others keep a stable order",
+      lot_live.write_order(["b.bpi", "a.bpi", "c.trayitem"]) == ["a.bpi", "b.bpi", "c.trayitem"])
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)

@@ -108,9 +108,21 @@ def lock_text(lock, now=None):
 
 
 # ---------- build mode hooks ----------
+def _live_placing():
+    """S4OM itself is in build mode placing the host's lot (lot_live.py) - that isn't the player
+    building: no reminders, no 'is building' notice to the room."""
+    try:
+        from multimod import lot_live
+        return bool(lot_live._busy)
+    except Exception:
+        return False
+
+
 def _on_enter(*args, **kwargs):
     global _enter_at
     _enter_at = time.time()
+    if _live_placing():
+        return
     if not _in_session() or share_mode() == "save":
         return
     if not uses_library():          # host in auto: re-sync on exit, nothing to remember
@@ -127,6 +139,8 @@ def _on_enter(*args, **kwargs):
 
 
 def _on_exit(*args, **kwargs):
+    if _live_placing():
+        return
     if not _in_session() or share_mode() == "save":
         return
     _send({"type": "build_lock", "on": False, "name": _my_name(), "zone": _zone_id()})

@@ -44,6 +44,13 @@ def new_lot_files(names_before, names_after):
             if any(x.endswith(".blueprint") for x in v) and any(x.endswith(".trayitem") for x in v)}
 
 
+def write_order(names):
+    """Pure (tested). The game watches its Tray folder and registers an item the moment its
+    .trayitem appears - so that file goes LAST, after everything it refers to (verified on the box:
+    written in the middle, the game refuses to place the lot)."""
+    return sorted(names, key=lambda n: (n.endswith(".trayitem"), n))
+
+
 def safe_name(name):
     return bool(_TRAY_NAME.match(name or ""))
 
@@ -187,9 +194,11 @@ def on_lot(data):
         return
     tray = _tray_dir()
     try:
-        for n, b in files.items():
-            with open(os.path.join(tray, n), "wb") as f:
-                f.write(base64.b64decode(b))
+        for n in write_order(files):
+            tmp = os.path.join(tray, n + ".tmp")
+            with open(tmp, "wb") as f:
+                f.write(base64.b64decode(files[n]))
+            os.replace(tmp, os.path.join(tray, n))       # appears complete or not at all
     except Exception as e:
         _report_fail("couldn't write the lot: {}".format(e))
         return
@@ -211,6 +220,7 @@ def _place(tray_id, data, tray, names):
     t0 = time.time()
     try:
         buy_sync.hold(True)
+        time.sleep(2.0)                       # the game notices the new Library item
         engine._install_event_logs()
         engine._events.clear()
         if not engine.in_build_mode():
