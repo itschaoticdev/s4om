@@ -27,6 +27,11 @@ KNOWN = {
         "apply_blueprint": (0x140A021E0, "4c8bd1488b0dfe4ef5014885c97411488b01440fb6c24533"),
         "bb_ctx": (0x1409D56C0, "488b05c916f801c3cccccccccccccccc"),
         "bb_prepare": (0x1409D5700, "4057415641574883ec5048c7442440feffffff48895c2478"),
+        # Save Lot to My Library (UI command BBCreateBlueprint 0x140E27320): builds this message
+        # and posts it (id 0x34191078) to the game's message service
+        "bp_msg_init": (0x140202020, "48894c24085356574883ec3048c7442420feffffff488bf9"),
+        "msg_service": (0x1414041E0, "488b05595d5801c3"),
+        "bp_save_ui": (0x140E2758E, "e84dcc5d004885c0741b488b084c8b51304533c94c8d4424"),
     },
 }
 
@@ -86,6 +91,54 @@ def apply_lot(tray_id, furnished=True, keep_venue=False, prepare=True):
     ok = bool(apply_bp(ctypes.c_uint64(int(tray_id)), flags))
     network._log("engine: apply_lot {:x} flags {} -> {}".format(int(tray_id), flags, ok))
     return ok, "placed" if ok else "the game refused the lot"
+
+
+SAVE_BLUEPRINT_MSG = 0x34191078
+
+
+def _short_str(ctypes, addr, text):
+    """The game's 16-byte string, short form: chars inline, last byte = 15 - length."""
+    raw = text.encode("utf-8")[:15]
+    ctypes.memset(addr, 0, 16)
+    ctypes.memmove(addr, raw, len(raw))
+    ctypes.c_uint8.from_address(addr + 15).value = 15 - len(raw)
+
+
+def save_lot(name, bedrooms=0, bathrooms=0):
+    """Save the active lot to My Library, like the build-mode "Save to My Library" button.
+    Must run on the game's main thread (on_main_thread). Returns (ok, message)."""
+    from multimod import native
+    ctypes, _how = native.load_ctypes()
+    init, why = fn("bp_msg_init", ctypes.c_void_p, ctypes.c_void_p)
+    service, why2 = fn("msg_service", ctypes.c_void_p)
+    guard, why3 = fn("bp_save_ui", ctypes.c_void_p)       # only checks the UI handler is unchanged
+    if not (init and service and guard):
+        return False, why if not init else (why2 if not service else why3)
+    buf = ctypes.create_string_buffer(0x100)
+    a = ctypes.addressof(buf)
+    init(a)
+    ctypes.c_uint8.from_address(a + 0x80).value = 1
+    ctypes.c_uint64.from_address(a + 0x88).value = 0          # templateId
+    _short_str(ctypes, a + 0x90, name)                        # name
+    _short_str(ctypes, a + 0xA0, "")                          # description
+    _short_str(ctypes, a + 0xB0, "")                          # hashtags
+    ctypes.c_uint64.from_address(a + 0xC0).value = 0
+    ctypes.c_uint16.from_address(a + 0xC0).value = int(bedrooms)
+    ctypes.c_uint16.from_address(a + 0xC2).value = int(bathrooms)
+    ctypes.c_uint8.from_address(a + 0xC4).value = 0           # isTemp
+    ctypes.c_uint8.from_address(a + 0xC5).value = 0           # isModded
+    ctypes.c_uint8.from_address(a + 0xC6).value = 1           # saveNew
+    ctypes.c_uint8.from_address(a + 0xC8).value = 0           # bIsCGItem
+    svc = service()
+    if not svc:
+        return False, "the game's message service isn't up"
+    vt = ctypes.c_void_p.from_address(svc).value
+    post = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
+                            ctypes.c_void_p)(ctypes.c_void_p.from_address(vt + 0x30).value)
+    network._log("engine: save_lot posting {!r}".format(name))
+    post(svc, SAVE_BLUEPRINT_MSG, a, None)
+    network._log("engine: save_lot posted")
+    return True, "saved"
 
 
 # ---------- run on the game's main (window/UI) thread ----------
@@ -159,6 +212,32 @@ def on_main_thread(job):
     return True
 
 
+WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
+VK_F2, SC_F2 = 0x71, 0x3C
+
+
+def post_key(vk=VK_F2, scan=SC_F2):
+    """Send a key press to the game's OWN window (not a global keypress - nothing else on the
+    desktop gets it). F2 = Build mode, like the player pressing it."""
+    from multimod import native
+    ctypes, _how = native.load_ctypes()
+    hwnd = _main["hwnd"] or _game_hwnd(ctypes)
+    if not hwnd:
+        return False
+    u32 = ctypes.windll.user32
+    u32.PostMessageW(hwnd, WM_KEYDOWN, vk, 1 | (scan << 16))
+    u32.PostMessageW(hwnd, WM_KEYUP, vk, 1 | (scan << 16) | (1 << 30) | (1 << 31))
+    return True
+
+
+def in_build_mode():
+    try:
+        import services
+        return bool(services.current_zone().is_in_build_buy)
+    except Exception:
+        return False
+
+
 def thread_info():
     from multimod import native
     ctypes, _how = native.load_ctypes()
@@ -169,6 +248,7 @@ def thread_info():
 
 
 # ---------- watch the game's own placement events (Python side of Place Lot) ----------
+_events = set()
 def _install_event_logs():
     import build_buy
     for name in ("c_api_on_apply_blueprint_lot_begin", "c_api_on_apply_blueprint_lot_end",
@@ -180,6 +260,7 @@ def _install_event_logs():
         def make(orig, name):
             def wrapper(*args, **kwargs):
                 network._log("engine: game event {}".format(name.replace("c_api_on_", "")))
+                _events.add(name.replace("c_api_on_", ""))
                 return orig(*args, **kwargs)
             wrapper._s4om_patched = True
             return wrapper
@@ -219,5 +300,65 @@ try:
         except Exception as e:
             out("apply error: {}".format(e))
             network._log("engine: mp_lot_apply error {}".format(e))
+
+    @sims4.commands.Command('mp_bb_key', command_type=sims4.commands.CommandType.Live)
+    def mp_bb_key(_connection=None):
+        """Testing: press F2 in the game window, then report build mode."""
+        import threading
+        import time as _t
+        network._log("engine: F2 posted -> {} (in build mode before: {})".format(post_key(), in_build_mode()))
+
+        def later():
+            _t.sleep(4)
+            network._log("engine: in build mode after F2: {}".format(in_build_mode()))
+        threading.Thread(target=later, daemon=True).start()
+
+    @sims4.commands.Command('mp_lot_place', command_type=sims4.commands.CommandType.Live)
+    def mp_lot_place(tray_id=None, settle="6", _connection=None):
+        """Testing: F2 -> wait for build mode -> place Library lot -> leave build mode."""
+        import threading
+        import time as _t
+        tid = int(str(tray_id), 16)
+        settle = float(settle)
+        _events.clear()
+        _install_event_logs()        # build_buy isn't importable when the mod first loads
+
+        def run():
+            t0 = _t.time()
+            if not in_build_mode():
+                post_key()
+                while not in_build_mode() and _t.time() - t0 < 15:
+                    _t.sleep(0.3)
+            network._log("engine: place - build mode {} after {:.1f}s".format(in_build_mode(), _t.time() - t0))
+            if not in_build_mode():
+                return
+            _t.sleep(settle)          # build mode's own setup finishes after the flag flips
+            on_main_thread(lambda: network._log("engine: place apply -> {}".format(apply_lot(tid))))
+            t1 = _t.time()
+            while "apply_blueprint_lot_end" not in _events and _t.time() - t1 < 60:
+                _t.sleep(0.3)
+            network._log("engine: place - lot events {} after {:.1f}s".format(sorted(_events), _t.time() - t1))
+            _t.sleep(1.0)
+            try:
+                import build_buy
+                import services
+                build_buy.build_buy_force_exit(services.current_zone_id())
+            except Exception as e:
+                network._log("engine: place - exit failed {}".format(e))
+            _t.sleep(3)
+            network._log("engine: place done in {:.1f}s, build mode now {}".format(_t.time() - t0, in_build_mode()))
+        threading.Thread(target=run, daemon=True).start()
+
+    @sims4.commands.Command('mp_lot_save', command_type=sims4.commands.CommandType.Live)
+    def mp_lot_save(name="S4OM test", _connection=None):
+        """Testing: save the active lot to My Library (no click)."""
+        def job():
+            try:
+                ok, msg = save_lot(name)
+            except Exception as e:
+                ok, msg = False, str(e)
+            network._log("engine: save_lot -> {} ({})".format(ok, msg))
+        if not on_main_thread(job):
+            network._log("engine: save_lot - couldn't reach the game window")
 except Exception:
     pass
