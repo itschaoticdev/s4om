@@ -76,7 +76,7 @@ def start():
         time.sleep(8)
     import shutil
     shutil.copy2(BUILD, os.path.join(MODS, "S4OM.ts4script"))
-    json.dump({"autoload_slot": 0xff41, "autoload_id": uuid.uuid4().hex}, open(CFG, "w"))
+    json.dump({"autoload_slot": 0xff41, "autoload_id": uuid.uuid4().hex, "name": "Claude"}, open(CFG, "w"))
     n = len(log_lines())
     subprocess.run(["powershell", "-NoProfile", "-Command", "Start-Process 'steam://rungameid/1222670'"])
     end = time.time() + 150

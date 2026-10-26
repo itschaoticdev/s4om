@@ -757,7 +757,7 @@ def _process_incoming():
                     lobby.process_message(data, sender_pid)
                 except Exception as e:
                     _log("lobby process error: {}".format(e))
-            else:
+            elif mtype not in ("world_move", "control_rules", "byos_import"):   # handled above
                 _log("unknown message: {}".format(data))
             if TRACE_MESSAGES:
                 _log("DONE - {} from Player#{}".format(mtype, sender_pid))
