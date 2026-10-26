@@ -61,6 +61,7 @@ def main(argv):
     got = collections.Counter()
     samples = collections.defaultdict(list)
     timeline = []
+    answers = []
     q = network._incoming_queue
     real_get = q.get_nowait
 
@@ -73,6 +74,9 @@ def main(argv):
             for s in subs:
                 ty = s.get("type")
                 got[ty] += 1
+                if ty == "dialog_fwd" and role == "join":
+                    answers.append({"type": "dialog_answer", "to": s.get("origin", 0),
+                                    "dialog_id": s.get("dialog_id"), "response": 10001})   # press OK
                 if ty in ("interaction", "object_new", "object_del", "object_pos", "inventory"):
                     timeline.append({k: v for k, v in s.items() if k != "ts"})
                 if len(samples[ty]) < (300 if ty in ("interaction", "object_new", "object_del") else 8):
@@ -94,6 +98,12 @@ def main(argv):
         if connected and connected_at is None:
             connected_at = time.time()
             log.append("CONNECTED")
+        while answers:
+            m = answers.pop(0)
+            time.sleep(2)
+            network._broadcast(m)
+            sent.append(m)
+            log.append("ANSWERED {}".format(m))
         if connected_at is not None:
             for st in steps:
                 if not st.get("_done") and time.time() - connected_at >= st["at"]:

@@ -296,3 +296,27 @@ def install():
 
 
 install()
+
+
+# ---------- testing ----------
+try:
+    import sims4.commands
+
+    @sims4.commands.Command('mp_popup_test', command_type=sims4.commands.CommandType.Live)
+    def mp_popup_test(sim_id=None, _connection=None):
+        """Testing: raise an OK/Cancel pop-up about a Sim (goes to whoever plays that Sim)."""
+        import services
+        from ui.ui_dialog import UiDialog, UiDialogResponse, ButtonType
+        from sims4.localization import LocalizationHelperTuning
+        raw = LocalizationHelperTuning.get_raw_text
+        si = services.sim_info_manager().get(int(sim_id))
+        dlg = UiDialog.TunableFactory().default(si, text=lambda *a, **k: raw("S4OM pop-up test about {}".format(si.first_name)),
+                                                title=lambda *a, **k: raw("S4OM test"))
+        dlg.set_responses((UiDialogResponse(dialog_response_id=ButtonType.DIALOG_RESPONSE_OK, sort_order=0,
+                                            text=lambda *a, **k: raw("OK")),
+                           UiDialogResponse(dialog_response_id=ButtonType.DIALOG_RESPONSE_CANCEL, sort_order=1,
+                                            text=lambda *a, **k: raw("Cancel"))))
+        dlg.show_dialog(on_response=lambda d: network._log("popup test: answered {}".format(getattr(d, "response", None))))
+        network._log("popup test: raised dialog about {}".format(sim_id))
+except Exception:
+    pass

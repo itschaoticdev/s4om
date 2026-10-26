@@ -13,6 +13,7 @@ Rules learned the hard way: one role per game start (hosting then joining closed
 never let test code touch the real Documents folder (fake_peer/two_process_test isolate it).
 """
 import json
+import io
 import os
 import subprocess
 import sys

@@ -1,0 +1,1 @@
+[{"at": 1, "msg": {"type": "clock", "speed": 1}}, {"at": 6, "msg": {"type": "dialog_fwd", "to": 1, "origin": 0, "dialog_id": 3, "msg_type": 40, "proto": "CAMSFgiRThIPCIzNspYJEgcIA4ICAk9LGAASGgiSThITCIzNspYJEgsIA4ICBkNhbmNlbBgAGioIjM2ylgkSIggDggIdUzRPTSBwb3AtdXAgdGVzdCBhYm91dCBTdW1tZXIozPuE+eXphYwFQAFSFgiMzbKWCRIOCAOCAglTNE9NIHRlc3RYAZgBALABAOgBAA=="}}]
