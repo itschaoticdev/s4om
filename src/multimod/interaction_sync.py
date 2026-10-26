@@ -98,6 +98,10 @@ def _interaction_key(si):
             guid = str(aff)
         target = getattr(si, "target", None)
         target_id = getattr(target, "id", 0)
+        try:
+            _target_defs[target_id] = int(target.definition.id)
+        except Exception:
+            pass
         return (guid, target_id)
     except Exception:
         return None
@@ -135,6 +139,7 @@ def owns(sim_id, is_host, owners, my_sim_id):
 
 
 _sent_count = 0
+_target_defs = {}          # target object id -> definition id (sent so others can find their copy)
 _recv_count = 0
 
 
@@ -189,17 +194,52 @@ def _broadcast_interaction(sim_id, key):
     if _sent_count <= 30 or _sent_count % 25 == 0:
         network._log("interaction_sync: sent {} on sim {} (target {}) #{}".format(guid, sim_id, target_id, _sent_count))
     try:
+        msg = {"type": "interaction", "sim_id": sim_id, "affordance": guid, "target_id": target_id,
+               "target_def": _target_defs.get(target_id, 0), "ts": time.time()}
         if network._is_host:
-            network._broadcast({"type": "interaction", "sim_id": sim_id,
-                                "affordance": guid, "target_id": target_id,
-                                "ts": time.time()})
+            network._broadcast(msg)
         elif network._client_socket is not None:
-            network._send_json(network._client_socket,
-                               {"type": "interaction", "sim_id": sim_id,
-                                "affordance": guid, "target_id": target_id,
-                                "ts": time.time()})
+            network._send_json(network._client_socket, msg)
     except Exception:
         pass
+
+
+def _find_copy(sim, remote_id, def_id):
+    """The object an action targets was made during play (the plate of food, a book from the bag)
+    and has a different id on every PC. Find ours: the copy buy-mode sync made of it, else the
+    same kind of object in this Sim's inventory, else the nearest one on the lot."""
+    try:
+        from multimod import buy_sync
+        obj = buy_sync._local_obj(remote_id)
+        if obj is not None:
+            return obj
+    except Exception:
+        pass
+    if not def_id:
+        return None
+    try:
+        for obj in sim.inventory_component:
+            if int(obj.definition.id) == def_id:
+                return obj
+    except Exception:
+        pass
+    try:
+        import services
+        best, best_d = None, None
+        p = sim.position
+        for obj in services.object_manager().get_valid_objects_gen():
+            try:
+                if int(obj.definition.id) != def_id:
+                    continue
+                q = obj.position
+                d = (q.x - p.x) ** 2 + (q.z - p.z) ** 2
+                if best_d is None or d < best_d:
+                    best, best_d = obj, d
+            except Exception:
+                continue
+        return best
+    except Exception:
+        return None
 
 
 # ---------------- 接收应用 ----------------
@@ -236,6 +276,8 @@ def process_message(data):
                 target = services.sim_info_manager().get(target_id)
                 if target is not None:
                     target = target.get_sim_instance()
+            if target is None:
+                target = _find_copy(sim, target_id, int(data.get("target_def") or 0))
         # 执行交互
         if isinstance(guid, int):
             aff = services.get_instance_manager(sims4.resources.Types.INTERACTION).get(guid)

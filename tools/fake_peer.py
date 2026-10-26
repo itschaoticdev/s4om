@@ -60,6 +60,7 @@ def main(argv):
 
     got = collections.Counter()
     samples = collections.defaultdict(list)
+    timeline = []
     q = network._incoming_queue
     real_get = q.get_nowait
 
@@ -72,7 +73,9 @@ def main(argv):
             for s in subs:
                 ty = s.get("type")
                 got[ty] += 1
-                if len(samples[ty]) < 8:
+                if ty in ("interaction", "object_new", "object_del", "object_pos", "inventory"):
+                    timeline.append({k: v for k, v in s.items() if k != "ts"})
+                if len(samples[ty]) < (300 if ty in ("interaction", "object_new", "object_del") else 8):
                     samples[ty].append({k: v for k, v in s.items() if k not in ("data", "chunk")})
         except Exception:
             pass
@@ -101,7 +104,7 @@ def main(argv):
                     log.append("SENT {}".format(m))
         time.sleep(0.05)
     out = {"role": role, "connected": connected_at is not None, "received": dict(got),
-           "samples": samples, "sent": sent, "log_tail": log[-40:]}
+           "samples": samples, "timeline": timeline, "sent": sent, "log_tail": log[-40:]}
     json.dump(out, open(os.path.join(HERE, "fake_peer_out.json"), "w", encoding="utf-8"), indent=1, default=str)
     print(json.dumps({"connected": out["connected"], "received": out["received"], "sent": len(sent)}))
 
