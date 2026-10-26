@@ -71,6 +71,7 @@ def run_send():
         ("relationships (tracks)", any(r.get("tracks") for r in rels), ""),
         ("world state", got.get("world_state", 0) > 0, ""),
         ("clock", got.get("clock", 0) > 0, ""),
+        ("activity snapshots", got.get("activity", 0) > 0, "{} sent".format(got.get("activity", 0))),
     ]
     json.dump(d, open(os.path.join(HERE, "rig_send_out.json"), "w"), indent=1, default=str)
     return table(rows)
@@ -86,7 +87,12 @@ def build_apply_script():
             if pred(m):
                 return {k: v for k, v in m.items() if k != "ts"}
         return None
-    steps = [{"type": "clock", "speed": 1}]
+    steps = [{"type": "clock", "speed": 1},
+             # activity first, while Summer still sleeps in this save: owner says she's awake
+             # (twice -> her sleep is cancelled here), then watching TV (-> started here)
+             {"type": "activity", "sim_id": SUMMER, "acts": {}},
+             {"type": "activity", "sim_id": SUMMER, "acts": {}},
+             {"type": "activity", "sim_id": SUMMER, "acts": {"31564": 367068995036537335}}]
     st = first("sim_state", lambda m: m["sim_id"] == SUMMER)
     if st:
         steps.append(dict(st, motives={k: -60 for k in st.get("motives", {})}, age=st.get("age")))
@@ -130,6 +136,8 @@ APPLY_CHECKS = [
     ("action applied", "interaction_sync: applied"),
     ("cooking started", "cooks recipe_"),
     ("control rule applied", "control: limited to"),
+    ("activity: wrong action cancelled", "cancel [1"),
+    ("activity: missing action started", "start [31564]"),
 ]
 
 

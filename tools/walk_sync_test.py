@@ -154,6 +154,15 @@ mem = {"k1": {"name": "Claude", "sim": 99}, "k2": {"name": "Ani", "sim": 5}}
 check("connected member gets their Sim", ctl_.with_members({"chaotic": [1, 2]}, mem, {"chaotic", "Claude"}) == {"chaotic": [1, 2], "Claude": [99]})
 check("host's own rule for them wins", ctl_.with_members({"Claude": [7]}, mem, {"Claude"}) == {"Claude": [7]})
 check("member not connected -> no rule", ctl_.with_members({}, mem, {"chaotic"}) == {})
+print("-- activity snapshots (self-healing)")
+from multimod import activity_sync as act  # noqa: E402
+P, X = {}, {}
+st, ca = act.reconcile({10: 5, 11: 0}, {11: 0, 12: 7}, P, X, 1, 100)
+check("owner sleeps (10), we don't -> start it", st == [(10, 5)])
+check("we watch TV (12), owner doesn't -> not cancelled on the first snapshot", ca == [])
+st, ca = act.reconcile({10: 5, 11: 0}, {11: 0, 12: 7}, {(1, 10): 98}, X, 1, 100)
+check("...second snapshot in a row -> cancel it; don't re-start what we just started", ca == [12] and st == [])
+check("idle/standing is never reconciled", act.ignorable("sim-stand") and act.ignorable("stand_Passive") and not act.ignorable("bed_sleep"))
 print("-- refused actions are retried")
 isync._retry[:] = []
 seen_ = []
