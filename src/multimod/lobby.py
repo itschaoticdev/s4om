@@ -458,6 +458,24 @@ def host_send_save_file(filename, save_as=None):
 _recv_save_cache = {}
 
 
+SYNC_SLOT_NAME = "Slot_0000ff40.save"      # S4OM's own slot (resync.SYNC_SLOT) - the only one we replace
+
+
+def landing_name(filename, existing_sha, new_sha, listing):
+    """Pure (tested). Where a received save is written: the same name if nothing is there (or it is
+    S4OM's own sync slot); None if an identical save is already there; otherwise a free slot
+    (0x100 up) so the player's own save is never overwritten."""
+    if existing_sha is None or filename.lower() == SYNC_SLOT_NAME.lower():
+        return filename
+    if existing_sha == new_sha:
+        return None
+    used = set(str(f).lower() for f in listing)
+    n = 0x100
+    while "slot_{:08x}.save".format(n) in used:
+        n += 1
+    return "Slot_{:08x}.save".format(n)
+
+
 def _safe_save_filename(filename):
     """v9.25: 存档文件名安全校验（防路径穿越——../../ 任意文件写入 RCE）"""
     if not filename:
@@ -589,11 +607,29 @@ def on_save_chunk_done(data):
                 return
         # 写入 Saves 目录（备份旧文件）
         os.makedirs(SAVES_DIR, exist_ok=True)
+        # fork 2026-10-26: a host's "Slot_00000001.save" used to land ON TOP of the joiner's own
+        # Slot_00000001.save (most people's first saves have the same names). Only S4OM's own
+        # sync slot may be replaced; a different save with the same name goes to a free slot.
+        existing_sha = None
         dest = os.path.join(SAVES_DIR, filename)
         if os.path.exists(dest):
-            os.replace(dest, dest + ".bak")
-        with open(dest, "wb") as f:
-            f.write(raw)
+            with open(dest, "rb") as f:
+                existing_sha = hashlib.sha256(f.read()).hexdigest()
+        new_sha = hashlib.sha256(raw).hexdigest()
+        landing = landing_name(filename, existing_sha, new_sha, os.listdir(SAVES_DIR))
+        if landing is not None and landing != filename:
+            network._log("lobby: {} already exists here and is different - storing the host's as {}".format(
+                filename, landing))
+            _notify("You already have a different save called {} - yours is untouched. "
+                    "The host's game was saved as {}.".format(filename, landing))
+        if landing is None:
+            network._log("lobby: {} is identical to the host's - nothing to write".format(filename))
+        else:
+            dest = os.path.join(SAVES_DIR, landing)
+            if os.path.exists(dest):
+                os.replace(dest, dest + ".bak")      # only ever the S4OM sync slot
+            with open(dest, "wb") as f:
+                f.write(raw)
         _recv_save_cache.pop(filename, None)
         network._log('Save received: {} ({:.1f}KB, verified)'.format(filename, len(raw) / 1024))
         network._log("lobby: save received and written {} ({}B, sha={})".format(

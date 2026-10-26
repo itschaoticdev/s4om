@@ -31,6 +31,8 @@ KNOWN = {
         # and posts it (id 0x34191078) to the game's message service
         "bp_msg_init": (0x140202020, "48894c24085356574883ec3048c7442420feffffff488bf9"),
         "msg_service": (0x1414041E0, "488b05595d5801c3"),
+        # BBConfirmLotMove UI command = the check mark under a lot being placed: posts 0xBC17B306
+        "lot_confirm_ui": (0x140E272F0, "4883ec28e8e7ce5d004885c07415"),
         "bp_save_ui": (0x140E2758E, "e84dcc5d004885c0741b488b084c8b51304533c94c8d4424"),
     },
 }
@@ -139,6 +141,28 @@ def save_lot(name, bedrooms=0, bathrooms=0):
     post(svc, SAVE_BLUEPRINT_MSG, a, None)
     network._log("engine: save_lot posted")
     return True, "saved"
+
+
+CONFIRM_LOT_MSG = 0xBC17B306
+
+
+def confirm_lot():
+    """Click the check mark under a lot being placed (apply_lot only opens the placement).
+    Main thread only. Returns (ok, message)."""
+    from multimod import native
+    ctypes, _how = native.load_ctypes()
+    service, why = fn("msg_service", ctypes.c_void_p)
+    guard, why2 = fn("lot_confirm_ui", ctypes.c_void_p)
+    if not (service and guard):
+        return False, why if not service else why2
+    svc = service()
+    if not svc:
+        return False, "the game's message service isn't up"
+    vt = ctypes.c_void_p.from_address(svc).value
+    post = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
+                            ctypes.c_void_p)(ctypes.c_void_p.from_address(vt + 0x30).value)
+    post(svc, CONFIRM_LOT_MSG, None, None)
+    return True, "confirmed"
 
 
 # ---------- run on the game's main (window/UI) thread ----------
@@ -320,6 +344,7 @@ try:
         import time as _t
         tid = int(str(tray_id), 16)
         settle = float(settle)
+        confirm_after = 3.0
         _events.clear()
         _install_event_logs()        # build_buy isn't importable when the mod first loads
 
@@ -334,6 +359,8 @@ try:
                 return
             _t.sleep(settle)          # build mode's own setup finishes after the flag flips
             on_main_thread(lambda: network._log("engine: place apply -> {}".format(apply_lot(tid))))
+            _t.sleep(confirm_after)
+            on_main_thread(lambda: network._log("engine: place confirm -> {}".format(confirm_lot())))
             t1 = _t.time()
             while "apply_blueprint_lot_end" not in _events and _t.time() - t1 < 60:
                 _t.sleep(0.3)

@@ -41,7 +41,36 @@ _last_objs = {}            # our obj_id -> (x, y, z, rot, level, def_id)
 _remote_ids = {}           # (sender's obj_id) -> our obj_id, for objects created from the network
 _local_to_remote = {}      # our obj_id -> sender's obj_id (so we name it the way they know it)
 _baseline_done = False
+_hold = False              # lot_live: the whole lot is being replaced - send nothing meanwhile
 _lock = threading.Lock()
+
+
+def hold(on):
+    global _hold
+    _hold = bool(on)
+
+
+def rebaseline(host_objs):
+    """lot_live placed the host's lot here: every object has a new id. Learn which of ours is
+    which of the host's (same type, same spot) and take the lot as it is now as the baseline.
+    Returns how many were matched."""
+    from multimod import lot_live
+    current, local = {}, []
+    for obj in _iter_lot_objects():
+        st = _obj_state(obj)
+        if st is not None:
+            current[int(obj.id)] = st
+            local.append((int(obj.id), int(st[5]), st[0], st[1], st[2]))
+    pairs = lot_live.match_objects([tuple(o) for o in host_objs], local)
+    with _lock:
+        _last_objs.clear()
+        _last_objs.update(current)
+        _remote_ids.clear()
+        _local_to_remote.clear()
+        for hid, lid in pairs.items():
+            _remote_ids[hid] = lid
+            _local_to_remote[lid] = hid
+    return len(pairs)
 
 
 def _out(msg, _connection=None):
@@ -159,7 +188,7 @@ def poll_once():
         if st is not None:
             current[int(getattr(obj, "id", 0))] = st
     with _lock:
-        events = diff(_last_objs, current, _baseline_done)
+        events = [] if _hold else diff(_last_objs, current, _baseline_done)
         _last_objs.clear()
         _last_objs.update(current)
         _baseline_done = True

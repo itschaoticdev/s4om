@@ -52,6 +52,7 @@ from multimod import activity_sync  # noqa: F401  # what each Sim is doing now -
 from multimod import object_state_sync  # noqa: F401  # broken / dirty / repaired objects
 from multimod import look_sync  # noqa: F401  # outfits / CAS edits mid-game
 from multimod import npc_sync  # noqa: F401  # joiners show the host's visitors/walk-bys
+from multimod import lot_live  # noqa: F401  # the host's builds placed live on everyone's lot, no reload
 from multimod import byos  # noqa: F401  # players bring a Sim from their Library into the host world, mp_byos_*
 
 

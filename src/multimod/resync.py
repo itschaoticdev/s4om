@@ -333,6 +333,16 @@ def _on_build_buy_exit(*args, **kwargs):
             ", ".join(k for k in ("value", "rooms", "wall_objs") if sb.get(k) != sa.get(k)) or "unknown"))
     except Exception:
         network._log("resync: build exit - the lot changed")
+    # fork 2026-10-26: live building - the lot goes over as a Library lot and is placed on
+    # everyone's lot in seconds (lot_live.py); a full re-sync only if that can't start/fails.
+    if _cfg_on("live_build"):
+        try:
+            from multimod import lot_live
+            if lot_live.send():
+                network._log("resync: build exit -> sent live")
+                return
+        except Exception as e:
+            network._log("resync: live build failed to start: {}".format(e))
     ok, msg = request("changed the lot in build mode", auto=True)
     network._log("resync: build mode exit -> {}".format(msg))
 
