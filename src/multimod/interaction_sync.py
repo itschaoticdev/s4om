@@ -139,6 +139,8 @@ def owns(sim_id, is_host, owners, my_sim_id):
 
 
 _sent_count = 0
+_retry = []                # (when, message) - actions the game refused a moment ago
+RETRIES, RETRY_AFTER = 3, 3.0
 _target_defs = {}          # target object id -> definition id (sent so others can find their copy)
 _recv_count = 0
 
@@ -295,6 +297,12 @@ def process_message(data):
                                  insert_strategy=QueueInsertStrategy.NEXT)
         res = sim.push_super_affordance(aff, target, ctx)
         _applied_ts[sim_id] = time.time()  # 回环抑制
+        if not res:
+            # fork 2026-10-26: refused right now (still picking the plate up, still walking...)
+            # -> try again in a few seconds, up to 3 times (eat after the plate is in hand)
+            tries = int(data.get("_tries", 0)) + 1
+            if tries <= RETRIES:
+                _retry.append((time.time() + RETRY_AFTER, dict(data, _tries=tries)))
         network._log("interaction_sync: applied {} on sim {} -> {}".format(aff, sim_id, bool(res) if res is not None else res))
     except Exception as e:
         if network is not None:
@@ -302,6 +310,17 @@ def process_message(data):
                 network._log("interaction_sync apply error: {}".format(e))
             except Exception:
                 pass
+
+
+def tick(now=None):
+    """Main thread: re-try actions the game refused a moment ago."""
+    now = now or time.time()
+    due = [m for t, m in _retry if t <= now]
+    if not due:
+        return
+    _retry[:] = [(t, m) for t, m in _retry if t > now]
+    for m in due:
+        process_message(m)
 
 
 # ---------------- 命令 ----------------

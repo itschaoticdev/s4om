@@ -284,6 +284,7 @@ def _install_hooks():
 
 
 _household_ids = None
+_household_dead = None
 _expected = set()       # Sims living_world/byos moved in - every game already got them
 
 
@@ -310,10 +311,18 @@ def _check_household():
         import services
         hh = services.active_household()
         ids = {int(si.sim_id) for si in hh.sim_info_gen()} if hh is not None else None
+        dead = {int(si.sim_id) for si in hh.sim_info_gen() if si.is_dead} if hh is not None else set()
     except Exception:
         return
     if ids is None:
         return
+    global _household_dead
+    # fork 2026-10-26: a death (ghost, urn, household changes) only happened on the host's PC
+    died = (dead - _household_dead) if _household_dead is not None else set()
+    _household_dead = dead
+    if died and network._clients:
+        ok, msg = request("lost a Sim", auto=True)
+        network._log("resync: Sim(s) {} died: {}".format(sorted(died), msg))
     new = needs_resync(_household_ids, ids, _expected)
     if new and network._clients:
         ok, msg = request("has a new Sim in the household", auto=True)

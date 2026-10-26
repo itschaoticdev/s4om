@@ -87,8 +87,12 @@ def read_state(si):
                 buffs.append(int(b.guid64))   # commodity-driven ones follow the synced needs by themselves
     except Exception:
         pass
+    try:
+        age = int(si.age)
+    except Exception:
+        age = None
     return {"traits": sorted(traits), "careers": sorted(careers), "sat": sat, "stats": stats, "motives": motives,
-            "buffs": sorted(buffs),
+            "buffs": sorted(buffs), "age": age,
             "at_work": sorted(at_work)}
 
 
@@ -154,6 +158,8 @@ def plan(local, remote):
            if "at_work" in remote else [],
            "stats": {g: v for g, v in (remote.get("stats") or {}).items()
                      if g not in (local.get("stats") or {}) or abs(int(v) - int(local["stats"][g])) >= 1},
+           "age_up": isinstance(remote.get("age"), int) and isinstance(local.get("age"), int)
+           and remote["age"] > local["age"],
            "add_buffs": sorted(set(remote.get("buffs") or []) - set(local.get("buffs") or []))
            if "buffs" in remote else [],
            "remove_buffs": sorted(set(local.get("buffs") or []) - set(remote.get("buffs") or []))
@@ -249,9 +255,16 @@ def process_message(data):
                 if bt is not None:
                     si.Buffs.remove_buff_by_type(bt)
 
+    def do_age():
+        # their Sim had a birthday on the owner's PC -> the same age-up here (fork 2026-10-26)
+        for _ in range(3):
+            if not isinstance(data.get("age"), int) or int(si.age) >= int(data["age"]):
+                break
+            si.advance_age()
+
     try:
-        for name, fn in (("traits", do_traits), ("careers", do_careers), ("reward points", do_sat),
-                         ("skills/needs", do_stats), ("moodlets", do_buffs)):
+        for name, fn in (("age", do_age), ("traits", do_traits), ("careers", do_careers),
+                         ("reward points", do_sat), ("skills/needs", do_stats), ("moodlets", do_buffs)):
             step(name, fn)
         changed = [k for k, v in p.items() if v]
         if changed:

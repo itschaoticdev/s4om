@@ -134,5 +134,19 @@ check("built a wall (cost money) -> changed", resync.lot_changed((3000, ((1, 0, 
 check("moved the sofa -> changed", resync.lot_changed((3000, ((1, 0, 0, 0, 0),)), (3000, ((1, 1, 0, 0, 0),))))
 check("just looked around -> unchanged", not resync.lot_changed((3000, ((1, 0, 0, 0, 0),)), (3000, ((1, 0, 0, 0, 0),))))
 check("no snapshot from entering -> treat as changed (safe side)", resync.lot_changed(None, (3000, ())))
+print("-- aging")
+check("owner's Sim aged up -> age up here", sss.plan(dict(base, age=4), dict(base, age=8))["age_up"] is True)
+check("same age -> nothing", sss.plan(dict(base, age=8), dict(base, age=8))["age_up"] is False)
+check("old peer sends no age -> nothing", sss.plan(dict(base, age=8), base)["age_up"] is False)
+print("-- refused actions are retried")
+isync._retry[:] = []
+seen_ = []
+real = isync.process_message
+isync.process_message = lambda m: seen_.append(m)
+isync._retry.append((50, {"type": "interaction", "_tries": 1}))
+isync._retry.append((200, {"type": "interaction", "_tries": 1}))
+isync.tick(100)
+check("due retry runs, later one waits", len(seen_) == 1 and len(isync._retry) == 1)
+isync.process_message = real
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)

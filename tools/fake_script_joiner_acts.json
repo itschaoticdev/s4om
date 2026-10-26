@@ -1,0 +1,162 @@
+[
+ {
+  "at": 1,
+  "msg": {
+   "type": "sim_pos",
+   "sim_id": 367068995001597388,
+   "position": [
+    236.5,
+    158.5,
+    188.9
+   ],
+   "dest": null,
+   "seq": 0
+  }
+ },
+ {
+  "at": 3,
+  "msg": {
+   "type": "sim_pos",
+   "sim_id": 367068995001597388,
+   "position": [
+    236.5,
+    158.5,
+    188.9
+   ],
+   "dest": null,
+   "seq": 0
+  }
+ },
+ {
+  "at": 5,
+  "msg": {
+   "type": "sim_pos",
+   "sim_id": 367068995001597388,
+   "position": [
+    236.5,
+    158.5,
+    188.9
+   ],
+   "dest": null,
+   "seq": 0
+  }
+ },
+ {
+  "at": 8,
+  "msg": {
+   "type": "sim_pos",
+   "sim_id": 367068995001597388,
+   "position": [
+    236.5,
+    158.5,
+    188.9
+   ],
+   "dest": [
+    232.0,
+    158.5,
+    186.0
+   ],
+   "seq": 0
+  }
+ },
+ {
+  "at": 14,
+  "msg": {
+   "type": "interaction",
+   "sim_id": 367068995001597388,
+   "affordance": 151428,
+   "target_id": 367068995406237171,
+   "target_def": 47586
+  }
+ },
+ {
+  "at": 18,
+  "msg": {
+   "type": "interaction",
+   "sim_id": 367068995001597388,
+   "affordance": 13094,
+   "target_id": 367068995406237171,
+   "target_def": 47586
+  }
+ },
+ {
+  "at": 22,
+  "msg": {
+   "type": "interaction",
+   "sim_id": 367068995001597388,
+   "affordance": 74257,
+   "target_id": 367068994989534932,
+   "target_def": 794
+  }
+ },
+ {
+  "at": 26,
+  "msg": {
+   "type": "interaction",
+   "sim_id": 367068995001597388,
+   "affordance": 13983,
+   "target_id": 0,
+   "target_def": 0
+  }
+ },
+ {
+  "at": 30,
+  "msg": {
+   "type": "interaction",
+   "sim_id": 367068995001597388,
+   "affordance": 13998,
+   "target_id": 15788304237986213,
+   "target_def": 794
+  }
+ },
+ {
+  "at": 34,
+  "msg": {
+   "type": "interaction",
+   "sim_id": 367068995001597388,
+   "affordance": 13991,
+   "target_id": 15788304237986213,
+   "target_def": 794
+  }
+ },
+ {
+  "at": 38,
+  "msg": {
+   "type": "interaction",
+   "sim_id": 367068995001597388,
+   "affordance": 13983,
+   "target_id": 367068995010451548,
+   "target_def": 17821
+  }
+ },
+ {
+  "at": 42,
+  "msg": {
+   "type": "interaction",
+   "sim_id": 367068995001597388,
+   "affordance": 13135,
+   "target_id": 888360736320192865,
+   "target_def": 247603
+  }
+ },
+ {
+  "at": 46,
+  "msg": {
+   "type": "interaction",
+   "sim_id": 367068995001597388,
+   "affordance": 13433,
+   "target_id": 888360736320192865,
+   "target_def": 247603
+  }
+ },
+ {
+  "at": 50,
+  "msg": {
+   "type": "interaction",
+   "sim_id": 367068995001597388,
+   "affordance": 31564,
+   "target_id": 367068995047416319,
+   "target_def": 23607
+  }
+ }
+]
