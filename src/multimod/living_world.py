@@ -137,8 +137,11 @@ def do_move_in(sim_id):
     ok, why = can_move_in(len(list(hh.sim_info_gen())), False)
     if not ok:
         return False, why
+    # fork 2026-10-26: was destroy_if_empty_household=False -> every move-in (and every Sim brought
+    # from a Library) left an empty household with no home and no money in the save; a joiner
+    # once opened that save on "Select a place to live, §0". A new home is made on move-out.
     services.household_manager().switch_sim_from_household_to_target_household(
-        si, si.household, hh, destroy_if_empty_household=False)
+        si, si.household, hh, destroy_if_empty_household=True)
     _spawn(si)
     _moved_out_home.pop(int(sim_id), None)
     return True, "moved in"
