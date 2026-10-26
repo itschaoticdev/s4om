@@ -138,6 +138,12 @@ print("-- aging")
 check("owner's Sim aged up -> age up here", sss.plan(dict(base, age=4), dict(base, age=8))["age_up"] is True)
 check("same age -> nothing", sss.plan(dict(base, age=8), dict(base, age=8))["age_up"] is False)
 check("old peer sends no age -> nothing", sss.plan(dict(base, age=8), base)["age_up"] is False)
+print("-- looks")
+from multimod import look_sync as lk  # noqa: E402
+L1 = {"facial": b"ab", "physique": "1,1", "skin": 5, "skin_shift": 0.0, "outfits": b"xyz", "current": [0, 0]}
+check("same look -> same fingerprint", lk.fingerprint(L1) == lk.fingerprint(dict(L1)))
+check("changed outfit -> new fingerprint", lk.fingerprint(L1) != lk.fingerprint(dict(L1, current=[1, 0])))
+check("CAS edit (face) -> new fingerprint", lk.fingerprint(L1) != lk.fingerprint(dict(L1, facial=b"ac")))
 print("-- refused actions are retried")
 isync._retry[:] = []
 seen_ = []

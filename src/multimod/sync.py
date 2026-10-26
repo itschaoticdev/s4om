@@ -208,6 +208,11 @@ def reset_pos_baseline(reason=""):
                 getattr(m, f).clear()
         except Exception:
             pass
+    try:
+        from multimod import look_sync
+        look_sync.reset()
+    except Exception:
+        pass
     for mod, field in (("money_sync", "_last_funds"), ("mood_sync", "_last_broadcast_mood")):
         try:
             setattr(__import__("multimod." + mod, fromlist=[mod]), field, None)
