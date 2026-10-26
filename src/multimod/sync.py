@@ -170,6 +170,17 @@ def _route_dest(sim):
         return None
 
 
+def _seated(sim):
+    """True while the Sim sits, lies, sleeps... (not a standing/walking posture). Its spot then
+    belongs to the action (bed, chair), not to position updates - moving it by position put
+    Sims STANDING in the bed (live test 2026-10-26)."""
+    try:
+        p = sim.posture
+        return p is not None and not getattr(p, "mobile", True)
+    except Exception:
+        return False
+
+
 def dest_changed(old, new, tol=0.5):
     """Pure (tested): did our Sim start a new walk / stop walking?"""
     if (old is None) != (new is None):
@@ -335,16 +346,17 @@ def _send_others(my_id):
         for sim in services.sim_info_manager().instanced_sims_gen():
             try:
                 p = sim.position
-                sims.append((int(sim.sim_info.id), [p.x, p.y, p.z], _route_dest(sim)))
+                sims.append((int(sim.sim_info.id), [p.x, p.y, p.z], _route_dest(sim), _seated(sim)))
             except Exception:
                 continue
     except Exception:
         return
     now = time.time()
-    for sid, pos, dest in others_to_send(sims, owners, my_id, _others, now):
+    seated = {s[0]: s[3] for s in sims}
+    for sid, pos, dest in others_to_send([s[:3] for s in sims], owners, my_id, _others, now):
         _others[sid] = (pos, dest, now)
         network._broadcast({"type": "sim_pos", "sim_id": sid, "position": pos, "dest": dest,
-                            "ts": now, "seq": 0})
+                            "still": seated.get(sid, False), "ts": now, "seq": 0})
 
 
 def _sync_loop():
@@ -422,6 +434,7 @@ def _sync_loop():
                                             _quantize(pos_list[2] - _last_broadcast_pos[2])],
                                 "ts": time.time(),
                                 "seq": _pos_seq,
+                                "still": _seated(sim),
                             }
                         else:
                             # 首包/重连后: 发绝对值（接收端建立基准）
@@ -433,6 +446,7 @@ def _sync_loop():
                                 "dest": dest,           # fork: the other games walk here right away
                                 "ts": time.time(),
                                 "seq": _pos_seq,
+                                "still": _seated(sim),
                             }
                             _last_dest = dest
                         # M3d: 多客户端用广播；客户端模式发对端
@@ -519,6 +533,16 @@ def process_message(data):
             if _disable_sim_autonomy(sim):
                 _disabled_autonomy_sims.add(sim_id)
                 network._log("auto-disabled AI for remote sim {}".format(sim_id))
+        # fork 2026-10-26: sitting/lying (on the owner's PC or already here) -> the action placed it;
+        # position updates must not drag it (Sims ended up standing IN the bed). Only a far jump.
+        try:
+            cur = sim.position
+            far = ((cur.x - pos[0]) ** 2 + (cur.z - pos[2]) ** 2) ** 0.5 > 30.0
+        except Exception:
+            far = False
+        if (data.get("still") or _seated(sim)) and not far:
+            _remote_targets.pop(int(sim_id), None)
+            return
         # fork: more than a step away -> the Sim WALKS there (game's own Go Here, walk.py)
         try:
             from multimod import walk
