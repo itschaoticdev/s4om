@@ -404,8 +404,12 @@ def part_notify_travel():
     services.client_manager = lambda: None
     try:
         del network._pending_notifs[:]
+        del network._notif_q[:]
+        network._notif_recent.clear()
+        network._notif_last = 0.0
         real_notify("S4OM online room code: ABC123")
         real_notify("S4OM online room code: ABC123")
+        network._drain_notifs()                       # pop-ups are spaced out now: the game tick shows (here: holds) them
         check("notify: main-menu message queued once, not dropped",
               [x for _, x in network._pending_notifs] == ["S4OM online room code: ABC123"])
         shown = []
