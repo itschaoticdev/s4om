@@ -247,7 +247,9 @@ def on_client_disconnect(player_id):
             network._log("lobby: {} left the room".format(name))
             try:
                 from multimod import living_world
-                living_world.player_left(name)          # their Sim moves out, kept in the world
+                # two players can type the same name - the one who's still here keeps their Sim
+                if not any(m.get("name") == name for m in _members.values()):
+                    living_world.player_left(name)      # their Sim moves out, kept in the world
             except Exception:
                 pass
             _notify('{} left the room'.format(name))

@@ -27,7 +27,8 @@ HOUSEHOLD_MAX = 8
 _moved_out_home = {}        # sim id -> household id we parked them in (this PC, this session)
 _cleaned_slot = None
 _left = []                  # names of players who left - handled on the main thread in tick()
-_joined = []                # names of players who connected - members get their Sim back
+_joined = []                # [name, give-up time] of players who connected - members get their Sim back
+JOIN_WAIT = 12.0            # the launcher's roster can lag the game's hello by a few seconds
 
 
 # ---------- pure helpers (tested) ----------
@@ -46,6 +47,25 @@ def to_move_out(members, household_ids, present_keys):
                   if m.get("sim") in household_ids and k not in present_keys)
 
 
+def member_for_name(members, name, roster):
+    """Who is this player? (key, member, why). The host's launcher writes the room's roster
+    (name -> token key); the key decides, never the typed name:
+      key is a member            -> theirs
+      name matches a member, key doesn't -> someone using another player's name: nothing
+      no roster (LAN, old launcher) -> match by name, as before.  Pure."""
+    if roster is None:
+        for k, m in members.items():
+            if m.get("name") == name:
+                return k, m, "by name (no roster)"
+        return None, None, "not a member"
+    key = roster.get(name)
+    if key and key in members:
+        return key, members[key], "by key"
+    if any(m.get("name") == name for m in members.values()):
+        return None, None, "{} isn't the player who owns that name".format(name)
+    return None, None, "not a member"
+
+
 def member_for_sim(members, sim_id):
     for k, m in members.items():
         if m.get("sim") == sim_id:
@@ -56,6 +76,22 @@ def member_for_sim(members, sim_id):
 # ---------- membership file ----------
 def _path():
     return os.path.join(os.path.dirname(network.CMD_PATH), "mp_world_members.json")
+
+
+ROSTER_FRESH = 90.0
+
+
+def load_roster(path=None, now=None):
+    """Mods\mp_roster.json from the host's launcher: {name: token key}, or None when there is none
+    or it's stale (nobody refreshing it = the launcher isn't running or this isn't a relay room)."""
+    path = path or os.path.join(os.path.dirname(network.CMD_PATH), "mp_roster.json")
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (now if now is not None else time.time()) - float(data.get("at") or 0) > ROSTER_FRESH:
+        return None
+    return {str(k): str(v) for k, v in (data.get("players") or {}).items()}
 
 
 def _slot():
@@ -241,7 +277,7 @@ def player_left(name):
 
 def player_joined(name):
     if name:
-        _joined.append(str(name))
+        _joined.append([str(name), time.time() + JOIN_WAIT])
 
 
 def to_move_out_by_name(members, household_ids, present_names):
@@ -303,12 +339,22 @@ def tick():
         _cleaned_slot = slot
         for sid in to_move_out_by_name(load_members(slot), set(_household_ids()), _present_names()):
             move_out(sid, reason="player not here at session start")
-    while _joined:
-        name = _joined.pop(0)
-        _key, m = next(((k, v) for k, v in load_members().items() if v.get("name") == name), (None, None))
-        if m and m.get("sim") not in _household_ids():
+    for entry in list(_joined):
+        name, give_up = entry
+        roster = load_roster()
+        key, m, why = member_for_name(load_members(), name, roster)
+        if roster is not None and name not in roster and time.time() < give_up:
+            continue                       # the launcher hasn't listed them yet - look again next tick
+        _joined.remove(entry)
+        if m is None:
+            if "isn't the player" in why:
+                network._log("living_world: {}".format(why))
+                network._notify("S4OM: a player called {} joined, but they aren't the {} who owns that "
+                                "Sim - the Sim stays where it is.".format(name, name))
+            continue
+        if m.get("sim") not in _household_ids():
             try:
-                move_in(m["sim"], name)
+                move_in(m["sim"], name, key)
             except Exception as e:
                 network._log("living_world: move in for {} failed: {}".format(name, e))
     while _left:

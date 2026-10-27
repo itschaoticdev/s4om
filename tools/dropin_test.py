@@ -121,5 +121,47 @@ check("Chaotic connects -> his Bob moves back in", ("in", 103) in moves)
 check("pure: absent member out, present one stays", lw.to_move_out_by_name(
     {"a": {"name": "Ani", "sim": 1}, "b": {"name": "Bob", "sim": 2}}, {1, 2}, {"Bob"}) == [1])
 
+print("-- identity: the token key decides, never the typed name")
+mem = {"kA": {"name": "Ani", "sim": 102}, "kB": {"name": "Chaotic", "sim": 103}}
+check("roster says kA is Ani -> her Sim", lw.member_for_name(mem, "Ani", {"Ani": "kA"})[0] == "kA")
+k, m, why = lw.member_for_name(mem, "Ani", {"Ani": "kZ"})
+check("someone else typing 'Ani' (other key) -> NOT her Sim", k is None and m is None and "isn't the player" in why)
+check("a stranger with a new name -> nothing", lw.member_for_name(mem, "Zed", {"Zed": "kZ"})[0] is None)
+check("no roster (LAN) -> by name, as before", lw.member_for_name(mem, "Ani", None)[0] == "kA")
+import json as _j, os as _o, tempfile as _t, time as _tm
+rp = _o.path.join(_t.mkdtemp(), "mp_roster.json")
+check("no roster file -> None", lw.load_roster(rp) is None)
+_j.dump({"at": _tm.time(), "players": {"Ani": "kA"}}, open(rp, "w"))
+check("fresh roster loads", lw.load_roster(rp) == {"Ani": "kA"})
+_j.dump({"at": _tm.time() - 500, "players": {"Ani": "kA"}}, open(rp, "w"))
+check("stale roster (launcher not refreshing) -> None", lw.load_roster(rp) is None)
+importlib.reload(lw)
+lw.network._is_host = True
+moves = []
+notes = []
+lw.network._notify = lambda t: notes.append(t)
+lw.move_in = lambda sim, name="", key="": moves.append(("in", sim, key)) or (True, "")
+lw.move_out = lambda sim, reason="": moves.append(("out", sim)) or (True, "")
+lw._slot = lambda: "6"
+lw._household_ids = lambda: [101]
+lw.save_members(mem, slot="6")
+lw._present_names = lambda: {"Kam"}
+lw._cleaned_slot = "6"
+lw.load_roster = lambda *a, **k: {"Ani": "kZ"}
+lw.player_joined("Ani")
+lw.tick()
+check("impostor 'Ani' joins -> Jerry stays out + host told", moves == [] and notes and "aren't the Ani" in notes[0])
+lw.load_roster = lambda *a, **k: {"Ani": "kA"}
+lw.player_joined("Ani")
+lw.tick()
+check("the real Ani joins -> Jerry moves in, keyed by her token", moves == [("in", 102, "kA")])
+lw.load_roster = lambda *a, **k: {}
+lw.player_joined("Chaotic")
+lw.tick()
+check("roster doesn't list them yet -> waits (no move, no give-up)", moves == [("in", 102, "kA")] and len(lw._joined) == 1)
+lw.load_roster = lambda *a, **k: {"Chaotic": "kB"}
+lw.tick()
+check("roster catches up -> Bob moves in", ("in", 103, "kB") in moves and lw._joined == [])
+
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)
