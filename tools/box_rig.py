@@ -93,6 +93,20 @@ def start():
 CMD = os.path.join(MODS, "mp_cmd.json")
 
 
+def ensure():
+    """Use the game that is already running (it has the mod loaded); start one only if there is none.
+    Pair with hot() after changing source: no restart needed for code changes."""
+    if game_running():
+        mark()
+        return True
+    return start()
+
+
+def hot(*modules):
+    """Run the source-tree version of these multimod modules in the live game (mod command mp_hot)."""
+    console(*["mp_hot " + m for m in modules], gap=2.0)
+
+
 def console(*cmds, gap=2.0):
     """Run console commands through the mod's command file (no keypresses - typing into the game
     hit hotkeys and closed it). Needs "dev_console": true in the config (start() sets it)."""

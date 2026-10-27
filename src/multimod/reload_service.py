@@ -127,3 +127,48 @@ if _SIMS4_OK:
             _reload_directory(mod_dir, output)
         output('✅ Reload complete')
         _log("hot reload all: done")
+
+
+# ---- fork 2026-10-26: dev hot reload from the SOURCE tree (the mod ships compiled, so mp_reload
+# finds no loose .py). Only with "dev_console": true in the launcher config (the test rig). ----
+def hot_source(name, src_root):
+    """Pure (tested). Path of multimod/<name>.py under src_root, or None for anything that isn't
+    a plain module name (no paths, no dots)."""
+    import re
+    if not re.match(r"^[a-z][a-z0-9_]*$", str(name or "")):
+        return None
+    return os.path.join(src_root, "multimod", name + ".py")
+
+
+def hot_load(name, src_root):
+    """Recompile multimod.<name> from source and run it in the live module's namespace.
+    Returns (ok, message). Module-level state of that module restarts (fine for dev)."""
+    import importlib
+    import sys
+    path = hot_source(name, src_root)
+    if path is None or not os.path.exists(path):
+        return False, "no such module: {}".format(name)
+    mod = sys.modules.get("multimod." + name) or importlib.import_module("multimod." + name)
+    with open(path, "rb") as f:
+        code = compile(f.read(), path, "exec")
+    exec(code, mod.__dict__)
+    return True, "reloaded multimod.{} from source".format(name)
+
+
+if _SIMS4_OK:
+    @sims4.commands.Command("mp_hot", command_type=sims4.commands.CommandType.Live)
+    def mp_hot(module=None, _connection=None):
+        """Dev only: mp_hot lot_live  - run the source-tree version of a module in the live game."""
+        output = sims4.commands.CheatOutput(_connection)
+        try:
+            from multimod import network
+            cfg = network._load_launcher_config() or {}
+            if cfg.get("dev_console") is not True:
+                output("mp_hot needs dev_console")
+                return
+            ok, msg = hot_load(module, cfg.get("dev_src") or r"C:\simlink\mod\src")
+            network._log("hot: {}".format(msg))
+            output(msg)
+        except Exception as e:
+            output("hot reload error: {}".format(e))
+            _log("hot reload error: {}".format(e))
