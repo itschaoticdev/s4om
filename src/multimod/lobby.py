@@ -231,6 +231,27 @@ def _notify(text):
     network._notify(text)
 
 
+def _my_game_version():
+    try:
+        from multimod import engine
+        return engine.game_version()
+    except Exception:
+        return ""
+
+
+def game_version_note(mine, theirs, who, mine_is_joiner=False):
+    """Two Sims 4 builds in one game desync in odd ways (objects, interactions, saves). Say so
+    once, in plain words. "" when they match or either build is unknown (an old mod doesn't send it). Pure."""
+    mine, theirs = str(mine or "").strip(), str(theirs or "").strip()
+    if not mine or not theirs or mine == theirs:
+        return ""
+    if mine_is_joiner:
+        return ("Your Sims 4 is {} but the host's is {}. Update The Sims 4 so you both have the same "
+                "version - different versions drift out of sync.").format(mine, theirs)
+    return ("{}'s Sims 4 is {} but yours is {}. Different versions drift out of sync - "
+            "ask them to update (or update yours).").format(who, theirs, mine)
+
+
 # ============ 主机侧事件 ============
 def on_client_connected(player_id, addr):
     """新客户端 TCP 连接（握手完成，等 hello）"""
@@ -1632,6 +1653,10 @@ def process_message(data, sender_pid=None):
                     network._send_json(sock, {"type": "join_rejected", "reason": 'Wrong room password'})
                     return
                 on_hello(sender_pid, name, ip)
+                note = game_version_note(_my_game_version(), data.get("game"), name)
+                if note:
+                    network._log("lobby: " + note)
+                    _notify(note)
                 # v9.16: 握手密钥派生（研究: HKDF RFC 5869）
                 # host 收到 client_nonce + 自己的 host_nonce → 派生会话密钥 → 回发 host_nonce
                 # v9.22: host_nonce 改按连接查询（_conn_nonces）——原用模块级全局
@@ -1649,7 +1674,8 @@ def process_message(data, sender_pid=None):
                     sock = network._clients[sender_pid][0]
                     _h_nonce = network._conn_nonces.get(sender_pid) or b""
                     network._send_json(sock, {"type": "welcome", "player_id": sender_pid,
-                                              "host_nonce": _h_nonce.decode("utf-8")})
+                                              "host_nonce": _h_nonce.decode("utf-8"),
+                                              "game": _my_game_version()})
                     network._send_json(sock, {"type": "lobby", "members": list(_members.values()),
                                               "save_sync_phase": _save_sync_phase,
                                               "start_granted": _start_granted,
@@ -1701,6 +1727,10 @@ def process_message(data, sender_pid=None):
             except Exception as e:
                 network._log("hmac derive error: {}".format(e))
             network._log("lobby: got player_id={}".format(network._my_player_id))
+            note = game_version_note(_my_game_version(), data.get("game"), "the host", mine_is_joiner=True)
+            if note:
+                network._log("lobby: " + note)
+                _notify(note)
             # 把本机加入本地成员列表（显示自己）
             _members[network._my_player_id] = {
                 "player_id": network._my_player_id,

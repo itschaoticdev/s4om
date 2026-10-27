@@ -1998,8 +1998,13 @@ def _client_thread(host, port=DEFAULT_PORT):
         # dropped, so after any relay hiccup both sides held different keys and every frame failed
         # HMAC forever (found by the 12-player chaos test: relay killed + restarted mid-session).
         _hmac_keys.clear()
+        try:
+            from multimod import engine as _engine
+            _game = _engine.game_version()
+        except Exception:
+            _game = ""
         _send_json(sock, {"type": "hello", "name": player_name, "password": room_password,
-                          "proto_version": PROTO_VERSION,
+                          "proto_version": PROTO_VERSION, "game": _game,
                           "client_nonce": _my_nonce.decode("utf-8")}, prio=0)
         # 同主机侧：连接后确保 alarm（防止 auto-apply 主菜单注册失败后没人处理消息）
         _ensure_alarm()
