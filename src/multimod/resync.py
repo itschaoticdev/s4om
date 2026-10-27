@@ -335,10 +335,10 @@ def _on_build_buy_exit(*args, **kwargs):
         network._log("resync: build exit - the lot changed")
     # fork 2026-10-26: live building - the lot goes over as a Library lot and is placed on
     # everyone's lot in seconds (lot_live.py); a full re-sync only if that can't start/fails.
-    # OPT-IN ("live_build": true in the launcher config) until it is verified that the joiner's game
-    # accepts a lot it has never seen: on the box it worked once (a lot the game already knew) and was
-    # refused in the full audit (a brand-new one). The swap fallback in lot_live.py is the fix to verify.
-    if (network._load_launcher_config() or {}).get("live_build") is True:
+    # on by default; "live_build": false in the launcher config turns it off (full re-sync instead).
+    # Verified on the box with a lot the joiner's game had never seen: refused as unknown, then placed
+    # via the swap in lot_live.py (own item registered, host's blueprint content put in) in ~25 s.
+    if _cfg_on("live_build"):
         try:
             from multimod import lot_live
             if lot_live.send():
