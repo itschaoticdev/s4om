@@ -193,8 +193,9 @@ def _member_rules(now):
     _last_members = now
     try:
         from multimod import living_world
-        return with_members(_base if _base is not None else _rules, living_world.load_members(),
-                            living_world._present_names())
+        members = living_world.load_members()
+        return with_members(_base if _base is not None else _rules, members,
+                            living_world.present_members(members))
     except Exception as e:
         network._log("control: member rules failed: {}".format(e))
         return None

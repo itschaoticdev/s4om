@@ -163,5 +163,8 @@ lw.load_roster = lambda *a, **k: {"Chaotic": "kB"}
 lw.tick()
 check("roster catches up -> Bob moves in", ("in", 103, "kB") in moves and lw._joined == [])
 
+check("verified_present: right key -> here", lw.verified_present(mem, {"Ani"}, {"Ani": "kA"}) == {"Ani"})
+check("verified_present: someone else called Ani -> NOT here (no Sim, no control rule)", lw.verified_present(mem, {"Ani"}, {"Ani": "kZ"}) == set())
+check("verified_present: no roster (LAN) -> by name", lw.verified_present(mem, {"Ani"}, None) == {"Ani"})
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)

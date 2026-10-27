@@ -66,6 +66,17 @@ def member_for_name(members, name, roster):
     return None, None, "not a member"
 
 
+def verified_present(members, names, roster):
+    """Names of world members who are REALLY here. With the host's roster the token key must match
+    (someone typing 'Ani' isn't Ani); without one (LAN) the name is all there is. Pure."""
+    out = set()
+    for key, m in (members or {}).items():
+        n = m.get("name")
+        if n in names and (roster is None or roster.get(n) == key):
+            out.add(n)
+    return out
+
+
 def member_for_sim(members, sim_id):
     for k, m in members.items():
         if m.get("sim") == sim_id:
@@ -236,7 +247,17 @@ def move_in(sim_id, name="", key=""):
 def move_out(sim_id, reason="left"):
     members = load_members() if network._is_host else {}
     key, member = member_for_sim(members, int(sim_id))
+    try:
+        from multimod import resync
+        resync.expect_out(sim_id)         # every game gets this move (world_move) - no re-sync for it
+    except Exception:
+        pass
     ok, msg = do_move_out(sim_id, (member or {}).get("home"))
+    if not ok:
+        try:
+            resync._expected_out.discard(int(sim_id))
+        except Exception:
+            pass
     if ok and key and _moved_out_home.get(int(sim_id)):
         member["home"] = _moved_out_home[int(sim_id)]
         save_members(members)
@@ -284,6 +305,12 @@ def to_move_out_by_name(members, household_ids, present_names):
     """Session start, matched by player name (the game side doesn't see tokens). Pure."""
     return sorted(m["sim"] for m in members.values()
                   if m.get("sim") in household_ids and m.get("name") not in present_names)
+
+
+def present_members(members=None):
+    """Names of members who are here for real (see verified_present)."""
+    members = load_members() if members is None else members
+    return verified_present(members, _present_names(), load_roster())
 
 
 def _present_names():
@@ -337,7 +364,8 @@ def tick():
     slot = _slot()
     if slot and slot != _cleaned_slot and _household_ids():
         _cleaned_slot = slot
-        for sid in to_move_out_by_name(load_members(slot), set(_household_ids()), _present_names()):
+        members = load_members(slot)
+        for sid in to_move_out_by_name(members, set(_household_ids()), present_members(members)):
             move_out(sid, reason="player not here at session start")
     for entry in list(_joined):
         name, give_up = entry

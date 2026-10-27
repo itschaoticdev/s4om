@@ -414,6 +414,23 @@ def needs_resync(old_ids, new_ids, expected):
     return set(new_ids) - set(old_ids) - set(expected)
 
 
+_expected_out = set()   # Sims living_world moved out - every game already did the same move
+
+
+def expect_out(sim_id):
+    """living_world.move_out: this Sim leaving the household is already on everyone's PC (world_move)."""
+    _expected_out.add(int(sim_id))
+
+
+def lost_sims(old_ids, new_ids, expected_out):
+    """Pure (tested): Sims that left the household on the host only. A death takes the Sim out of the
+    household (urn / ghost in a hidden household) and the old check only looked for NEW Sims, so a
+    death never reached the joiners unless the dead Sim happened to still be listed."""
+    if old_ids is None:
+        return set()
+    return set(old_ids) - set(new_ids) - set(expected_out)
+
+
 def _check_household():
     """A new Sim in the household (newborn, adoption) only exists on the host's PC -> re-sync."""
     global _household_ids
@@ -435,6 +452,11 @@ def _check_household():
     if died and network._clients:
         ok, msg = request("lost a Sim", auto=True)
         network._log("resync: Sim(s) {} died: {}".format(sorted(died), msg))
+    gone = lost_sims(_household_ids, ids, _expected_out)
+    if gone and not died and network._clients:
+        ok, msg = request("lost a Sim from the household", auto=True)
+        network._log("resync: Sim(s) {} left the household (death or move-out): {}".format(sorted(gone), msg))
+    _expected_out.difference_update(gone | (set(_household_ids or ()) - ids))
     new = needs_resync(_household_ids, ids, _expected)
     if new and network._clients:
         ok, msg = request("has a new Sim in the household", auto=True)
@@ -448,6 +470,41 @@ if sims4 is not None:
     def mp_resync(_connection=None):
         ok, msg = request()
         sims4.commands.CheatOutput(_connection)(msg)
+
+    @sims4.commands.Command('mp_life_test', command_type=sims4.commands.CommandType.Live)
+    def mp_life_test(what="show", _connection=None):
+        """Testing: 'baby' = a newborn joins the household, 'death' = a household Sim (not the played
+        one) dies off the lot the way the game does it (leaves the household). The host's re-sync
+        check (_check_household) must notice both."""
+        out = sims4.commands.CheatOutput(_connection)
+        import services
+        hh = services.active_household()
+        client = services.client_manager().get_first_client()
+        me = client.active_sim_info if client is not None else None
+        if what == "baby":
+            from sims.sim_spawner import SimSpawner
+            from sims.sim_info_types import Age, Gender
+            try:
+                from sims.sim_spawner import SimCreator
+            except ImportError:
+                from sims.sim_creator import SimCreator
+            infos, _hh = SimSpawner.create_sim_infos((SimCreator(age=Age.BABY, gender=Gender.FEMALE),), household=hh,
+                                                    creation_source="S4OM life test")
+            network._log("life test: a baby {} joined the household".format(infos[0].sim_id))
+            out("baby {}".format(infos[0].sim_id))
+        elif what == "death":
+            from interactions.utils.death_enums import DeathType
+            victims = [si for si in hh.sim_info_gen() if me is None or si.sim_id != me.sim_id]
+            if not victims:
+                out("no one but the played Sim")
+                return
+            si = victims[0]
+            si.death_tracker.set_death_type(DeathType.get_random_death_type(), is_off_lot_death=True,
+                                            process_inventory=False)
+            network._log("life test: {} {} died".format(si.first_name, si.sim_id))
+            out("died {}".format(si.sim_id))
+        else:
+            out("usage: mp_life_test baby|death")
 
     @sims4.commands.Command('mp_build_probe', command_type=sims4.commands.CommandType.Live)
     def mp_build_probe(what="show", _connection=None):
