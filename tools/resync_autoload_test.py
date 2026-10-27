@@ -116,5 +116,12 @@ network._is_host = False
 resync._on_build_buy_exit()
 check("joiner never triggers a re-sync", calls == [])
 
+names = ["Slot_00000005.save", "Slot_00000005.save.s4om-20261026-100000.bak", "Slot_00000005.save.s4om-20261026-110000.bak",
+         "Slot_00000005.save.s4om-20261026-120000.bak", "Slot_00000005.save.s4om-20261026-130000.bak",
+         "Slot_00000006.save.s4om-20261026-090000.bak"]
+check("keeps the newest 3 backups of a save, only that save's", resync.backups_to_delete(names, "Slot_00000005.save") ==
+      ["Slot_00000005.save.s4om-20261026-100000.bak"])
+check("backup name carries the time", resync.backup_name("Slot_00000005.save", 0).startswith("Slot_00000005.save.s4om-")
+      and resync.backup_name("Slot_00000005.save", 0).endswith(".bak"))
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)

@@ -78,6 +78,36 @@ def _start_save(slot_id, slot_name):
                   send_save_message=True, check_cooldown=False)
 
 
+BACKUP_KEEP = 3
+
+
+def backup_name(filename, now):
+    """Pure (tested). 'Slot_00000005.save' -> 'Slot_00000005.save.s4om-20261026-203400.bak'."""
+    return "{}.s4om-{}.bak".format(filename, time.strftime("%Y%m%d-%H%M%S", time.localtime(now)))
+
+
+def backups_to_delete(listing, filename, keep=BACKUP_KEEP):
+    """Pure (tested). Oldest S4OM backups of this save beyond `keep` (names sort by time)."""
+    mine = sorted(n for n in listing if n.startswith(filename + ".s4om-") and n.endswith(".bak"))
+    return mine[:-keep] if keep > 0 else mine
+
+
+def _backup_save(filename):
+    """The re-sync makes the game save over the host's own file - keep the last few versions
+    (a save is months of someone's play; this one lives at the host, never sent anywhere)."""
+    try:
+        d = _saves_dir()
+        src = os.path.join(d, filename)
+        if not os.path.exists(src):
+            return
+        import shutil
+        shutil.copyfile(src, os.path.join(d, backup_name(filename, time.time())))
+        for n in backups_to_delete(os.listdir(d), filename):
+            os.remove(os.path.join(d, n))
+    except Exception as e:
+        network._log("resync: backup failed: {}".format(e))
+
+
 def request(reason="sent their game to everyone", auto=False):
     """Host: save and send the save to everyone. Returns (ok, message)."""
     global _phase, _started, _file, _old_sig, _last_sig, _reason, _display
@@ -93,6 +123,7 @@ def request(reason="sent their game to everyone", auto=False):
     if not slot_id:
         return False, "Save your game once (Esc > Save As) so S4OM knows which save to send."
     _file = "Slot_{:08x}.save".format(slot_id)
+    _backup_save(_file)
     _old_sig = _sig(os.path.join(_saves_dir(), _file))
     _last_sig = None
     _reason, _display = reason, name
