@@ -37,7 +37,8 @@ def table(rows):
 SEND_CMDS = ["testingcheats true", "money 7777", "sims.fill_all_commodities",
              "stats.set_skill_level Major_Painting 4", "mp_buy_test copy 30", "mp_buy_test move 28",
              "mp_inv_test auto", "mp_look_test 2", "mp_state_test", "mp_cook_test",
-             "mp_event_test houseparty", "relationships.introduce_sim_to_all_others"]
+             "mp_event_test houseparty", "relationships.introduce_sim_to_all_others",
+             "mp_lot_live"]          # last: the fake player can't place it, so the host falls back to a re-sync
 
 
 def run_send():
@@ -71,6 +72,7 @@ def run_send():
         ("relationships (tracks)", any(r.get("tracks") for r in rels), ""),
         ("world state", got.get("world_state", 0) > 0, ""),
         ("clock", got.get("clock", 0) > 0, ""),
+        ("live build: lot sent", got.get("lot_live", 0) > 0, ""),
         ("activity snapshots", got.get("activity", 0) > 0, "{} sent".format(got.get("activity", 0))),
     ]
     json.dump(d, open(os.path.join(HERE, "rig_send_out.json"), "w"), indent=1, default=str)
@@ -116,10 +118,13 @@ def build_apply_script():
             steps.append(dict(m, sim_id=SUMMER))
             break
     steps.append({"type": "control_rules", "rules": {"Claude": [SUMMER]}})
+    live = first("lot_live")
+    if live:
+        steps.append(live)                 # last: places a whole lot (build mode, ~10 s)
     script = [{"at": 1 + 3 * i, "msg": m} for i, m in enumerate(steps)]
     path = os.path.join(HERE, "fake_script_suite.json")
     json.dump(script, open(path, "w"), indent=1)
-    return path, 3 * len(steps) + 25
+    return path, 3 * len(steps) + 40
 
 
 APPLY_CHECKS = [
@@ -138,12 +143,20 @@ APPLY_CHECKS = [
     ("control rule applied", "control: limited to"),
     ("activity: wrong action cancelled", "cancel [1"),
     ("activity: missing action started", "start [31564]"),
+    ("live build: lot placed", "lot_live: placed the host's lot"),
 ]
 
 
 def run_apply():
     path, secs = build_apply_script()
     box_rig.start()
+    import ctypes
+    import re_ui                           # the game must be in front or it can't enter build mode
+    for _ in range(3):
+        re_ui.focus()
+        time.sleep(3)
+        if not ctypes.windll.user32.IsIconic(re_ui.game_hwnd()):
+            break
     box_rig.apply(path, secs)
     lines = "".join(box_rig.since_mark())
     rows = [(name, needle in lines, "") for name, needle in APPLY_CHECKS]

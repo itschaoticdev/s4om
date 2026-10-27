@@ -24,6 +24,13 @@ from multimod import network
 MAX_BYTES = 4 * 1024 * 1024
 _TRAY_NAME = re.compile(r"^0x[0-9a-fA-F]{8}!0x([0-9a-fA-F]{16})\.(blueprint|bpi|trayitem)$")
 _busy = False
+FALLBACK_GAP = 60.0            # a player's "couldn't place it" can force a re-sync at most this often
+_last_fallback = 0.0
+
+
+def may_fallback(last, now, gap=FALLBACK_GAP):
+    """Pure (tested)."""
+    return now - last >= gap
 
 
 def _tray_dir():
@@ -167,6 +174,11 @@ def _cleanup(tray, names, delay=20.0):
 
 
 def _fallback(reason):
+    global _last_fallback
+    if not may_fallback(_last_fallback, time.time()):
+        network._log("lot_live: a re-sync was just started - not another ({})".format(reason))
+        return
+    _last_fallback = time.time()
     try:
         from multimod import resync
         ok, msg = resync.request(reason, auto=True)
@@ -214,6 +226,66 @@ def _report_fail(why):
         pass
 
 
+def _main_call(fn, timeout=15.0):
+    """Run fn() on the game's main thread and wait for its (ok, message)."""
+    from multimod import engine
+    box = {}
+    done = threading.Event()
+
+    def job():
+        try:
+            box["r"] = fn()
+        except Exception as e:
+            box["r"] = (False, str(e))
+        done.set()
+    if not engine.on_main_thread(job):
+        return False, "couldn't reach the game window"
+    done.wait(timeout)
+    return box.get("r", (False, "timed out"))
+
+
+def swap_targets(host_names, own_names):
+    """Pure (tested). {host file: our file} for the files that carry a lot's content (blueprint +
+    bpi thumbnails) - matched by the part before the id ('0x00000003!') and the extension. The
+    .trayitem stays ours: it is what the game has registered."""
+    def key(n):
+        return (n.split("!")[0], n.rsplit(".", 1)[-1]) if "!" in n else None
+    mine = {key(n): n for n in own_names if key(n)}
+    out = {}
+    for n in host_names:
+        k = key(n)
+        if k and k[1] in ("blueprint", "bpi") and k in mine:
+            out[n] = mine[k]
+    return out
+
+
+def _swap_in(files, tray):
+    """The game refused the host's lot as unknown. Make the game register an item of its own (save
+    the current lot - works at once), then put the host's lot CONTENT into that item's files.
+    Returns (tray id as int, [file names]) or None."""
+    from multimod import engine
+    before = set(os.listdir(tray))
+    res = _main_call(lambda: engine.save_lot("S4OM live"))
+    network._log("lot_live: swap - own item saved -> {}".format(res))
+    mine = {}
+    end = time.time() + 12
+    while time.time() < end and not mine:
+        time.sleep(0.5)
+        mine = new_lot_files(before, os.listdir(tray))
+    if not mine:
+        return None
+    time.sleep(1.0)
+    tid, own = sorted(new_lot_files(before, os.listdir(tray)).items())[0]
+    pairs = swap_targets(list(files), own)
+    for host_name, own_name in pairs.items():
+        tmp = os.path.join(tray, own_name + ".tmp")
+        with open(tmp, "wb") as f:
+            f.write(base64.b64decode(files[host_name]))
+        os.replace(tmp, os.path.join(tray, own_name))
+    network._log("lot_live: swap - {} files of the host's lot put into our item {}".format(len(pairs), tid))
+    return int(tid, 16), own
+
+
 def _place(tray_id, data, tray, names):
     global _busy
     from multimod import engine, buy_sync
@@ -231,9 +303,25 @@ def _place(tray_id, data, tray, names):
             _report_fail("build mode didn't open (game minimized?)")
             return
         time.sleep(2.5)                       # build mode's own setup finishes after the flag
-        engine.on_main_thread(lambda: network._log("lot_live: apply -> {}".format(engine.apply_lot(tray_id))))
+        res = _main_call(lambda: engine.apply_lot(tray_id))
+        network._log("lot_live: apply -> {}".format(res))
+        if not res[0]:                        # the game doesn't know this lot - register one of ours
+            swapped = _swap_in(data.get("files") or {}, tray)
+            if swapped:
+                names = list(names) + swapped[1]
+                res = _main_call(lambda: engine.apply_lot(swapped[0]))
+                network._log("lot_live: apply (swapped item) -> {}".format(res))
+        if not res[0]:
+            try:
+                import build_buy
+                import services
+                build_buy.build_buy_force_exit(services.current_zone_id())
+            except Exception:
+                pass
+            _report_fail("the game refused the lot")
+            return
         time.sleep(2.0)
-        engine.on_main_thread(lambda: network._log("lot_live: confirm -> {}".format(engine.confirm_lot())))
+        network._log("lot_live: confirm -> {}".format(_main_call(lambda: engine.confirm_lot())))
         t1 = time.time()
         while "apply_blueprint_lot_end" not in engine._events and time.time() - t1 < 20:
             time.sleep(0.25)

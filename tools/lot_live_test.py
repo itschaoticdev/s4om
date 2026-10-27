@@ -42,5 +42,18 @@ check("the .trayitem is written last",
       .endswith(".trayitem"))
 check("others keep a stable order",
       lot_live.write_order(["b.bpi", "a.bpi", "c.trayitem"]) == ["a.bpi", "b.bpi", "c.trayitem"])
+check("a player can't force re-syncs back to back",
+      lot_live.may_fallback(0.0, 100.0) and not lot_live.may_fallback(100.0, 130.0) and lot_live.may_fallback(100.0, 161.0))
+own = ["0x00000000!0xAAAAAAAAAAAAAAAA.blueprint", "0x00000002!0xAAAAAAAAAAAAAAAA.bpi",
+       "0x00000002!0xAAAAAAAAAAAAAAAA.trayitem", "0x00000003!0xAAAAAAAAAAAAAAAA.bpi"]
+host = ["0x00000000!0xBBBBBBBBBBBBBBBB.blueprint", "0x00000002!0xBBBBBBBBBBBBBBBB.bpi",
+        "0x00000002!0xBBBBBBBBBBBBBBBB.trayitem", "0x00000003!0xBBBBBBBBBBBBBBBB.bpi", "0x00000103!0xBBBBBBBBBBBBBBBB.bpi"]
+sw = lot_live.swap_targets(host, own)
+check("swap: blueprint + bpi content goes into our item's files",
+      sw == {"0x00000000!0xBBBBBBBBBBBBBBBB.blueprint": "0x00000000!0xAAAAAAAAAAAAAAAA.blueprint",
+             "0x00000002!0xBBBBBBBBBBBBBBBB.bpi": "0x00000002!0xAAAAAAAAAAAAAAAA.bpi",
+             "0x00000003!0xBBBBBBBBBBBBBBBB.bpi": "0x00000003!0xAAAAAAAAAAAAAAAA.bpi"})
+check("swap: our .trayitem is never overwritten, unmatched files skipped",
+      not any(v.endswith(".trayitem") for v in sw.values()) and "0x00000103!0xBBBBBBBBBBBBBBBB.bpi" not in sw)
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)
