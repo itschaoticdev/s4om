@@ -118,6 +118,12 @@ def build_apply_script():
             steps.append(dict(m, sim_id=SUMMER))
             break
     steps.append({"type": "control_rules", "rules": {"Claude": [SUMMER]}})
+    npc = os.path.join(HERE, "npc_capture.json")
+    if os.path.exists(npc):               # a brand-new Sim the host made during play (npc_sync.py)
+        c = json.load(open(npc))
+        nd = {k: v for k, v in c["npc"].items() if k != "ts"}
+        pos = {"type": "sim_pos", "sim_id": c["sim_id"], "position": [234.0, 158.5, 186.0], "dest": None, "seq": 0, "still": False}
+        steps.extend([pos, nd, pos])
     live = first("lot_live")
     if live:
         steps.append(live)                 # last: places a whole lot (build mode, ~10 s)
@@ -144,6 +150,10 @@ APPLY_CHECKS = [
     ("activity: wrong action cancelled", "cancel [1"),
     ("activity: missing action started", "start [31564]"),
     ("live build: lot placed", "lot_live: placed the host's lot"),
+    ("new NPC: asked the host for them", "isn't in this save yet"),
+    ("new NPC: loaded from the host", "npc_sync: loaded new Sim"),
+    ("new NPC: spawned like on the host", "npc_sync: spawned"),
+    ("joiner's own walk-bys kept off the lot", "spawn guard installed"),
 ]
 
 
