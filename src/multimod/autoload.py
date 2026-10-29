@@ -20,6 +20,7 @@ from multimod import network
 # game build -> (address of the load-save-slot function, its first bytes)
 KNOWN = {
     "1.128.90.1030": (0x14019F2F0, "405355565741564883ec4048c7442430feffffff448bf133ff893da161780240"),
+    "1.129.39.1030": (0x14019F770, "405355565741564883ec4048c7442430feffffff448bf133ff893d216d780240"),
 }
 
 _done_ids = set()
