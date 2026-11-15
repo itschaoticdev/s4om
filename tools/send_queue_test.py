@@ -1,0 +1,127 @@
+"""Ticket #4 freeze: the game's main thread must never block on a send.
+
+A peer that stops reading used to fill the TCP buffer; _send_json's sendall then blocked the
+caller - usually the game's main thread - and the whole game froze. Real sockets here:
+  1. a peer that never reads: thousands of sends return at once, then the backlog cap cuts it off
+  2. a peer that's stuck mid-frame: the stall check cuts it off (and unblocks the writer)
+  3. a normal peer: every frame arrives, whole and in order
+Run:  python tools/send_queue_test.py
+"""
+import os
+import socket
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import two_process_test as t  # noqa: E402
+
+res = []
+
+
+def check(name, ok):
+    res.append(bool(ok))
+    print("PASS" if ok else "FAIL", name)
+
+
+def pair():
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    a = socket.create_connection(srv.getsockname())
+    b, _ = srv.accept()
+    srv.close()
+    return a, b
+
+
+def main():
+    t._install_game_stubs()
+    sys.path.insert(0, t.SRC)
+    from multimod import network
+    logs = []
+    network._log = logs.append
+    network._is_host = False
+    network._my_player_id = 1
+    blob = "x" * 64 * 1024                     # 64 KB per message
+
+    # 1. peer never reads
+    a, b = pair()
+    network.OUTBOX_MAX_BYTES = 4 * 1024 * 1024
+    t0 = time.time()
+    oks = [network._send_json(a, {"type": "big", "data": blob}) for _ in range(200)]   # ~13 MB
+    took = time.time() - t0
+    check("send: 200 x 64 KB to a peer that never reads returns at once ({:.2f}s)".format(took), took < 2.0)
+    check("send: backlog cap reached -> later sends refused", oks[0] and not oks[-1])
+    check("send: connection cut off with a reason in the log",
+          any("isn't keeping up" in str(m) for m in logs))
+    a.close()
+    b.close()
+
+    # 2. peer stuck mid-frame: the stall check cuts it off
+    network.OUTBOX_MAX_BYTES = 64 * 1024 * 1024
+    network.OUTBOX_STALL = 0.3          # loopback trickles ~1 frame/s - a 0.3s frame counts as stuck
+    a, b = pair()
+    a.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)     # small buffers: really gets stuck
+    b.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+    for _ in range(400):
+        network._send_json(a, {"type": "big", "data": blob})
+    time.sleep(1.6)
+    box = network._outboxes.get(id(a))
+    check("send: writer is stuck on the full socket", box is not None and box.stalled())
+    network._check_outboxes()
+    time.sleep(0.5)
+    check("send: stall check cut the peer off", box.dead and not box.thread.is_alive())
+    check("send: stall reason logged", any("stopped receiving" in str(m) for m in logs))
+    a.close()
+    b.close()
+
+    # 3. normal peer: all frames, in order, from several threads at once
+    network.OUTBOX_STALL = 30.0
+    a, b = pair()
+    got = []
+    done = threading.Event()
+
+    def reader():
+        import pickle
+        from struct import unpack
+        buf = b""
+        while len(got) < 300:
+            chunk = b.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+            while len(buf) >= 44:
+                n = unpack(">QI", buf[:12])[0]
+                if len(buf) < 44 + n:
+                    break
+                got.append(pickle.loads(buf[44:44 + n]))
+                buf = buf[44 + n:]
+        done.set()
+    threading.Thread(target=reader, daemon=True).start()
+
+    def sender(k):
+        for i in range(100):
+            network._send_json(a, {"type": "seq", "k": k, "i": i, "pad": "y" * (i * 37 % 5000)})
+    ths = [threading.Thread(target=sender, args=(k,)) for k in range(3)]
+    for th in ths:
+        th.start()
+    for th in ths:
+        th.join()
+    done.wait(10)
+    check("send: all 300 frames arrived whole", len(got) == 300)
+    check("send: each thread's frames stay in order",
+          all([m["i"] for m in got if m["k"] == k] == list(range(100)) for k in range(3)))
+    network._drop_send_lock(a)
+    time.sleep(0.2)
+    check("send: closing the connection stops its writer thread",
+          id(a) not in network._outboxes)
+    a.close()
+    b.close()
+
+    print("SEND QUEUE {} ({}/{})".format("PASS" if all(res) else "FAIL", sum(res), len(res)))
+    return 0 if all(res) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

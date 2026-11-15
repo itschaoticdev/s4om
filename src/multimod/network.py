@@ -13,6 +13,7 @@ import threading
 import socket
 import json
 import queue
+import collections
 import os
 import time
 import io
@@ -1070,6 +1071,7 @@ def _process_alarm_callback(_alarm_handle):
     if now - _last_alarm_housekeeping < 0.5:
         return True
     _last_alarm_housekeeping = now
+    _check_outboxes()  # fork 2026-11-15: cut off a peer that stopped receiving (no game freeze)
     _send_ping()  # v9.14: 主动 ping 测 RTT（连接健康监控）
     _check_lot_status()  # M3d: 进图门槛检测
     _check_launcher_cmd()  # M3d: 启动器按钮 → 游戏内命令桥
@@ -1088,6 +1090,7 @@ def _on_tick_callback():
     与 _process_alarm_callback 等效，但不依赖 TimeService。
     """
     _process_incoming()
+    _check_outboxes()   # fork 2026-11-15: cut off a peer that stopped receiving (no game freeze)
     _send_ping()
     _check_lot_status()
     _check_launcher_cmd()
@@ -1396,6 +1399,116 @@ def _drop_send_lock(sock):
             _send_locks.pop(id(sock), None)
     except Exception:
         pass
+    _drop_outbox(sock)
+
+
+# ---------- fork 2026-11-15 (ticket #4 freeze): sends never block the game ----------
+# _send_json used to sendall() on whatever thread called it - usually the game's main thread
+# (message handlers, clock hook, desync checks). When the other PC stopped reading (its game
+# hitched, a slow link, the relay backing up), the TCP buffer filled, sendall blocked, and the
+# whole game froze: camera moving, Sims and menus dead. Now each socket has an outbox drained
+# by its own thread. A peer that takes more than OUTBOX_STALL seconds to accept a frame, or
+# lets OUTBOX_MAX_BYTES pile up, is cut off - the normal reconnect + re-sync takes over.
+OUTBOX_MAX_BYTES = 8 * 1024 * 1024
+OUTBOX_STALL = 30.0
+_outboxes = {}                 # id(sock) -> _Outbox
+_outboxes_guard = threading.Lock()
+
+
+class _Outbox(object):
+    def __init__(self, sock, stall=None, max_bytes=None):
+        self.sock = sock
+        self.stall = OUTBOX_STALL if stall is None else stall
+        self.max_bytes = OUTBOX_MAX_BYTES if max_bytes is None else max_bytes
+        self.frames = collections.deque()
+        self.queued = 0
+        self.sending_since = 0.0       # when the frame being written started (0 = idle)
+        self.dead = False
+        self.cv = threading.Condition()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def put(self, frame):
+        """Queue one whole frame. False if this connection is gone or was just cut off."""
+        with self.cv:
+            if self.dead:
+                return False
+            if self.queued + len(frame) > self.max_bytes:
+                waiting = self.queued
+            else:
+                self.frames.append(frame)
+                self.queued += len(frame)
+                self.cv.notify()
+                return True
+        self.kill("the other player isn't keeping up ({} KB waiting to send)".format(waiting // 1024))
+        return False
+
+    def stalled(self, now=None):
+        s = self.sending_since
+        return bool(s) and ((now or time.time()) - s) > self.stall
+
+    def kill(self, why):
+        with self.cv:
+            if self.dead:
+                return
+            self.dead = True
+            self.frames.clear()
+            self.queued = 0
+            self.cv.notify_all()
+        _log("send: dropping connection - {}".format(why))
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)   # unblocks this thread's sendall and the recv loop
+        except Exception:
+            pass
+
+    def _run(self):
+        while True:
+            with self.cv:
+                while not self.frames and not self.dead:
+                    self.cv.wait(5.0)
+                if self.dead:
+                    return
+                frame = self.frames.popleft()
+                self.queued -= len(frame)
+                self.sending_since = time.time()
+            try:
+                self.sock.sendall(frame)
+            except Exception as e:
+                if not self.dead:
+                    _log("send error: {}".format(e))
+                self.kill("send failed")
+                return
+            finally:
+                self.sending_since = 0.0
+
+
+def _outbox(sock):
+    key = id(sock)
+    box = _outboxes.get(key)
+    if box is None or box.sock is not sock:
+        with _outboxes_guard:
+            box = _outboxes.get(key)
+            if box is None or box.sock is not sock or box.dead:
+                box = _outboxes[key] = _Outbox(sock)
+    return box
+
+
+def _drop_outbox(sock):
+    with _outboxes_guard:
+        box = _outboxes.pop(id(sock), None)
+    if box is not None and box.sock is sock:
+        with box.cv:
+            box.dead = True
+            box.frames.clear()
+            box.cv.notify_all()
+
+
+def _check_outboxes():
+    """Every tick (main thread): cut off any peer whose send has been stuck too long."""
+    now = time.time()
+    for box in list(_outboxes.values()):
+        if not box.dead and box.stalled(now):
+            box.kill("the other player stopped receiving for {:.0f}s".format(now - box.sending_since))
 
 
 def _release_pid(player_id):
@@ -1438,12 +1551,11 @@ def _send_json(sock, payload, prio=1):
         else:
             key = _hmac_keys.get(_my_player_id)
         sig = _sign_frame(data, key)
-        # v9.21 P0-1: 整帧写入必须串行——帧头与数据分两次 sendall，
-        # 并发线程交错会拼出撕裂帧（收端 CRC/HMAC 失败静默丢帧）。
+        # v9.21 P0-1: frames must never interleave. fork 2026-11-15: one whole frame goes into the
+        # socket's outbox (one writer thread per socket keeps the order) - the caller, often the
+        # game's main thread, never waits on the network.
         with _get_send_lock(sock):
-            sock.sendall(pack('>QI', len(data), crc) + sig)
-            sock.sendall(data)
-        return True
+            return _outbox(sock).put(pack('>QI', len(data), crc) + sig + data)
     except Exception as e:
         _log("send error: {}".format(e))
         return False
