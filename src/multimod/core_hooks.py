@@ -10,6 +10,7 @@ SimSync usage:
   Game runs ~30fps → we throttle to 500ms equivalent via timer
 """
 import time as _time
+from multimod import userdir as _userdir   # real Sims 4 folder (ticket #4)
 from functools import wraps as _wraps
 
 _tick_hook_installed = False
@@ -27,8 +28,7 @@ def _log(msg):
         network._log(msg)
     except Exception:
         import os
-        p = os.path.join(os.path.expanduser("~"), "Documents",
-                         "Electronic Arts", "The Sims 4", "Mods", "mp_debug.log")
+        p = _userdir.sims_path("Mods", "mp_debug.log")
         with open(p, "a", encoding="utf-8") as f:
             f.write("[{}] {}\n".format(_time.strftime("%H:%M:%S"), msg))
 

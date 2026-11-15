@@ -18,6 +18,7 @@ Launcher config "build_share": "auto" (default - the host's changes go out as a 
 resync.py; joiners use the Library), "library" (everyone uses the Library) or "save" (host only).
 """
 import os
+from multimod import userdir as _userdir   # real Sims 4 folder (ticket #4)
 import time
 
 try:
@@ -39,7 +40,7 @@ def _tray_dir():
         from multimod import lobby
         return os.path.join(os.path.dirname(lobby.SAVES_DIR), "Tray")
     except Exception:
-        return os.path.join(os.path.expanduser("~"), "Documents", "Electronic Arts", "The Sims 4", "Tray")
+        return _userdir.sims_path("Tray")
 
 
 def _in_session():

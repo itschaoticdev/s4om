@@ -8,6 +8,7 @@
 """
 
 import sims4.commands
+from multimod import userdir as _userdir   # real Sims 4 folder (ticket #4)
 import threading
 import socket
 import json
@@ -49,8 +50,7 @@ def _safe_loads(data):
 # ============ 配置 ============
 DEFAULT_PORT = 7655
 BUF_SIZE = 4096
-LOG_PATH = os.path.join(os.path.expanduser("~"), "Documents", "Electronic Arts",
-                        "The Sims 4", "Mods", "mp_debug.log")
+LOG_PATH = _userdir.sims_path("Mods", "mp_debug.log")
 
 
 def _log(msg):
@@ -153,8 +153,7 @@ _incoming_queue = queue.Queue()
 # pickle 帧长度前缀是 8 字节，恶意对端可声明 2^64 长度导致内存耗尽；
 # 正常消息 < 4MB（存档块 64KB×分块），8MB 上限足够且安全
 MAX_FRAME_SIZE = 8 * 1024 * 1024
-LOBBY_STATE_PATH = os.path.join(os.path.expanduser("~"), "Documents", "Electronic Arts",
-                                "The Sims 4", "Mods", "mp_lobby_state.json")
+LOBBY_STATE_PATH = _userdir.sims_path("Mods", "mp_lobby_state.json")
 
 
 class _AlarmOwner(object):
@@ -1203,8 +1202,7 @@ def _check_heartbeats():
 
 # ============ M3d: 启动器命令桥（mp_cmd.json 轮询） ============
 # 启动器 GUI 按钮（准备/同步存档/开始）写入 mp_cmd.json，mod 轮询执行
-CMD_PATH = os.path.join(os.path.expanduser("~"), "Documents", "Electronic Arts",
-                        "The Sims 4", "Mods", "mp_cmd.json")
+CMD_PATH = _userdir.sims_path("Mods", "mp_cmd.json")
 _last_cmd_ts = 0
 
 
@@ -2236,8 +2234,7 @@ def mp_poll(_connection=None):
     # v9.0: 读取启动器指令文件（聊天发送）——双向通信（研究: 状态文件模式）
     try:
         import os as _os
-        cmd_path = _os.path.join(_os.path.expanduser("~"), "Documents", "Electronic Arts",
-                                 "The Sims 4", "Mods", "Sims4Multiplayer", "chat_cmd.txt")
+        cmd_path = _userdir.sims_path("Mods", "Sims4Multiplayer", "chat_cmd.txt")
         if _os.path.exists(cmd_path):
             with open(cmd_path, "r", encoding="utf-8") as _f:
                 lines = [_l.strip() for _l in _f.readlines() if _l.strip()]
@@ -2264,8 +2261,7 @@ def mp_status(_connection=None):
 
 
 # ============ 启动器配置自动连接 (M3a, 2026-08-04) ============
-LAUNCHER_CONFIG_PATH = os.path.join(os.path.expanduser("~"), "Documents", "Electronic Arts",
-                                    "The Sims 4", "Mods", "mp_launcher_config.json")
+LAUNCHER_CONFIG_PATH = _userdir.sims_path("Mods", "mp_launcher_config.json")
 
 
 def _load_launcher_config():

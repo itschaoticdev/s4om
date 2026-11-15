@@ -23,6 +23,7 @@
 """
 
 import json
+from multimod import userdir as _userdir   # real Sims 4 folder (ticket #4)
 import os
 import re
 import random  # v9.4: 重连退避 jitter（研究: 防 thundering herd）
@@ -411,8 +412,7 @@ def start_heartbeat():
 # ============ M3d 增强: 存档自动传输（SimSync 模式） ============
 # 房主选择存档文件 → base64 分块发送 → 成员自动写入 Saves 目录
 # v7.0: 块大小 64KB（研究: Python TCP 64KB 高效分块）→ base64 后 ~89KB/包
-SAVES_DIR = os.path.join(os.path.expanduser("~"), "Documents", "Electronic Arts",
-                         "The Sims 4", "Saves")
+SAVES_DIR = _userdir.sims_path("Saves")
 SAVE_CHUNK_SIZE = 64 * 1024  # 64KB 每块（研究推荐值）
 
 
@@ -699,8 +699,7 @@ def on_save_chunk_done(data):
 # ============ M3d 增强: 主机迁移（Unity EOS 5s 机制，简化文件协调版） ============
 # 房主掉线 → 所有客户端检测到断开 → 写 claim 文件（player_id + 时间戳）
 # → 3s 后读文件：player_id 最小者成为新房主 → 开始监听 → 其他客户端重连
-MIGRATION_CLAIM_PATH = os.path.join(os.path.expanduser("~"), "Documents", "Electronic Arts",
-                                    "The Sims 4", "Mods", "mp_migration_claim.json")
+MIGRATION_CLAIM_PATH = _userdir.sims_path("Mods", "mp_migration_claim.json")
 MIGRATION_SETTLE_SEC = 3.0   # 竞选等待时间（Unity 建议 5s，我们简化 3s）
 _last_known_host_ip = ""
 

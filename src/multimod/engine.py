@@ -180,8 +180,15 @@ def confirm_lot():
 # Python mods run on the simulation thread; some game functions (Place Lot) expect the UI
 # thread and crash elsewhere. The game window's message handler runs on that thread, so we
 # hook it and post ourselves a message to run queued jobs there.
+#
+# 2026-11-15: the hook is TEMPORARY. Left on, every message the game window gets (mouse moves,
+# keys, focus) ran through Python and waited for the GIL behind the simulation thread - after the
+# first build sync the game stopped taking input until the player alt-tabbed. Now it is put in
+# for a job and taken out again as soon as the queue is empty.
 WM_S4OM = 0x8000 + 0x534          # WM_APP + 'S4'
-_main = {"hwnd": None, "old": None, "proc": None, "jobs": []}
+_main = {"hwnd": None, "old": None, "proc": None, "jobs": [], "on": False}
+import threading as _threading
+_main_lock = _threading.Lock()
 
 
 def _game_hwnd(ctypes):
@@ -201,8 +208,24 @@ def _game_hwnd(ctypes):
     return found[0] if found else None
 
 
+def _remove_main_hook(u32, ctypes):
+    """Put the game's own window handler back. Caller holds _main_lock. If something else
+    (an overlay) subclassed the window after us, leave ours chained in rather than cut it off."""
+    if not _main["on"]:
+        return
+    cur = u32.GetWindowLongPtrW(_main["hwnd"], -4)
+    mine = ctypes.cast(_main["proc"], ctypes.c_void_p).value
+    if cur != mine:
+        network._log("engine: window handler changed by something else - leaving the hook in")
+        return
+    u32.SetWindowLongPtrW(_main["hwnd"], -4, _main["old"])
+    _main["on"] = False
+    network._log("engine: main-thread hook removed")
+
+
 def _install_main_hook():
-    if _main["proc"] is not None:
+    """Caller holds _main_lock."""
+    if _main["on"]:
         return True
     from multimod import native
     ctypes, _how = native.load_ctypes()
@@ -215,35 +238,43 @@ def _install_main_hook():
     WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
     u32.SetWindowLongPtrW.restype = ctypes.c_void_p
     u32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+    u32.GetWindowLongPtrW.restype = ctypes.c_void_p
+    u32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
     u32.CallWindowProcW.restype = LRESULT
     u32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 
-    def proc(h, msg, w, l):
-        if msg == WM_S4OM:
-            jobs, _main["jobs"] = _main["jobs"], []
-            for job in jobs:
-                try:
-                    job()
-                except Exception as e:
-                    network._log("engine: main-thread job failed: {}".format(e))
-            return 0
-        return u32.CallWindowProcW(_main["old"], h, msg, w, l)
-    cproc = WNDPROC(proc)
-    _main["proc"] = cproc                      # keep alive
+    if _main["proc"] is None:
+        def proc(h, msg, w, l):
+            if msg == WM_S4OM:
+                with _main_lock:
+                    jobs, _main["jobs"] = _main["jobs"], []
+                for job in jobs:
+                    try:
+                        job()
+                    except Exception as e:
+                        network._log("engine: main-thread job failed: {}".format(e))
+                with _main_lock:
+                    if not _main["jobs"]:
+                        _remove_main_hook(u32, ctypes)
+                return 0
+            return u32.CallWindowProcW(_main["old"], h, msg, w, l)
+        _main["proc"] = WNDPROC(proc)          # one callback for the whole game, kept alive
     _main["hwnd"] = hwnd
-    _main["old"] = u32.SetWindowLongPtrW(hwnd, -4, ctypes.cast(cproc, ctypes.c_void_p))
+    _main["old"] = u32.SetWindowLongPtrW(hwnd, -4, ctypes.cast(_main["proc"], ctypes.c_void_p))
+    _main["on"] = True
     network._log("engine: main-thread hook on window {:x}".format(hwnd))
     return True
 
 
 def on_main_thread(job):
     """Queue job() to run on the game's UI thread. Returns False if that isn't available."""
-    if not _install_main_hook():
-        return False
     from multimod import native
     ctypes, _how = native.load_ctypes()
-    _main["jobs"].append(job)
-    ctypes.windll.user32.PostMessageW(_main["hwnd"], WM_S4OM, 0, 0)
+    with _main_lock:
+        if not _install_main_hook():
+            return False
+        _main["jobs"].append(job)
+        ctypes.windll.user32.PostMessageW(_main["hwnd"], WM_S4OM, 0, 0)
     return True
 
 

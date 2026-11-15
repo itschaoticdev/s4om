@@ -113,6 +113,21 @@ def part_a():
           [m["type"] for m in sent] == ["object_new"] and sent[0]["obj_id"] == 999)
     buy_sync._send, buy_sync._iter_lot_objects, buy_sync._obj_state = real_send, real_iter, real_state
 
+    # --- ticket #4: Documents moved to another drive / OneDrive -> use the folder the game loaded us from
+    from multimod import userdir
+    real = {os.path.normpath(p) for p in ("D:/Docs/Electronic Arts/The Sims 4/Mods",
+                                          "C:/Users/a/OneDrive/Documents/Electronic Arts/The Sims 4/Mods")}
+    isdir = lambda p: os.path.normpath(p) in real
+    check("paths: moved Documents found from the mod's own path",
+          userdir.from_module_path(r"D:\Docs\Electronic Arts\The Sims 4\Mods\S4OM.ts4script\multimod\network.pyc",
+                                   isdir) == os.path.normpath("D:/Docs/Electronic Arts/The Sims 4"))
+    check("paths: mod in a Mods subfolder, OneDrive",
+          userdir.from_module_path("C:/Users/a/OneDrive/Documents/Electronic Arts/The Sims 4/Mods/S4OM/S4OM.ts4script/"
+                                   "multimod/x.pyc", isdir) == os.path.normpath(
+                                       "C:/Users/a/OneDrive/Documents/Electronic Arts/The Sims 4"))
+    check("paths: not loaded from a Mods folder -> no guess",
+          userdir.from_module_path(r"C:\Users\a\AppData\Local\S4OM\mod\S4OM.ts4script\multimod\x.pyc", isdir) is None)
+
     # --- ticket #4: an NPC that won't stay isn't re-spawned every 10 s forever
     from multimod import npc_sync
     check("npc: retry backs off 10/20/40.. capped at 300s",

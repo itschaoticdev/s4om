@@ -17,6 +17,7 @@ Console (testing): mp_byos_list, mp_byos_import <file name|path> [sim #] [player
 mp_byos_testsave (saves to a scratch slot 0xff41, never over the real save)
 """
 import glob
+from multimod import userdir as _userdir   # real Sims 4 folder (ticket #4)
 import os
 
 from multimod import network
@@ -95,7 +96,7 @@ def household_name(raw):
 
 
 def tray_dir():
-    return os.path.join(os.path.expanduser("~"), "Documents", "Electronic Arts", "The Sims 4", "Tray")
+    return _userdir.sims_path("Tray")
 
 
 def library(folder=None):

@@ -11,6 +11,7 @@
 v9.19 修复: 顶层 sims4.* 改为 try/except 惰性导入（测试环境无 sims4 可导入不崩）
 """
 import os
+from multimod import userdir as _userdir   # real Sims 4 folder (ticket #4)
 import time
 
 # 游戏内 API——测试环境可用 mock 或跳过
@@ -28,8 +29,7 @@ def _log(msg):
         from multimod import network
         network._log(msg)
     except Exception:
-        log_path = os.path.join(os.path.expanduser("~"), "Documents",
-                                "Electronic Arts", "The Sims 4", "Mods", "mp_debug.log")
+        log_path = _userdir.sims_path("Mods", "mp_debug.log")
         with open(log_path, "a", encoding="utf-8") as f:
             f.write("[{}] {}\n".format(time.strftime("%H:%M:%S"), msg))
 
@@ -62,8 +62,7 @@ if _SIMS4_OK:
             output('      mp_reload_all  reload all modules')
             return
         try:
-            mod_dir = os.path.join(os.path.expanduser("~"), "Documents",
-                                   "Electronic Arts", "The Sims 4", "Mods")
+            mod_dir = _userdir.sims_path("Mods")
             parts = str(module).replace(".", os.sep).replace("/", os.sep).split(os.sep)
             if parts[0] == "multimod":
                 parts = parts[1:]
@@ -121,8 +120,7 @@ if _SIMS4_OK:
             _log("hot reload disconnect error: {}".format(e))
 
         output('Reloading all modules...')
-        mod_dir = os.path.join(os.path.expanduser("~"), "Documents",
-                               "Electronic Arts", "The Sims 4", "Mods", "multimod")
+        mod_dir = _userdir.sims_path("Mods", "multimod")
         if os.path.isdir(mod_dir):
             _reload_directory(mod_dir, output)
         output('✅ Reload complete')

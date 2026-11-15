@@ -9,11 +9,11 @@ v4.2 实验: 验证多模块 + Live 类型命令是否都正常
 """
 
 import sims4.commands
+from multimod import userdir as _userdir   # real Sims 4 folder (ticket #4)
 import os
 import time
 
-LOG_PATH = os.path.join(os.path.expanduser("~"), "Documents", "Electronic Arts",
-                        "The Sims 4", "Mods", "mp_debug.log")
+LOG_PATH = _userdir.sims_path("Mods", "mp_debug.log")
 
 
 def _log(msg):
@@ -25,6 +25,7 @@ def _log(msg):
 
 
 _log("=== S4OM mod loaded (SimSync v9.21 base) ===")
+_log("S4OM folder: {}".format(_userdir.SIMS_DIR))
 
 # 引入多模块
 from multimod import network  # noqa: F401
