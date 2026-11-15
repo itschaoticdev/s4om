@@ -75,6 +75,51 @@ def part_a():
     buy_sync.process_message({"type": "object_del", "obj_id": 555})
     check("buy: sold object removed here", store[9000].destroyed and 555 not in buy_sync._remote_ids)
 
+    # --- ticket #4: a lot unloading / reloading must never look like selling + buying everything
+    lot = {i: (i, 0, i, 0, 0, 100 + i) for i in range(60)}
+    dels = buy_sync.diff(lot, {})
+    check("buy: whole lot vanishing = mass delete", buy_sync.is_mass_delete(lot, dels))
+    check("buy: selling 3 things isn't a mass delete",
+          not buy_sync.is_mass_delete(lot, buy_sync.diff(lot, {k: v for k, v in lot.items() if k > 2})))
+    sent = []
+    real_send, real_iter, real_state = buy_sync._send, buy_sync._iter_lot_objects, buy_sync._obj_state
+    buy_sync._send = sent.append
+    live = {"objs": dict(lot)}
+    buy_sync._iter_lot_objects = lambda: [types.SimpleNamespace(id=k) for k in live["objs"]]
+    buy_sync._obj_state = lambda o: live["objs"][o.id]
+    buy_sync._zone_running = lambda: True
+    buy_sync.lot_up()
+    buy_sync.poll_once()
+    check("buy: freshly loaded lot is the baseline (nothing sent)", sent == [])
+    buy_sync.lot_down()
+    live["objs"] = {}
+    buy_sync.poll_once()
+    check("buy: lot teardown sends no deletes", sent == [])
+    live["objs"] = {i + 1000: v for i, v in lot.items()}
+    buy_sync.lot_up()
+    buy_sync.poll_once()
+    check("buy: next lot's objects aren't sent as purchases", sent == [])
+    buy_sync.lot_up()
+    live["objs"] = dict(lot)
+    buy_sync.poll_once()
+    live["objs"] = {}
+    buy_sync.poll_once()             # teardown hook missed: the mass-delete guard still catches it
+    check("buy: mass delete without the hook still not sent", sent == [])
+    live["objs"] = dict(lot)
+    buy_sync.poll_once()
+    live["objs"][999] = (9, 0, 9, 0, 0, 55)
+    buy_sync.poll_once()
+    check("buy: a real purchase after all that still syncs",
+          [m["type"] for m in sent] == ["object_new"] and sent[0]["obj_id"] == 999)
+    buy_sync._send, buy_sync._iter_lot_objects, buy_sync._obj_state = real_send, real_iter, real_state
+
+    # --- ticket #4: an NPC that won't stay isn't re-spawned every 10 s forever
+    from multimod import npc_sync
+    check("npc: retry backs off 10/20/40.. capped at 300s",
+          [npc_sync.retry_after(n) for n in (0, 1, 2, 3, 6, 20)] == [10.0, 10.0, 20.0, 40.0, 300.0, 300.0])
+    check("npc: 3rd failed try waits 40s", not npc_sync.should_spawn(7, 130, {7: 100}, attempts={7: 3})
+          and npc_sync.should_spawn(7, 141, {7: 100}, attempts={7: 3}))
+
     # --- sim state plan
     local = {"traits": [1, 2, 3], "careers": [[100, 2]], "sat": 500}
     remote = {"traits": [2, 3, 4], "careers": [[100, 4], [200, 1]], "sat": 1500}

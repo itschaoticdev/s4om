@@ -31,8 +31,18 @@ def to_remove(instanced, household, mine, reported, now, joined_at, stale=STALE)
                   if s not in household and s != mine and now - reported.get(s, 0) > stale)
 
 
-def should_spawn(sim_id, now, tried, retry=RETRY):
-    return now - tried.get(sim_id, 0) >= retry
+MAX_BACKOFF = 300.0     # fork 2026-11-15 (ticket #4): a Sim that won't stay was re-spawned every 10 s forever
+_attempts = {}          # sim id -> spawns in a row that didn't leave the Sim on the lot
+
+
+def retry_after(attempts, retry=RETRY, cap=MAX_BACKOFF):
+    """Pure (tested): 10 s, 20 s, 40 s ... up to 5 min between tries for the same Sim."""
+    return min(cap, retry * (2 ** max(0, attempts - 1))) if attempts else retry
+
+
+def should_spawn(sim_id, now, tried, retry=RETRY, attempts=None):
+    n = (attempts or {}).get(sim_id, 0)
+    return now - tried.get(sim_id, 0) >= retry_after(n, retry)
 
 
 # ---------- called by sync.process_message ----------
@@ -52,19 +62,29 @@ def reported(sim_id, pos):
                 network._log("npc_sync: host has Sim {} that isn't in this save yet - asking for them".format(sid))
                 network._send_json(network._client_socket, {"type": "npc_req", "sim_id": sid})
             return
-        if si.get_sim_instance() is not None or not should_spawn(sid, now, _tried):
+        if si.get_sim_instance() is not None:
+            _attempts.pop(sid, None)            # they're here - next time they leave, start fresh
+            return
+        if not should_spawn(sid, now, _tried, attempts=_attempts):
             return
         _tried[sid] = now
+        n = _attempts[sid] = _attempts.get(sid, 0) + 1
         from sims.sim_spawner import SimSpawner
         from sims4.math import Vector3
         global _allow
         _allow = True
         try:
-            SimSpawner.spawn_sim(si, sim_position=Vector3(float(pos[0]), float(pos[1]), float(pos[2])),
-                                 spawn_at_lot=False, use_fgl=True)
+            ok = SimSpawner.spawn_sim(si, sim_position=Vector3(float(pos[0]), float(pos[1]), float(pos[2])),
+                                      spawn_at_lot=False, use_fgl=True)
         finally:
             _allow = False
-        network._log("npc_sync: spawned {} {} like on the host".format(si.first_name, sid))
+        if ok is False:
+            network._log("npc_sync: game refused to spawn {} {} (try {}, next in {:.0f}s)".format(
+                si.first_name, sid, n, retry_after(n)))
+        elif n == 1 or n in (3, 6):
+            network._log("npc_sync: spawned {} {} like on the host{}".format(
+                si.first_name, sid, "" if n == 1 else " (try {}, they keep leaving - next in {:.0f}s)".format(
+                    n, retry_after(n))))
     except Exception as e:
         network._log("npc_sync spawn error: {}".format(e))
 

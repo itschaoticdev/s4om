@@ -52,6 +52,11 @@ def _send(msg):
 # ---------- our own lot ----------
 def on_lot_teardown(zone_id):
     network._log("world_flow: lot {} teardown (session={}, host={})".format(zone_id, _in_session(), network._is_host))
+    try:
+        from multimod import buy_sync
+        buy_sync.lot_down()         # unloading isn't "selling everything" (ticket #4)
+    except Exception as e:
+        network._log("world_flow: buy hold failed: {}".format(e))
     if not _in_session():
         return
     if network._is_host:
@@ -66,6 +71,11 @@ def on_lot_loaded(zone_id):
     global _following
     _following = False
     network._log("world_flow: lot {} loaded (session={})".format(zone_id, _in_session()))
+    try:
+        from multimod import buy_sync
+        buy_sync.lot_up()           # this lot's objects = baseline, not purchases (ticket #4)
+    except Exception as e:
+        network._log("world_flow: buy baseline failed: {}".format(e))
     try:
         # fork 2026-10-26: test rig - read mp_cmd.json before any session (dev_console only;
         # players' behaviour unchanged: the tick still starts when they host or join)

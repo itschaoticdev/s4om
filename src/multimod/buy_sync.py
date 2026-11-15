@@ -50,6 +50,51 @@ def hold(on):
     _hold = bool(on)
 
 
+# fork 2026-11-15 (ticket #4): a lot unloading (loading the host's save, travel, resync) made
+# every object "sold" and the next lot's objects "bought" - the other PC deleted its whole lot
+# and rebuilt it with new ids, so ids never matched again (object repair "moved 0", Sims
+# snapped off beds, stairs failed, duplicate furniture). Lot changes now reset the baseline.
+_zone_down = False
+MASS_DEL_MIN = 25          # this many objects vanishing in one poll...
+MASS_DEL_SHARE = 0.5       # ...and at least this share of the lot = the lot unloaded, not a sale
+
+
+def lot_down():
+    """world_flow: our lot is tearing down - send nothing until the next lot has loaded."""
+    global _zone_down, _baseline_done
+    with _lock:
+        _zone_down = True
+        _baseline_done = False
+
+
+def lot_up():
+    """world_flow: a lot finished loading - its objects are the new baseline, not purchases."""
+    global _zone_down, _baseline_done
+    with _lock:
+        _last_objs.clear()
+        _remote_ids.clear()
+        _local_to_remote.clear()
+        _baseline_done = False
+        _zone_down = False
+
+
+def is_mass_delete(previous, events):
+    """Pure (tested): most of the lot vanished in one poll = unload, never forward it."""
+    dels = sum(1 for k, _, _ in events if k == "del")
+    return dels >= MASS_DEL_MIN and dels >= MASS_DEL_SHARE * max(1, len(previous))
+
+
+def _zone_running():
+    try:
+        import services
+        zone = services.current_zone()
+        if zone is None:
+            return False
+        return bool(getattr(zone, "is_zone_running", True))
+    except Exception:
+        return True
+
+
 def rebaseline(host_objs):
     """lot_live placed the host's lot here: every object has a new id. Learn which of ours is
     which of the host's (same type, same spot) and take the lot as it is now as the baseline.
@@ -182,16 +227,29 @@ def _wire_id(local_id):
 
 def poll_once():
     global _baseline_done
+    if _zone_down or not _zone_running():
+        return
     current = {}
     for obj in _iter_lot_objects():
         st = _obj_state(obj)
         if st is not None:
             current[int(getattr(obj, "id", 0))] = st
     with _lock:
+        if _zone_down:
+            return
         events = [] if _hold else diff(_last_objs, current, _baseline_done)
+        if events and is_mass_delete(_last_objs, events):
+            if network is not None:
+                network._log("buy_sync: {} of {} objects gone at once - lot unloading, not sending".format(
+                    sum(1 for k, _, _ in events if k == "del"), len(_last_objs)))
+            _remote_ids.clear()
+            _local_to_remote.clear()
+            _last_objs.clear()
+            _baseline_done = False      # whatever loads next is the new lot, not purchases
+            return
         _last_objs.clear()
         _last_objs.update(current)
-        _baseline_done = True
+        _baseline_done = bool(current) or _baseline_done
     for kind, oid, st in events:
         wid = _wire_id(oid)
         if kind == "pos":
