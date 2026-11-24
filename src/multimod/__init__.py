@@ -24,7 +24,31 @@ def _log(msg):
         pass
 
 
+def _archive_id(path=None):
+    """Which build is running: name + short sha256 of the .ts4script this module was loaded from
+    (publish.py numbers versions after the build, so the file hash is what maps a player's log
+    to a release - compare with s4om.gg/download/SHA256SUMS.txt). Ticket #5 log had no version."""
+    try:
+        import hashlib
+        p = path or __file__
+        while p and not os.path.isfile(p):
+            parent = os.path.dirname(p)
+            if parent == p:
+                return "source tree"
+            p = parent
+        if not p.lower().endswith(".ts4script"):
+            return "source tree"
+        h = hashlib.sha256()
+        with open(p, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return "{} sha256 {}".format(os.path.basename(p), h.hexdigest()[:12])
+    except Exception as e:
+        return "unknown ({})".format(e)
+
+
 _log("=== S4OM mod loaded (SimSync v9.21 base) ===")
+_log("S4OM build: {}".format(_archive_id()))
 _log("S4OM folder: {}".format(_userdir.SIMS_DIR))
 
 # 引入多模块
