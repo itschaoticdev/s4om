@@ -173,6 +173,10 @@ def owns(sim_id, is_host, owners, my_sim_id):
     Sim no joiner is playing; a joiner owns only the Sim they have selected. Before this both
     games reported every household Sim, so each echoed the other player's actions back."""
     if is_host:
+        # fork 2026-11-27: the Sim the host has selected is always the host's, even if a joiner
+        # landed on it too (they get moved off it) - else the host's actions never went out.
+        if my_sim_id is not None and sim_id == my_sim_id:
+            return True
         return owners.get(sim_id) in (None, 0)
     return my_sim_id is not None and sim_id == my_sim_id
 

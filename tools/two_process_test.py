@@ -58,6 +58,7 @@ def _install_game_stubs():
 RELAY_PORT = 17656
 RELAY_STATUS_PORT = 17657
 ROOM = "TESTRM"
+PRIVATE_PW = "pw42"
 RELAY_PY = os.path.join(HERE, "..", "..", "relay", "relay.py")
 
 
@@ -71,7 +72,8 @@ def run_peer(role, mode="lan"):
     network._log = lambda msg: log.append(str(msg))
     network._notify = lambda msg: log.append("NOTIFY " + str(msg))
     network._ensure_alarm = lambda: None
-    cfg = {"name": role, "password": ""}
+    # 'private' = LAN room with a password (fork 2026-11-27: joiners' keys never matched there)
+    cfg = {"name": role, "password": PRIVATE_PW if mode == "private" else ""}
     if mode == "relay":
         cfg["relay"] = "127.0.0.1:{}".format(RELAY_PORT)
     network._load_launcher_config = lambda: cfg
@@ -80,6 +82,9 @@ def run_peer(role, mode="lan"):
     if role == "host":
         network._is_host = True
         network._my_player_id = 0
+        if mode == "private":
+            lobby.ROOM_VISIBILITY = "private"
+            lobby.ROOM_PASSWORD = PRIVATE_PW
         if mode == "relay":
             lobby.ROOM_CODE = ROOM
             assert network._start_relay_host(), "relay host did not start"
@@ -128,6 +133,7 @@ def run_peer(role, mode="lan"):
         "chat": texts[-5:],
         "rtt_ms": network.get_rtt_ms(),
         "preauth_drops": [l for l in log if "pre-auth" in l],
+        "hmac_drops": [l for l in log if "HMAC mismatch" in l],
         "log_tail": log[-15:],
     }
     print("RESULT " + json.dumps(result, ensure_ascii=False))
@@ -175,11 +181,12 @@ def _main(mode, relay_box):
         if r is None:
             ok = False
             continue
-        passed = r["connected"] and r["said"] and r["got_peer_chat"] and not r["preauth_drops"] and not r["bad_names"]
+        passed = (r["connected"] and r["said"] and r["got_peer_chat"] and not r["preauth_drops"]
+                  and not r["bad_names"] and not r["hmac_drops"])
         ok = ok and passed
-        print("{:6} {}  connected={} pid={} said={} got_peer_chat={} preauth_drops={} rtt={}".format(
+        print("{:6} {}  connected={} pid={} said={} got_peer_chat={} preauth_drops={} hmac_drops={} rtt={}".format(
             role, "PASS" if passed else "FAIL", r["connected"], r["my_player_id"],
-            r["said"], r["got_peer_chat"], len(r["preauth_drops"]), r["rtt_ms"]))
+            r["said"], r["got_peer_chat"], len(r["preauth_drops"]), len(r["hmac_drops"]), r["rtt_ms"]))
         if not passed:
             print("  chat:", r["chat"], "bad_names:", r["bad_names"])
             for l in r["log_tail"]:

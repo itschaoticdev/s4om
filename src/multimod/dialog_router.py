@@ -49,13 +49,21 @@ def in_session():
 
 
 # ---------- who controls which Sim ----------
-def note_owner(sim_id, pid):
+def note_owner(sim_id, pid, host_sim=None):
     """Host: called for every sim_pos / sim_state - the sender is actively controlling that Sim.
     One active Sim per player: switching to another Sim releases the old one, so a pop-up about
     the Sim you just left no longer chases you (2026-10-25 - Kody saw other players' prompts)."""
     try:
         sim_id, pid = int(sim_id), int(pid)
     except (TypeError, ValueError):
+        return
+    # fork 2026-11-27: a joiner who loads the host's save starts on the host's selected Sim.
+    # Handing that Sim to the joiner made the host stop reporting what its own Sim does (ticket
+    # #5: the joiner got 0 actions all session). The host's own Sim stays the host's; the joiner
+    # is moved to a free Sim by desync_repair (same_sim) instead.
+    if host_sim is None:
+        host_sim = _my_active_sim()
+    if host_sim is not None and sim_id == host_sim:
         return
     if _owners.get(sim_id) == pid:
         return

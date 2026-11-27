@@ -32,20 +32,11 @@ _running = False
 
 def _get_my_sim_info():
     """获取本机控制的 sim_info"""
+    # fork 2026-11-27: was "the first Sim in the game's list that has needs" - any Sim at all
     try:
-        import services  # v9.21.1: 真实游戏无 sims4.services，顶层 services 才是游戏模块
-        mgr = services.sim_info_manager()
-        if mgr is None:
-            return None
-        # 找当前活跃 sim
-        for sim_info in mgr.get_all():
-            if sim_info is None:
-                continue
-            # 活跃 sim 通常有 commodity_tracker
-            tracker = getattr(sim_info, "commodity_tracker", None)
-            if tracker is not None:
-                return sim_info
-        return None
+        from multimod import sync
+        sim = sync._get_active_sim()
+        return sim.sim_info if sim is not None else None
     except Exception:
         return None
 
@@ -104,7 +95,7 @@ def _broadcast_stats():
         if not changed and _last_values:
             return
         _last_values = stats
-        payload = {"type": "stats_sync", "stats": stats, "ts": time.time()}
+        payload = {"type": "stats_sync", "sim_id": int(sim_info.id), "stats": stats, "ts": time.time()}
         if network is None:
             return
         if network._is_host:
@@ -123,11 +114,21 @@ def process_message(data):
         stats = data.get("stats")
         if not stats:
             return
+        # fork 2026-11-27: this applied the needs to the FIRST Sim in the game's list (often your
+        # own Sim or a townie) - the message never says whose needs they are. Needs are synced
+        # per Sim by sim_state_sync now; only a message naming a Sim that isn't ours is applied.
+        sid = data.get("sim_id")
+        if not sid:
+            return
         import services  # v9.21.1: 真实游戏无 sims4.services，顶层 services 才是游戏模块
         mgr = services.sim_info_manager()
         if mgr is None:
             return
-        for sim_info in mgr.get_all():
+        target = mgr.get(int(sid))
+        mine = _get_my_sim_info()
+        if target is None or (mine is not None and int(mine.id) == int(sid)):
+            return
+        for sim_info in [target]:
             tracker = getattr(sim_info, "commodity_tracker", None)
             if tracker is None:
                 continue

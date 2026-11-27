@@ -1674,6 +1674,7 @@ def process_message(data, sender_pid=None):
                     _h_nonce = network._conn_nonces.get(sender_pid) or b""
                     network._send_json(sock, {"type": "welcome", "player_id": sender_pid,
                                               "host_nonce": _h_nonce.decode("utf-8"),
+                                              "pw": bool(ROOM_PASSWORD),
                                               "game": _my_game_version()})
                     network._send_json(sock, {"type": "lobby", "members": list(_members.values()),
                                               "save_sync_phase": _save_sync_phase,
@@ -1721,7 +1722,9 @@ def process_message(data, sender_pid=None):
                 c_nonce = network._my_nonce
                 if h_nonce and c_nonce:
                     network._peer_nonce = h_nonce
-                    network._hmac_keys[network._my_player_id] = network._derive_hmac_key(ROOM_PASSWORD, c_nonce, h_nonce)
+                    # fork 2026-11-27: joiner side uses the password it sent (ROOM_PASSWORD is the host's)
+                    network._hmac_keys[network._my_player_id] = network._derive_hmac_key(
+                        network.client_key_password(data), c_nonce, h_nonce)
                     network._log("HMAC key derived (client, {}B)".format(len(network._hmac_keys[network._my_player_id])))
             except Exception as e:
                 network._log("hmac derive error: {}".format(e))

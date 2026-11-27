@@ -138,7 +138,8 @@ def host_tick(now=None):
         pass
     _seq += 1
     msg = {"type": "state_check", "seq": _seq, "ts": now, "zone": _zone_id(), "speed": _speed(),
-           "funds": _funds(), "sims": _sims(), "objs": objects_digest(collect_objects())}
+           "funds": _funds(), "sims": _sims(), "objs": objects_digest(collect_objects()),
+           "me": _my_sim_id(), "taken": _taken_by_joiners()}
     network._broadcast(msg)
 
 
@@ -162,6 +163,124 @@ def _my_sim_id():
         return str(sid) if sid is not None else None
     except Exception:
         return None
+
+
+def _taken_by_joiners():
+    """Host: {sim id: player id} for the Sims joiners are playing (ids as strings, like 'sims')."""
+    try:
+        from multimod import dialog_router
+        return {str(s): int(p) for s, p in dialog_router._owners.items() if p not in (None, 0)}
+    except Exception:
+        return {}
+
+
+def pick_free_sim(household, taken, allowed=None):
+    """First household Sim nobody else is playing (and this player may control). Pure."""
+    taken = {str(t) for t in taken}
+    pool = [str(s) for s in household if allowed is None or int(s) in set(int(a) for a in allowed)]
+    for sid in pool:
+        if sid not in taken:
+            return sid
+    return None
+
+
+def _household_on_lot():
+    """Household Sims that are on this lot right now (ids as strings)."""
+    try:
+        import services
+        hh = services.active_household()
+        return [str(int(si.sim_id)) for si in hh.sim_info_gen() if si.is_instanced()] if hh is not None else []
+    except Exception:
+        return []
+
+
+def _switch_to(sid):
+    try:
+        import services
+        client = services.client_manager().get_first_client()
+        return bool(client is not None and client.set_active_sim_by_id(int(sid)))
+    except Exception as e:
+        network._log("desync: switch to sim {} failed: {}".format(sid, e))
+        return False
+
+
+def same_sim(data, me, household=None, switch=None, allowed="auto", my_pid="auto"):
+    """Joiner: the host (or another joiner) is playing the Sim we have selected. Loading the
+    host's save selects the host's Sim, and nothing moved the joiner off it - both players then
+    gave the same Sim orders, the host stopped reporting it and the joiner ignored the host's
+    actions for it: the 'really bad desync' a new pair gets on their first try (ticket #5).
+    After two checks in a row, switch to a free household Sim. Returns the new id, '' when no
+    Sim is free (player is told), or None when nothing was wrong."""
+    global _same_strikes, _same_told
+    host_me = data.get("me")
+    if my_pid == "auto":
+        my_pid = network._my_player_id
+    owners = data.get("taken") or {}
+    if not isinstance(owners, dict):
+        owners = {}
+    taken = set(str(s) for s, p in owners.items() if p != my_pid)     # my own entry is me
+    if host_me is not None:
+        taken.add(str(host_me))
+    if me is None or str(me) not in taken:
+        _same_strikes = 0
+        return None
+    _same_strikes += 1
+    if _same_strikes < 2:
+        return None
+    _same_strikes = 0
+    if allowed == "auto":
+        try:
+            from multimod import control
+            allowed = control.allowed_for(control._my_name(), control._household_ids())
+        except Exception:
+            allowed = None
+    free = pick_free_sim(household if household is not None else _household_on_lot(), taken | {str(me)}, allowed)
+    who = "the host" if str(me) == str(host_me) else "another player"
+    if free is None:
+        if not _same_told:
+            _same_told = True
+            network._log("desync: same Sim as {} ({}) and no free Sim to move to".format(who, me))
+            network._notify("You and {} are controlling the same Sim - that makes the game go out "
+                            "of sync. Pick a different Sim, or add one to the household.".format(who))
+        return ""
+    ok = (switch or _switch_to)(free)
+    network._log("desync: same Sim as {} ({}) -> switched to {} ({})".format(who, me, free, "ok" if ok else "FAILED"))
+    if ok:
+        network._notify("{} is playing that Sim, so S4OM switched you to another one in the "
+                        "household.".format(who[0].upper() + who[1:]))
+    return free if ok else ""
+
+
+_same_strikes = 0
+_same_told = False
+
+
+SNAP_GIVE_UP = 300.0
+OBJ_IDLE_BACKOFF = 600.0
+_obj_backoff_until = 0.0
+_last_host_zone = None
+
+
+def placed(pos):
+    """A Sim at the world origin isn't really on the lot (hidden, at work, still spawning).
+    fork 2026-11-27: a player's log snapped the host's Sim 604 m to the host's spot every 20 s,
+    68 times - it was at (0,0,0) here and the move never took."""
+    try:
+        return abs(float(pos[0])) + abs(float(pos[2])) > 1.0
+    except Exception:
+        return False
+
+
+def snap_useless(history, sid, dist):
+    """Pure (tested). True once two snaps in a row left the Sim just as far off."""
+    h = history.setdefault(sid, [])
+    h.append(round(float(dist), 1))
+    del h[:-3]
+    return len(h) >= 3 and max(h) - min(h) < 0.5
+
+
+_snap_history = {}         # sim id -> distances seen when we decided to snap
+_snap_given_up = {}        # sim id -> don't snap before this time
 
 
 def _snap_sim(sid, pos):
@@ -193,6 +312,13 @@ def on_state_check(data, local=None):
 
     # lot first: if we're somewhere else nothing else is comparable
     hz, lz = data.get("zone"), loc.get("zone")
+    global _last_host_zone, _obj_backoff_until, _same_told
+    if hz != _last_host_zone:
+        _last_host_zone = hz                 # new lot / re-sync: per-lot give-ups start over
+        _snap_history.clear()
+        _snap_given_up.clear()
+        _obj_backoff_until = 0.0
+        _same_told = False
     if hz is not None and lz is not None and hz != lz:
         _zone_strikes += 1
         if _zone_strikes >= 2:
@@ -208,6 +334,12 @@ def on_state_check(data, local=None):
         _prev = data
         return fixed
     _zone_strikes = 0
+
+    try:
+        if same_sim(data, loc.get("me"), household=loc.get("household"), switch=loc.get("switch")):
+            fixed.append("same_sim")
+    except Exception as e:
+        network._log("desync: same-Sim check error: {}".format(e))
 
     hs, ls = data.get("speed"), loc.get("speed")
     if hs is not None and ls is not None and hs != ls:
@@ -237,15 +369,24 @@ def on_state_check(data, local=None):
 
     prev_sims = (_prev or {}).get("sims") or {}
     me = loc.get("me")
+    now = time.time()
     for sid, hpos in (data.get("sims") or {}).items():
         lpos = (loc.get("sims") or {}).get(sid)
-        if sid == me or lpos is None or hpos is None:
+        if sid == me or lpos is None or hpos is None or not placed(lpos) or not placed(hpos):
             _sim_strikes.pop(sid, None)
+            continue
+        if _snap_given_up.get(sid, 0) > now:
             continue
         still = sid in prev_sims and _dist(prev_sims[sid], hpos) < SIM_STILL
         if still and _dist(hpos, lpos) > SIM_TOLERANCE:
             _sim_strikes[sid] = _sim_strikes.get(sid, 0) + 1
             if _sim_strikes[sid] >= 2:
+                if snap_useless(_snap_history, sid, _dist(hpos, lpos)):
+                    _snap_given_up[sid] = now + SNAP_GIVE_UP
+                    _sim_strikes.pop(sid, None)
+                    network._log("desync: sim {} is {:.1f}m off and snapping didn't move it - "
+                                 "leaving it for {:.0f} min".format(sid, _dist(hpos, lpos), SNAP_GIVE_UP / 60))
+                    continue
                 _snap_sim(sid, hpos)
                 _sim_strikes.pop(sid, None)
                 _repairs["sims"] += 1
@@ -253,13 +394,16 @@ def on_state_check(data, local=None):
                 network._log("desync: sim {} was {:.1f}m off - snapped to host".format(sid, _dist(hpos, lpos)))
         else:
             _sim_strikes.pop(sid, None)
+            if _dist(hpos, lpos) <= SIM_TOLERANCE:
+                _snap_history.pop(sid, None)        # back in sync - a later drift starts fresh
 
     hd = data.get("objs")
     ld = loc.get("objs") if loc.get("objs") is not None else objects_digest(collect_objects())
     if hd and ld and list(hd) != list(ld):
         _obj_strikes += 1
         now = time.time()
-        if _obj_strikes >= 2 and now - _last_obj_req > OBJ_LIST_COOLDOWN and network._client_socket is not None:
+        if (_obj_strikes >= 2 and now - _last_obj_req > OBJ_LIST_COOLDOWN and now > _obj_backoff_until
+                and network._client_socket is not None):
             _obj_strikes = 0
             _last_obj_req = now
             network._send_json(network._client_socket, {"type": "obj_list_req", "ts": now})
@@ -303,6 +447,11 @@ def on_obj_list(data, local=None, apply=None):
         network._log("desync: {} objects only at the host, {} only here (new purchases / build mode "
                      "aren't synced - reload the host's save to match)".format(only_host, only_me))
     network._log("desync: object repair moved {} (host {}, here {})".format(moved, len(host), len(mine)))
+    # fork 2026-11-27: nothing to move means the difference is objects that exist on one PC only
+    # (build mode / new buys) - asking again every minute just re-sent the whole list (a player's
+    # host sent 1,100 objects 43 times). Ask again in 10 minutes, or after a re-sync.
+    global _obj_backoff_until
+    _obj_backoff_until = time.time() + OBJ_IDLE_BACKOFF if moved == 0 else 0.0
     return moved
 
 
@@ -313,10 +462,16 @@ def summary():
 
 
 def reset():
+    global _same_strikes, _same_told
     global _last_check, _seq, _prev, _funds_seen, _zone_strikes, _obj_strikes, _last_obj_req, _reported_missing
     _last_check, _seq, _prev, _funds_seen, _zone_strikes, _obj_strikes, _last_obj_req = 0.0, 0, None, None, 0, 0, 0.0
     _reported_missing = False
+    _same_strikes, _same_told = 0, False
     _sim_strikes.clear()
+    _snap_history.clear()
+    _snap_given_up.clear()
+    global _obj_backoff_until
+    _obj_backoff_until = 0.0
     for k in _repairs:
         _repairs[k] = 0
 

@@ -116,6 +116,59 @@ def _disable_sim_autonomy(sim):
         return False
 
 
+def autonomy_to_restore(disabled, my_id, in_session, is_host, owners):
+    """Pure (tested). Sims whose autonomy we turned off that should get it back: the Sim I'm now
+    playing, everyone once the session is over, and (host) Sims no joiner is on any more.
+    fork 2026-11-27: before this nothing ever gave it back (only the mp_ai console command) - a
+    Sim the other player had used stood around doing nothing after they switched away or left,
+    and a joiner moved to a free Sim got one with its autonomy off."""
+    disabled = {int(s) for s in disabled}
+    if not in_session:
+        return sorted(disabled)
+    out = set()
+    if my_id is not None and int(my_id) in disabled:
+        out.add(int(my_id))
+    if is_host:
+        held = {int(s) for s, p in (owners or {}).items() if p not in (None, 0)}
+        out |= {s for s in disabled if s not in held}
+    return sorted(out)
+
+
+_last_autonomy_check = 0.0
+
+
+def autonomy_tick(now=None):
+    """Main thread, every couple of seconds: give autonomy back where it's ours again."""
+    global _last_autonomy_check
+    now = now or time.time()
+    if now - _last_autonomy_check < 2.0 or not _disabled_autonomy_sims:
+        return
+    _last_autonomy_check = now
+    try:
+        import services
+        if services.sim_info_manager() is None:
+            return              # loading / main menu
+    except Exception:
+        return
+    try:
+        from multimod import dialog_router
+        owners = dict(dialog_router._owners)
+        live = dialog_router.in_session()
+    except Exception:
+        owners, live = {}, True
+    for sid in autonomy_to_restore(_disabled_autonomy_sims, _get_my_sim_id(), live, network._is_host, owners):
+        sim = _get_sim_by_id(sid)
+        if sim is None:
+            if not live:
+                _disabled_autonomy_sims.discard(sid)
+                _disabled_autonomy_sims.discard(str(sid))
+            continue
+        if _enable_sim_autonomy(sim):
+            _disabled_autonomy_sims.discard(sid)
+            _disabled_autonomy_sims.discard(str(sid))
+            network._log("autonomy back on for sim {}".format(sid))
+
+
 def _enable_sim_autonomy(sim):
     """恢复 sim 自主行为（UNDEFINED = 恢复默认）"""
     try:

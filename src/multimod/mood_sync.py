@@ -141,6 +141,11 @@ def process_message(data):
     """处理 mood 类型消息（network._process_incoming 分发）"""
     if data.get("type") == "mood":
         sim_id = data.get("sim_id")
+        try:
+            if sim_id is not None and int(sim_id) == int(_get_my_sim_id() or 0):
+                return          # fork 2026-11-27: never put another player's mood on the Sim I play
+        except Exception:
+            pass
         mood = data.get("mood", "")
         intensity = data.get("intensity", 0)
         # v8.8: mood 变化时游戏内通知（研究: UiDialogNotification——沉浸感增强）

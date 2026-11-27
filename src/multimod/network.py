@@ -88,6 +88,7 @@ _conn_nonces = {}           # v9.22: pid -> 本连接 host_nonce（每连接独�
 
 # v9.22 P1: 握手前（会话密钥派生前）帧大小上限——未认证连接只接受 ≤4KB 的帧
 _PRE_AUTH_MAX_FRAME = 4 * 1024
+_client_connect_lock = threading.Lock()  # fork 2026-11-27: guards _client_connecting
 _client_connecting = False   # v9.20.4: 客机防双连接——mp_join/auto-apply 双触发竞态
 _next_player_id = 1          # 主机分配 player_id（0 = 房主自己）
 _released_pids = []          # v9.12: 释放的 player_id 复用池（防重连 ID 递增→KeyError）
@@ -841,12 +842,19 @@ ALLOW_SELF = bool(os.environ.get("SIMSYNC_ALLOW_SELF"))
 # 设为 True 时每条消息打 RECV/DONE 两行（调试对账用，默认关防刷屏）。
 TRACE_MESSAGES = os.environ.get("SIMSYNC_TRACE_MESSAGES") == "1"
 _my_nonce = b""        # 本端 nonce（握手时生成）
+_session_password = ""  # fork: password this joiner sent in its hello (client-side key)
 _peer_nonce = b""      # 对端 nonce
 
 
 def _gen_nonce():
     """生成握手 nonce（随机 16 字节 hex）"""
     return os.urandom(16).hex().encode()
+
+
+def client_key_password(welcome):
+    """Joiner: the password the host mixed into the session key. The host says so in its welcome
+    ("pw"); an older host doesn't, and then it's "" (what joiners always used)."""
+    return _session_password if (welcome or {}).get("pw") else ""
 
 
 def _derive_hmac_key(room_password, client_nonce, host_nonce):
@@ -1102,6 +1110,11 @@ def _on_tick_callback():
 
 
 def _desync_tick():
+    try:
+        from multimod import sync as _sync
+        _sync.autonomy_tick()
+    except Exception as e:
+        _log("autonomy tick error: {}".format(e))
     try:
         from multimod import desync_repair
         desync_repair.host_tick()
@@ -1526,6 +1539,76 @@ def _release_pid(player_id):
         _released_pids.pop(0)
 
 
+# fork 2026-11-27: frames sent to a peer before the session key exists went out unsigned; the
+# other side already had its key (the joiner derives it from the welcome, the host from the
+# hello) and dropped them as "HMAC mismatch". Players' logs showed the lobby state, the first
+# positions and a 23 KB object list lost on every (re)connect. Hold them and send them signed
+# as soon as the key is there.
+HANDSHAKE_TYPES = frozenset(["hello", "welcome", "join_rejected", "version_mismatch", "kicked"])
+MAX_HELD = 512
+_held = {}                 # id(sock) -> [(payload, prio)]
+_held_lock = threading.Lock()
+_handshake_done = set()    # id(sock) whose hello/welcome went through
+
+
+def _hold_until_keyed(sock, payload, prio):
+    """True if the frame was held because this connection has no session key yet."""
+    if not isinstance(payload, dict) or payload.get("type") in HANDSHAKE_TYPES:
+        return False
+    if _is_host:
+        if _sock_to_pid(sock) is None:
+            return False    # not a joiner connection we know - send as is
+    elif sock is not _client_socket:
+        return False        # only the connection to the host has a handshake to wait for
+    with _held_lock:
+        if id(sock) in _handshake_done:
+            return False    # handshake finished without a key (old peer) - nothing to wait for
+        q = _held.setdefault(id(sock), [])
+        if len(q) >= MAX_HELD:
+            q.pop(0)
+        q.append((payload, prio))
+    return True
+
+
+def _flush_held(sock):
+    """The session key for this connection now exists (or never will): send what was held."""
+    with _held_lock:
+        q = _held.pop(id(sock), [])
+        _handshake_done.add(id(sock))
+    if not q:
+        return 0
+    for payload, prio in q:
+        try:
+            # key now set -> signed; if it's still missing this must not re-hold forever
+            _send_json_now(sock, payload, prio)
+        except Exception as e:
+            _log("held frame send error: {}".format(e))
+    _log("sent {} frame{} held until the session key was ready".format(len(q), "" if len(q) == 1 else "s"))
+    return len(q)
+
+
+def _drop_held(sock):
+    with _held_lock:
+        _held.pop(id(sock), None)
+        _handshake_done.discard(id(sock))
+
+
+def _send_json_now(sock, payload, prio=1):
+    """_send_json without holding (used to flush held frames)."""
+    import pickle
+    from struct import pack
+    data = pickle.dumps(payload)
+    crc = binascii.crc32(data) & 0xffffffff
+    if _is_host:
+        _tgt_pid = _sock_to_pid(sock)
+        key = _hmac_keys.get(_tgt_pid) if _tgt_pid is not None else None
+    else:
+        key = _hmac_keys.get(_my_player_id)
+    sig = _sign_frame(data, key)
+    with _get_send_lock(sock):
+        return _outbox(sock).put(pack('>QI', len(data), crc) + sig + data)
+
+
 def _send_json(sock, payload, prio=1):
     """发送消息（v7.2: pickle 二进制 + 8 字节长度前缀，ts4mp 同款）
 
@@ -1550,6 +1633,8 @@ def _send_json(sock, payload, prio=1):
             key = _hmac_keys.get(_tgt_pid) if _tgt_pid is not None else None
         else:
             key = _hmac_keys.get(_my_player_id)
+        if key is None and _hold_until_keyed(sock, payload, prio):
+            return True
         sig = _sign_frame(data, key)
         # v9.21 P0-1: frames must never interleave. fork 2026-11-15: one whole frame goes into the
         # socket's outbox (one writer thread per socket keeps the order) - the caller, often the
@@ -1805,16 +1890,18 @@ def _recv_loop(sock, is_client=False, player_id=None):
                                     _hmac_keys[player_id] = _derive_hmac_key(_lobby.ROOM_PASSWORD, _c_nonce, _h_nonce)
                             except Exception as e:
                                 _log("early hello key derive error: {}".format(e))
+                            _flush_held(sock)
                         if is_client and msg.get("type") == "welcome":
                             try:
                                 from multimod import lobby as _lobby
                                 _pid = int(msg.get("player_id", 0))
                                 _h_nonce = str(msg.get("host_nonce", "")).encode()
                                 if _h_nonce and _my_nonce:
-                                    _hmac_keys[_pid] = _derive_hmac_key(_lobby.ROOM_PASSWORD, _my_nonce, _h_nonce)
+                                    _hmac_keys[_pid] = _derive_hmac_key(client_key_password(msg), _my_nonce, _h_nonce)
                                     _my_player_id = _pid
                             except Exception as e:
                                 _log("early welcome key derive error: {}".format(e))
+                            _flush_held(sock)
                     # v9.21 P0-4: 入站队列上限——对端异常高频发送/洪泛时，
                     # 无界队列会吃满内存（主线程 alarm 每 500ms 才消费一次）。
                     # 超限丢弃最新消息并记日志（保留已排队的旧消息，避免状态断裂）。
@@ -1830,6 +1917,7 @@ def _recv_loop(sock, is_client=False, player_id=None):
             break
     # v9.21 P0-1/P0-2: 连接收尾统一清理 per-socket 发送锁（防字典泄漏）
     _drop_send_lock(sock)
+    _drop_held(sock)
     if is_client:
         # v9.19.1: 仅当断开的就是当前连接才清空/调度重连。
         # 旧 _recv_loop 线程收尾时若已有新连接（手动重连/外部替换），
@@ -1893,9 +1981,14 @@ def _handle_client(conn, addr):
         host_nonce = _gen_nonce()
         with _clients_lock:
             _conn_nonces[player_id] = host_nonce
+        try:
+            from multimod import lobby as _lb
+            _pw = bool(_lb.ROOM_PASSWORD)
+        except Exception:
+            _pw = False
         _send_json(conn, {"type": "welcome", "player_id": player_id,
                           "proto_version": PROTO_VERSION,
-                          "host_nonce": host_nonce.decode("utf-8")}, prio=0)
+                          "host_nonce": host_nonce.decode("utf-8"), "pw": _pw}, prio=0)
         # 通知 lobby 有新成员
         try:
             from multimod import lobby
@@ -2046,10 +2139,14 @@ def _client_thread(host, port=DEFAULT_PORT):
     # v9.20.4: 防双连接——mp_join 与 auto-apply 可能同时触发两个连接线程,
     # 后启动的覆盖 _client_socket → 主机端同 IP 双连接 → 旧连接 10053 断开
     # → 客机指向已断连接 → 误判断线。已有连接线程在跑则跳过。
-    if _client_connecting:
-        _log("client thread: already connecting, skip duplicate")
-        return
-    _client_connecting = True
+    # fork 2026-11-27: check-and-set under a lock. The watchdog (main thread) and the reconnect
+    # loop could both see False and both connect: two sockets, the second one replaced the nonce
+    # and cleared the key the first was using, and the host kicked one as a duplicate.
+    with _client_connect_lock:
+        if _client_connecting:
+            _log("client thread: already connecting, skip duplicate")
+            return
+        _client_connecting = True
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         # v8.0: TCP_NODELAY 禁用 Nagle（研究: 低延迟优先于带宽）
@@ -2108,6 +2205,12 @@ def _client_thread(host, port=DEFAULT_PORT):
         # dropped, so after any relay hiccup both sides held different keys and every frame failed
         # HMAC forever (found by the 12-player chaos test: relay killed + restarted mid-session).
         _hmac_keys.clear()
+        # fork 2026-11-27: the joiner's session key must mix in the password it just sent. Both
+        # key derivations on this side used lobby.ROOM_PASSWORD, which is only ever set on the
+        # host - so in a PRIVATE room the joiner's key never matched and every frame after the
+        # handshake was dropped as "HMAC mismatch" (looks like a dead connection / no sync).
+        global _session_password
+        _session_password = str(room_password or "")
         try:
             from multimod import engine as _engine
             _game = _engine.game_version()
@@ -2201,6 +2304,24 @@ def mp_host(port=None, visibility="public", _connection=None):
         _log("discovery start error: {}".format(e))
 
 
+def already_joined(host, port, sock=None, is_host=None):
+    """True if this game is a joiner whose connection to host:port is up. `sock`/`is_host` are for
+    tests (default: the live connection)."""
+    is_host = _is_host if is_host is None else is_host
+    sock = _client_socket if sock is None else sock
+    if is_host or sock is None or _relay_join is not None:
+        return False
+    try:
+        peer = sock.getpeername()
+    except Exception:
+        return False
+    try:
+        want = socket.gethostbyname(str(host))
+    except Exception:
+        want = str(host)
+    return peer[0] == want and int(peer[1]) == int(port)
+
+
 @sims4.commands.Command('mp_join', command_type=sims4.commands.CommandType.Live)
 def mp_join(host=None, port=None, _connection=None):
     global _network_thread, _is_host
@@ -2213,6 +2334,14 @@ def mp_join(host=None, port=None, _connection=None):
         port = int(port) if port else DEFAULT_PORT
     except Exception:
         port = DEFAULT_PORT
+    # fork 2026-11-27: typed again while already in that game (a player's log: 19 times in one
+    # evening) it opened a second connection - new key, the host dropped the old one as a
+    # duplicate and the joiner went through a full reconnect each time. Stay connected instead.
+    if already_joined(host, port):
+        _log("mp_join: already connected to {}:{} - nothing to do".format(host, port))
+        output("Already connected to {}. If things look out of sync type mp_repair, "
+               "or ask the host to press Re-sync in the launcher.".format(host))
+        return
     _ensure_alarm()  # 提前注册（理由同上）
     _is_host = False
     # M3c: 设置时间同步角色 + 安装 GameClock hook（客机不能自己改时间）

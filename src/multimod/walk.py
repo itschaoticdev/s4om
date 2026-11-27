@@ -20,6 +20,9 @@ REPUSH_EVERY = 1.0      # at most one new Go Here per Sim per second
 STUCK_AFTER = 8.0       # walking this long without getting there -> fall back to sliding
 
 _pushed = {}            # sim id -> (target (x, y, z), time pushed)
+FAILS_BEFORE_PAUSE = 3  # Go Here refused this many times in a row ->
+PAUSE_AFTER_FAILS = 30.0  # ... slide this Sim for a while instead of asking again
+_fails = {}             # sim id -> (refusals in a row, no Go Here until)
 _go_here = None
 _lookup_failed = False
 
@@ -44,6 +47,23 @@ def decide(cur, target, pushed, now):
         if now - p_at < REPUSH_EVERY:
             return "walking"
     return "walk"
+
+
+def note_push(fails, sim_id, ok, now):
+    """Pure (tested). Count refused Go Heres; returns True when this Sim should pause walking.
+    fork 2026-11-27: a player's log had visitors refused 155 times (2 pushes per position update,
+    every update, on the game's main thread) while they slid around anyway."""
+    if ok:
+        fails.pop(sim_id, None)
+        return False
+    n = fails.get(sim_id, (0, 0.0))[0] + 1
+    until = now + PAUSE_AFTER_FAILS if n >= FAILS_BEFORE_PAUSE else 0.0
+    fails[sim_id] = (0 if until else n, until)
+    return bool(until)
+
+
+def paused(fails, sim_id, now):
+    return fails.get(sim_id, (0, 0.0))[1] > now
 
 
 def pick_go_here(affs):
@@ -135,14 +155,24 @@ def handle(sim, sim_id, pos, dest=None, has_dest=False):
         return False
     target = (float(pos[0]), float(pos[1]), float(pos[2]))
     now = time.time()
+    if paused(_fails, sim_id, now):
+        _routes.pop(sim_id, None)
+        _pushed.pop(sim_id, None)
+        return False            # this Sim keeps refusing Go Here - slide it for now
     r = route_action(_routes.get(sim_id), dest, has_dest, now, cur, target)
     if r == "go":
         d = (float(dest[0]), float(dest[1]), float(dest[2]))
         ok = push_go_here(sim, d)
-        network._log("walk: sim {} walking to {:.1f},{:.1f} -> {}".format(sim_id, d[0], d[2], ok))
+        if note_push(_fails, sim_id, ok, now):
+            network._log("walk: sim {} refused Go Here {} times - sliding it for {:.0f}s".format(
+                sim_id, FAILS_BEFORE_PAUSE, PAUSE_AFTER_FAILS))
+        elif ok or _fails.get(sim_id, (0, 0))[0] <= 1:
+            network._log("walk: sim {} walking to {:.1f},{:.1f} -> {}".format(sim_id, d[0], d[2], ok))
         if ok:
             _routes[sim_id] = (d, now)
             return True
+        _pushed.pop(sim_id, None)
+        return False            # refused just now - don't ask a second time in the same update
     elif r == "follow":
         return True
     elif r == "stop":
@@ -157,9 +187,12 @@ def handle(sim, sim_id, pos, dest=None, has_dest=False):
         return True             # sitting / cooking / chatting for the other player - leave them be
     if what == "walking":
         return True
-    if what == "walk" and push_go_here(sim, target):
-        _pushed[sim_id] = (target, now)
-        return True
+    if what == "walk":
+        ok = push_go_here(sim, target)
+        note_push(_fails, sim_id, ok, now)
+        if ok:
+            _pushed[sim_id] = (target, now)
+            return True
     _pushed.pop(sim_id, None)
     return False
 

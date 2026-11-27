@@ -31,22 +31,53 @@ def ignorable(name):
     return any(k in n for k in _IGNORE)
 
 
-def reconcile(owner, local, pushed, extra_seen, sim_id, now, repush_after=REPUSH_AFTER):
+def reconcile(owner, local, pushed, extra_seen, sim_id, now, repush_after=REPUSH_AFTER,
+              first_seen=None, pushes=None):
     """owner/local: {guid: target_id}. -> (to_start [(guid, target)], to_cancel [guid]) and
-    updates extra_seen (cancel only on the 2nd snapshot in a row)."""
-    start = [(g, t) for g, t in owner.items()
-             if g not in local and now - pushed.get((sim_id, g), 0) > repush_after]
+    updates extra_seen (cancel only on the 2nd snapshot in a row).
+
+    fork 2026-11-27 (ticket #4: "the host's Sim is told to sleep again every 10 s"): an action we
+    start often runs here as a DIFFERENT interaction (generic_Bed_Sleep -> bed_sleep). The owner's
+    guid then never shows up, so it was re-started every 6 s, and the one actually running wasn't
+    on the owner's list, so it was cancelled - Sims got up and lay down forever. Now an action is
+    started at most MAX_PUSHES times while the owner keeps doing it, and what appears here after
+    we started something the owner is doing counts as that action (not cancelled)."""
+    first_seen = _first_seen if first_seen is None else first_seen
+    pushes = _pushes if pushes is None else pushes
+    for key in [k for k in pushes if k[0] == sim_id and k[1] not in owner]:
+        pushes.pop(key, None)                      # owner stopped doing it - a new one starts fresh
+    start = []
+    for g, t in owner.items():
+        key = (sim_id, g)
+        if g in local:
+            pushes.pop(key, None)
+            continue
+        if now - pushed.get(key, 0) > repush_after and pushes.get(key, 0) < MAX_PUSHES:
+            pushes[key] = pushes.get(key, 0) + 1
+            start.append((g, t))
+    outstanding = [pushed[(sim_id, g)] for g in owner if g not in local and (sim_id, g) in pushed]
     cancel = []
+    for key in [k for k in first_seen if k[0] == sim_id and (k[1] not in local or k[1] in owner)]:
+        first_seen.pop(key, None)
     for g in local:
         key = (sim_id, g)
         if g in owner:
             extra_seen.pop(key, None)
+            continue
+        seen_at = first_seen.setdefault(key, now)
+        if any(seen_at > at for at in outstanding):
+            extra_seen.pop(key, None)              # started after our push: that's the owner's action here
             continue
         extra_seen[key] = extra_seen.get(key, 0) + 1
         if extra_seen[key] >= 2:
             cancel.append(g)
             extra_seen.pop(key, None)
     return start, cancel
+
+
+MAX_PUSHES = 2
+_first_seen = {}             # (sim id, guid) -> when this local-only action was first seen
+_pushes = {}                 # (sim id, guid) -> times we started it while the owner keeps doing it
 
 
 # ---------- reading ----------
@@ -120,6 +151,12 @@ def process_message(data):
         now = time.time()
         start, cancel = reconcile(owner, local, _pushed, _extra_seen, sid, now)
         if interaction_sync.recently_applied(sid, within=REPUSH_AFTER):
+            for g, _t in start:                     # not started after all - don't count it
+                k = (sid, g)
+                if _pushes.get(k, 0) > 1:
+                    _pushes[k] -= 1
+                else:
+                    _pushes.pop(k, None)
             start = []          # an action message just started something - give it time to show
         for g, t in start:
             _pushed[(sid, g)] = now
