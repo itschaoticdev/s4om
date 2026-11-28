@@ -106,6 +106,8 @@ def on_host_in_lot():
     hid = str(cfg.get("expect_id") or "")
     if not expect or not hid or _done(hid):
         return False
+    global _first_load_used
+    _first_load_used = True        # the launcher's Start hold covers this load
     _expect, _hold_id = expect, hid
     if not _missing():
         _mark_done(hid)
@@ -146,6 +148,19 @@ def hold_for(names, why="to load in"):
     network._log("start hold: drop-in, waiting for {}".format(names))
     _announce("⏸ {} {} - time stays paused until they're here.".format(", ".join(names), why))
     return True
+
+
+_first_load_used = False
+
+
+def first_load_hold(names):
+    """Host's first load this game session with players connected but not in yet (no launcher
+    expect list): hold once, like the launcher Start hold. Later loads (travel) never hold here."""
+    global _first_load_used
+    if not network._is_host or _holding or _first_load_used:
+        return False
+    _first_load_used = True
+    return hold_for(names, "is still loading in" if len(names) == 1 else "are still loading in")
 
 
 def check():

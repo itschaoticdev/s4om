@@ -404,6 +404,12 @@ def process_message(data):
                 target = services.sim_info_manager().get(target_id)
                 if target is not None:
                     target = target.get_sim_instance()
+                    if target is None:
+                        # 2026-11-28 (ticket #6): chat/affection at a Sim who isn't on this lot was
+                        # pushed with no target, refused, and retried 3x every time it came in.
+                        network._log("interaction_sync: {} on sim {} skipped - target Sim {} not on this lot".format(
+                            guid, sim_id, target_id))
+                        return
             if target is None:
                 target = _find_copy(sim, target_id, int(data.get("target_def") or 0))
         # 执行交互

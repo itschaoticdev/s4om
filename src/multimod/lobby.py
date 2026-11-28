@@ -1181,18 +1181,63 @@ def _auto_travel_to_zone(zone_id):
     zone_op(zone_id=...)。同一存档同一世界模型下，客机切到同 zone 后由游戏
     自己完成加载与小人迁移。
     """
+    # fork 2026-11-28 (ticket #6): send_travel_switch_to_zone_op is the game's "switch to where
+    # this Sim already IS" op - it loaded the host's new lot WITHOUT the joiner's Sim (no active
+    # Sim there -> never reported arrival, host timed out, the player had to travel their Sim
+    # by hand). Player travel is MSG_TRAVEL_SIMS_TO_ZONE with the travelling Sims
+    # (world/travel_tuning.py travel_player). The switch op is only right for a Sim that is
+    # already in that zone (stranded on a lot without a Sim, the host travels back home).
     try:
         import services
+        zone_id = int(zone_id)
         client = services.client_manager().get_first_client()
-        if client is None or client.active_sim is None:
-            network._log("auto travel: no active sim")
-            return False
-        client.active_sim.sim_info.send_travel_switch_to_zone_op(zone_id=int(zone_id))
-        network._log("lobby: auto travel switch to zone {}".format(zone_id))
-        return True
+        me = client.active_sim if client is not None else None
+        plan, sim_id = travel_plan(getattr(getattr(me, "sim_info", None), "id", None),
+                                   _household_zones(), zone_id)
+        if plan == "travel":
+            _travel_sims_to_zone([sim_id], zone_id)
+            network._log("lobby: auto travel: sim {} travels to zone {}".format(sim_id, zone_id))
+            return True
+        if plan == "switch":
+            services.sim_info_manager().get(sim_id).send_travel_switch_to_zone_op(zone_id=zone_id)
+            network._log("lobby: auto travel: switch to zone {} where sim {} already is".format(zone_id, sim_id))
+            return True
+        network._log("auto travel: no active sim")
+        return False
     except Exception as e:
         network._log("auto travel error: {}".format(e))
         return False
+
+
+def travel_plan(active_id, household_zones, zone_id):
+    """Pure (tested). active_id: my selected Sim (None = no Sim on this lot). household_zones:
+    {sim id: zone id} for my household. -> ("travel", sim) | ("switch", sim) | (None, None)."""
+    if active_id is not None:
+        return "travel", int(active_id)
+    for sid, z in sorted(household_zones.items()):
+        if int(zone_id or 0) and int(z or 0) == int(zone_id):
+            return "switch", int(sid)
+    return None, None
+
+
+def _household_zones():
+    try:
+        import services
+        hh = services.active_household()
+        return {int(si.id): int(getattr(si, "zone_id", 0) or 0) for si in hh.sim_info_gen()} if hh else {}
+    except Exception:
+        return {}
+
+
+def _travel_sims_to_zone(sim_ids, zone_id):
+    """world/travel_service.travel_sims_to_zone without its set_clock_speed (the host owns the
+    joiner's clock - the call would only pop "Time is controlled by the host")."""
+    import distributor.system
+    from protocolbuffers import Consts_pb2, InteractionOps_pb2
+    info = InteractionOps_pb2.TravelSimsToZone()
+    info.zone_id = int(zone_id)
+    info.sim_ids.extend(int(s) for s in sim_ids)
+    distributor.system.Distributor.instance().add_event(Consts_pb2.MSG_TRAVEL_SIMS_TO_ZONE, info)
 
 
 def _travel_restore_clock():
@@ -1608,7 +1653,20 @@ def report_my_in_lot(in_lot):
         # 进图门槛：房主进入家庭地段时检查成员是否全进
         if in_lot and not held and not all_clients_in_lot():
             missing = [m["name"] for m in _members.values() if not m["is_host"] and not m["in_lot"]]
-            _notify('Waiting for players to load in: {}'.format(", ".join(missing)))
+            # fork 2026-11-28 (ticket #6): the start hold only ran when the launcher's Start wrote
+            # expect_players; a host who came in another way (LAN) let time run while the joiner
+            # was still loading. Pause on the host's FIRST load for anyone connected but not in.
+            # Travel has its own clock lock + timeout.
+            waiting = [m["name"] for m in _members.values()
+                       if not m["is_host"] and not m["in_lot"] and m.get("online", True)]
+            try:
+                from multimod import start_hold
+                if waiting and not _travel_active and start_hold.first_load_hold(waiting):
+                    held = True
+            except Exception as e:
+                network._log("start hold (first load) error: {}".format(e))
+            if not held:
+                _notify('Waiting for players to load in: {}'.format(", ".join(missing)))
             network._log("lobby: host in lot, waiting: {}".format(missing))
     else:
         if network._client_socket is not None:

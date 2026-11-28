@@ -46,12 +46,37 @@ def should_spawn(sim_id, now, tried, retry=RETRY, attempts=None):
 
 
 # ---------- called by sync.process_message ----------
-def reported(sim_id, pos):
-    """Host reported this Sim. Spawn it here if it isn't on our lot."""
-    if network._is_host:
-        return
+def host_should_spawn(reported_zone, my_zone, host_in_lot, travelling, instanced):
+    """Pure (tested). Host: a joiner reported its own Sim. Put it on our lot only when the joiner
+    is on this same lot (zone in its keyframe - old builds send none -> never), the host is in,
+    no travel is under way, and our game doesn't have the Sim here."""
+    return bool(reported_zone) and int(reported_zone) == int(my_zone or 0) and host_in_lot \
+        and not travelling and not instanced
+
+
+def reported(sim_id, pos, zone=None):
+    """Host reported this Sim. Spawn it here if it isn't on our lot.
+
+    2026-11-28 (ticket #6): on the HOST, a joiner's own Sim that the host's game left on another
+    lot (travelled back without it) never came back - every action for it was dropped as "not on
+    this lot" and the joiner's Sim was simply missing at home. Same spawn, joiner -> host."""
     sid = int(sim_id)
     now = time.time()
+    if network._is_host:
+        if not zone:
+            return
+        try:
+            import services
+            from multimod import lobby
+            si = services.sim_info_manager().get(sid)
+            if si is None or not host_should_spawn(zone, services.current_zone_id(), network._has_active_sim(),
+                                                   lobby.is_travel_active(), si.get_sim_instance() is not None):
+                if si is not None and si.get_sim_instance() is not None:
+                    _attempts.pop(sid, None)
+                return
+        except Exception as e:
+            network._log("npc_sync host check error: {}".format(e))
+            return
     _reported[sid] = now
     try:
         import services
@@ -82,9 +107,9 @@ def reported(sim_id, pos):
             network._log("npc_sync: game refused to spawn {} {} (try {}, next in {:.0f}s)".format(
                 si.first_name, sid, n, retry_after(n)))
         elif n == 1 or n in (3, 6):
-            network._log("npc_sync: spawned {} {} like on the host{}".format(
-                si.first_name, sid, "" if n == 1 else " (try {}, they keep leaving - next in {:.0f}s)".format(
-                    n, retry_after(n))))
+            network._log("npc_sync: spawned {} {} like on {}{}".format(
+                si.first_name, sid, "the joiner's lot (their Sim)" if network._is_host else "the host",
+                "" if n == 1 else " (try {}, they keep leaving - next in {:.0f}s)".format(n, retry_after(n))))
     except Exception as e:
         network._log("npc_sync spawn error: {}".format(e))
 

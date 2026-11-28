@@ -311,6 +311,14 @@ def _get_active_sim():
 _get_active_sim.last_err = None
 
 
+def _current_zone():
+    try:
+        import services
+        return int(services.current_zone_id() or 0)
+    except Exception:
+        return 0
+
+
 def _get_my_sim_id():
     """获取自己控制的 sim 的 id（用于广播标识）"""
     sim = _get_active_sim()
@@ -502,6 +510,9 @@ def _sync_loop():
                                 "seq": _pos_seq,
                                 "still": _seated(sim),
                             }
+                            _z = _current_zone()
+                            if _z:
+                                payload["zone"] = _z    # 2026-11-28: host only spawns a joiner's missing Sim on the same lot
                             _last_dest = dest
                         # M3d: 多客户端用广播；客户端模式发对端
                         # v9.15: 位置=低优消息（prio=2，可批处理合并）
@@ -577,7 +588,7 @@ def process_message(data):
         sim = _get_sim_by_id(sim_id)
         try:
             from multimod import npc_sync
-            npc_sync.reported(sim_id, pos)      # fork: show the host's visitors/walk-bys here too
+            npc_sync.reported(sim_id, pos, data.get("zone"))   # fork: show the host's visitors/walk-bys here too
         except Exception:
             pass
         if sim is None:

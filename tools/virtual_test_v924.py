@@ -109,19 +109,25 @@ check('旅行中重复变化不重复触发',
 print('[C] 客机 on_travel_follow → 原生 zone 切换')
 _travel_ops = []
 class _FakeSimInfo:
+    id = 77
     def send_travel_switch_to_zone_op(self, zone_id=0):
-        _travel_ops.append(zone_id)
+        _travel_ops.append(("switch", zone_id))
 class _FakeSim:
     sim_info = _FakeSimInfo()
 class _FakeClient:
     active_sim = _FakeSim()
 sys.modules['services'].client_manager = lambda: type('CM', (), {
     'get_first_client': staticmethod(lambda: _FakeClient())})()
+# fork 2026-11-28 (ticket #6): the switch op left the joiner's Sim behind - follow now sends the
+# game's player travel (MSG_TRAVEL_SIMS_TO_ZONE) with the joiner's Sim
+_orig_tsz = lobby._travel_sims_to_zone
+lobby._travel_sims_to_zone = lambda ids, z: _travel_ops.append(("travel", list(ids), z))
 network._is_host = False
 lobby._travel_active = False
 lobby.on_travel_follow({"type": "travel_follow", "zone_id": 22})
 check('旅行激活(客机)', lobby._travel_active is True)
-check('原生 travel op 被调用(zone=22)', _travel_ops == [22], "ops={}".format(_travel_ops))
+check('player travel with my Sim (zone=22)', _travel_ops == [("travel", [77], 22)], "ops={}".format(_travel_ops))
+lobby._travel_sims_to_zone = _orig_tsz
 
 # API 失败路径 → 返回 False 不炸
 sys.modules['services'].client_manager = lambda: None
