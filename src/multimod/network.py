@@ -1339,6 +1339,23 @@ def _check_lot_status():
         _log("check lot error: {}".format(e))
 
 
+def _game_services_up():
+    """False at the main menu / while a save loads: services.client_manager() and friends are
+    None then, and per-tick code that calls them only fills mp_debug.log with the same error
+    (report #5 11-29: 127 of 203 lines were 'NoneType' ... 'client_manager')."""
+    try:
+        import services
+        cm = getattr(services, "client_manager", None)
+    except Exception:
+        return True
+    if cm is None:
+        return True                 # no such API (other build / test fake): don't hold anything back
+    try:
+        return cm() is not None     # the game's own call raises AttributeError at the main menu
+    except Exception:
+        return False
+
+
 def _has_active_sim():
     """是否有 active sim（= 进入家庭地段）"""
     try:

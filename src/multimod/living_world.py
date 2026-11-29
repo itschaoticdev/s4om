@@ -353,7 +353,7 @@ def tick():
     """Main thread (host): session-start clean-up once per save, members who connected get their
     Sim back in, players who left -> their Sims move out."""
     global _cleaned_slot, _session_written
-    if not network._is_host:
+    if not network._is_host or not network._game_services_up():
         return
     if time.time() - _session_written > 5:
         _session_written = time.time()

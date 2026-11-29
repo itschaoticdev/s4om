@@ -278,7 +278,7 @@ def process_message(data):
 # ---------- auto-solve needs (host) ----------
 def _auto_needs(now):
     global _last_needs
-    if not network._is_host or now - _last_needs < NEEDS_EVERY:
+    if not network._is_host or now - _last_needs < NEEDS_EVERY or not network._game_services_up():
         return
     _last_needs = now
     try:
