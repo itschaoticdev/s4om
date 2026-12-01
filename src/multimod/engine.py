@@ -46,6 +46,17 @@ KNOWN = {
         "lot_confirm_ui": (0x140E27AE0, "4883ec28e857d55d004885c07415"),
         "bp_save_ui": (0x140E27D7E, "e8bdd25d004885c0741b488b084c8b51304533c94c8d4424"),
     },
+    # 2026-12-01 patch (Steam build 26583607): same code, everything shifted +0x610
+    "1.130.60.1030": {
+        "load_slot": (0x14019FD80, "405355565741564883ec4048c7442430feffffff448bf133ff893d1177780240"),
+        "apply_blueprint": (0x140A02C30, "4c8bd1488b0d0e65f5014885c97411488b01440fb6c24533"),
+        "bb_ctx": (0x1409D6110, "488b05d92cf801c3cccccccccccccccc"),
+        "bb_prepare": (0x1409D6150, "4057415641574883ec5048c7442440feffffff48895c2478"),
+        "bp_msg_init": (0x140202AB0, "48894c24085356574883ec3048c7442420feffffff488bf9"),
+        "msg_service": (0x141405650, "488b0529695801c3"),
+        "lot_confirm_ui": (0x140E280F0, "4883ec28e857d55d004885c07415"),
+        "bp_save_ui": (0x140E2838E, "e8bdd25d004885c0741b488b084c8b51304533c94c8d4424"),
+    },
 }
 
 _cache = {}
