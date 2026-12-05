@@ -47,8 +47,16 @@ def _archive_id(path=None):
         return "unknown ({})".format(e)
 
 
+_BUILD = _archive_id()
+try:
+    # Before the first line of this session, so support sees all of it (live_log.py).
+    from multimod import live_log as _live_log
+    _live_log.start(_BUILD)
+except Exception as _e:
+    _log("live log not started: {}".format(_e))
+
 _log("=== S4OM mod loaded (SimSync v9.21 base) ===")
-_log("S4OM build: {}".format(_archive_id()))
+_log("S4OM build: {}".format(_BUILD))
 _log("S4OM folder: {}".format(_userdir.SIMS_DIR))
 
 # 引入多模块

@@ -1,0 +1,138 @@
+# -*- coding: utf-8 -*-
+"""Live log (multimod/live_log.py): reads only this session's lines, removes secrets, falls back
+to HTTP, keeps lines while the server is down, obeys "live_log": false, picks up lastException."""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+os.environ["S4OM_LIVE_LOG"] = "0"   # the mod's own shipper must not send anything from a test
+sys.path.insert(0, HERE)
+import two_process_test as t  # noqa: E402
+t._install_game_stubs()
+sys.path.insert(0, t.SRC)
+from multimod import live_log as L  # noqa: E402
+
+res = []
+
+
+def check(name, ok):
+    res.append(bool(ok))
+    print("PASS" if ok else "FAIL", name)
+
+
+d = tempfile.mkdtemp()
+try:
+    log = os.path.join(d, "mp_debug.log")
+    cfgp = os.path.join(d, "mp_launcher_config.json")
+    with open(log, "w", encoding="utf-8") as f:
+        f.write("[10:00:00] old session line\n")
+    cfg = {"mode": "host", "name": "Kim", "room_code": "GN7RPT", "relay_token": "kody-6e6f04b528ad159f"}
+    with open(cfgp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f)
+
+    sent = []
+    mode = {"https": "ok", "http": "ok"}
+
+    def post(url, data, host=None):
+        kind = "https" if url.startswith("https") else "http"
+        if mode[kind] == "ssl":
+            raise ImportError("No module named '_ssl'")
+        if mode[kind] == "down":
+            raise OSError("connection refused")
+        sent.append((kind, host, json.loads(data.decode("utf-8"))))
+        return 200
+
+    clock = [1000.0]
+    sh = L.Shipper(log_path=log, cfg_path=cfgp, sims_dir=d, post=post, now=lambda: clock[0])
+    sh.started = time.time() - 5
+    check("nothing to send at start (old lines skipped)", sh.tick() == 0 and not sent)
+
+    with open(log, "a", encoding="utf-8") as f:
+        f.write("[10:01:00] joined room GN7RPT with kody-6e6f04b528ad159f\n")
+        f.write("[10:01:01] save at C:\\Users\\Jane Doe\\Documents\\Electronic Arts\n")
+        f.write("[10:01:02] half a li")
+    n = sh.tick()
+    b = sent[-1][2] if sent else {}
+    check("two complete lines sent over https", n == 2 and sent[-1][0] == "https")
+    check("room code and token removed",
+          "GN7RPT" not in json.dumps(b) and "6e6f04b528ad159f" not in json.dumps(b))
+    check("user name in a path removed", "Jane Doe" not in json.dumps(b) and "C:\\Users\\<user>" in b["lines"][1])
+    check("batch fields", b["session"] == sh.session and len(b["session"]) == 32 and b["role"] == "host"
+          and b["name"] == "Kim")
+    with open(log, "a", encoding="utf-8") as f:
+        f.write("ne\n")
+    sh.tick()
+    check("unfinished line sent once complete", sent[-1][2]["lines"] == ["[10:01:02] half a line"])
+
+    # HTTPS missing in the game's Python -> plain HTTP to the box, and it stays there.
+    mode["https"] = "ssl"
+    for i in range(4):
+        with open(log, "a", encoding="utf-8") as f:
+            f.write("[10:02:0{}] line {}\n".format(i, i))
+        sh.tick()
+    check("falls back to http with Host header", sent[-1][0] == "http" and sent[-1][1] == "s4om.gg")
+    check("https given up once SSL is missing", sh.https_broken and sh.transport == "http")
+    sh2 = L.Shipper(log_path=log, cfg_path=cfgp, sims_dir=d, post=post, now=lambda: clock[0])
+    mode["https"] = "down"
+    with open(log, "a", encoding="utf-8") as f:
+        f.write("[10:02:09] net blip\n")
+    sh2.offset -= len("[10:02:09] net blip\n")
+    sh2.tick()
+    check("a network error on https falls back for that batch only", sent[-1][0] == "http" and not sh2.https_broken)
+    mode["https"] = "ssl"
+    sh.offset = os.path.getsize(log)   # the blip line was for sh2 only
+
+    # Server down: lines kept, sent later in order.
+    mode["http"] = "down"
+    with open(log, "a", encoding="utf-8") as f:
+        f.write("[10:03:00] while down A\n[10:03:01] while down B\n")
+    before = len(sent)
+    sh.tick()
+    check("kept while the server is down", len(sent) == before and len(sh.queue) == 2 and sh.next_try > clock[0])
+    mode["http"] = "ok"
+    sh.tick()
+    check("not retried before the backoff", len(sent) == before)
+    clock[0] += 120
+    sh.tick()
+    check("sent after the backoff", sent[-1][2]["lines"] == ["[10:03:00] while down A", "[10:03:01] while down B"])
+
+    # lastException written during the session.
+    with open(os.path.join(d, "lastException.txt"), "w", encoding="utf-8") as f:
+        f.write("<report>\nTraceback (most recent call last):\n  File x\nKeyError: 5\n</report>\n")
+    sh.tick()
+    lines = sent[-1][2]["lines"]
+    check("lastException sent", any("the game wrote lastException.txt" in l for l in lines)
+          and "[lastException] KeyError: 5" in lines)
+    before = len(sent)
+    sh.tick()
+    check("same lastException not sent twice", len(sent) == before)
+
+    # Turned off in the launcher config.
+    cfg["live_log"] = False
+    with open(cfgp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f)
+    with open(log, "a", encoding="utf-8") as f:
+        f.write("[10:04:00] private\n")
+    check("live_log false sends nothing", sh.tick() is None and len(sent) == before)
+
+    # Queue cap.
+    cfg["live_log"] = True
+    with open(cfgp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f)
+    mode["http"] = "down"
+    with open(log, "a", encoding="utf-8") as f:
+        f.write("".join("[10:05:00] flood {}\n".format(i) for i in range(L.MAX_QUEUE + 50)))
+    sh.tick()
+    check("queue capped, dropped counted", len(sh.queue) == L.MAX_QUEUE and sh.dropped >= 50)
+
+    check("redact pure", L.redact("C:/Users/bob/x ab-0123456789abcdef", ["ZZZZ"]) == "C:/Users/<user>/x <token>")
+    check("role", L.role_of({"mode": "join"}) == "guest" and L.role_of({}) == "solo")
+finally:
+    shutil.rmtree(d, ignore_errors=True)
+
+print("{}/{} passed".format(sum(res), len(res)))
+sys.exit(0 if all(res) else 1)
