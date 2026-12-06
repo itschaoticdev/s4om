@@ -1872,15 +1872,19 @@ def start_client_discovery():
                             # v9.23: UDP 字段长度截断（防超长 name/room_code 撑爆显示/日志）
                             raw_name = str(msg.get("name", "?"))[:16]
                             raw_code = str(msg.get("room_code", ""))[:8].upper()
+                            prev = _discovered_rooms.get(host_ip)
                             _discovered_rooms[host_ip] = {
                                 "room_code": raw_code,
                                 "players": int(msg.get("players", 0) or 0),
                                 "name": raw_name,
                                 "ts": time.time(),
                             }
-                            _log('discovered room at {}: {} ({} players) code={}'.format(
-                                host_ip, msg.get("name", "?"), msg.get("players", 0),
-                                msg.get("room_code", "")))
+                            # 12-06: no room code in the log (it went to the live log), and only when the
+                            # room is new or changed - it was logged twice every 5 s (158 lines a session)
+                            if (prev is None or prev.get("players") != _discovered_rooms[host_ip]["players"]
+                                    or prev.get("room_code") != raw_code):
+                                _log('discovered room at {}: {} ({} players)'.format(
+                                    host_ip, raw_name, _discovered_rooms[host_ip]["players"]))
                     except Exception:
                         pass
                 except socket.timeout:

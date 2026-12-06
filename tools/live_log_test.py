@@ -169,6 +169,8 @@ try:
     check("backlog range: from where we got to", L.backlog_range(300, 900) == (300, 900))
     check("backlog range: log cleared since", L.backlog_range(5000, 900) == (0, 900))
     check("batch by bytes", L.take_batch(["x" * 1000] * 800, 800, 10000) == 9 and L.take_batch(["y" * 99999], 800, 10) == 1)
+    check("LAN room code removed", L.redact("discovered room at 192.168.1.2: PC (2 players) code=Q8KT4L") ==
+          "discovered room at 192.168.1.2: PC (2 players) code=<room>" and L.redact("exit code 0") == "exit code 0")
     check("redact pure", L.redact("C:/Users/bob/x ab-0123456789abcdef", ["ZZZZ"]) == "C:/Users/<user>/x <token>")
     check("role", L.role_of({"mode": "join"}) == "guest" and L.role_of({}) == "solo")
 finally:

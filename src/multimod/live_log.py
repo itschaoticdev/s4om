@@ -49,6 +49,7 @@ CFG_PATH = _userdir.sims_path("Mods", "mp_launcher_config.json")
 STATE_NAME = "mp_live_log_state.json"    # next to mp_debug.log: how far the log has been sent / skipped
 
 _TOKEN_RE = re.compile(r"\b[a-z0-9]{2,20}-[0-9a-f]{16}\b")
+_CODE_RE = re.compile(r"(\bcode[=:] ?)[A-Z0-9]{6}\b")     # 12-06: older builds logged "code=Q8KT4L" (LAN rooms)
 _USER_RE = re.compile(r"([A-Za-z]:[\\/]+Users[\\/]+)[^\\/\r\n\"']+", re.I)
 
 
@@ -59,6 +60,7 @@ def redact(line, secrets=()):
         if s and len(s) >= 4:
             line = line.replace(s, "<removed>")
     line = _TOKEN_RE.sub("<token>", line)
+    line = _CODE_RE.sub(r"\1<room>", line)
     line = _USER_RE.sub(r"\1<user>", line)
     return line[:MAX_LINE]
 
