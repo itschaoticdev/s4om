@@ -175,6 +175,12 @@ def tick():
     if network._is_host or network._client_socket is None:
         _joined_at = None
         return
+    # 12-06: between lots (after a teardown, before the next load) every tick failed ('NoneType' ...
+    # 'client_manager', live log). Wait for the lot, and start the grace period again after each load so
+    # NPCs the host has not reported yet on the new lot are not removed straight away.
+    if not network.zone_ready():
+        _joined_at = None
+        return
     if _joined_at is None:
         _joined_at = now
     if now - _last_tick < 3.0:

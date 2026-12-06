@@ -94,6 +94,19 @@ N._incoming_queue.put(({"type": "sim_pos", "n": 3}, None))
 N._process_incoming()
 check("in the lot: applied at once", calls[-1] == ("pos", 3))
 
+# npc_sync.tick on a joiner between lots: no error, and the grace period starts again after the load
+from multimod import npc_sync  # noqa: E402
+was_host, was_sock = N._is_host, N._client_socket
+N._is_host, N._client_socket = False, object()
+npc_sync._joined_at, npc_sync._last_tick = 123.0, 0.0
+zone["z"] = None
+del logs[:]
+npc_sync.tick()
+check("npc tick between lots: nothing done, grace reset", npc_sync._joined_at is None
+      and not any("npc_sync tick error" in l for l in logs))
+N._is_host, N._client_socket = was_host, was_sock
+zone["z"] = Zone(True)
+
 # a pop-up asked for at the main menu is kept for later, not lost
 cm_old = getattr(svc, "client_manager", None)
 
