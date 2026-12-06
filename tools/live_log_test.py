@@ -49,7 +49,16 @@ try:
     clock = [1000.0]
     sh = L.Shipper(log_path=log, cfg_path=cfgp, sims_dir=d, post=post, now=lambda: clock[0])
     sh.started = time.time() - 5
-    check("nothing to send at start (old lines skipped)", sh.tick() == 0 and not sent)
+    n0 = sh.tick()
+    first = sent[-1][2]["lines"] if sent else []
+    check("first run: earlier lines sent once, marked", n0 == 3 and first[1] == "[earlier] [10:00:00] old session line"
+          and first[0].startswith("[earlier] ---- 1 lines") and first[2].startswith("[earlier] ---- end"))
+    check("state saved after the backlog", json.load(open(os.path.join(d, "mp_live_log_state.json")))["sent_to"]
+          == os.path.getsize(log))
+    before0 = len(sent)
+    check("nothing more to send", sh.tick() == 0 and len(sent) == before0)
+    shx = L.Shipper(log_path=log, cfg_path=cfgp, sims_dir=d, post=post, now=lambda: clock[0])
+    check("next start: nothing earlier left to send", shx.tick() == 0 and len(sent) == before0)
 
     with open(log, "a", encoding="utf-8") as f:
         f.write("[10:01:00] joined room GN7RPT with kody-6e6f04b528ad159f\n")
@@ -77,6 +86,7 @@ try:
     check("falls back to http with Host header", sent[-1][0] == "http" and sent[-1][1] == "s4om.gg")
     check("https given up once SSL is missing", sh.https_broken and sh.transport == "http")
     sh2 = L.Shipper(log_path=log, cfg_path=cfgp, sims_dir=d, post=post, now=lambda: clock[0])
+    sh2.backlog = []
     mode["https"] = "down"
     with open(log, "a", encoding="utf-8") as f:
         f.write("[10:02:09] net blip\n")
@@ -137,6 +147,13 @@ try:
     with open(log, "a", encoding="utf-8") as f:
         f.write("[10:04:00] private\n")
     check("live_log false sends nothing", sh.tick() is None and len(sent) == before)
+    sh3 = L.Shipper(log_path=log, cfg_path=cfgp, sims_dir=d, post=post, now=lambda: clock[0])
+    cfg["live_log"] = True
+    with open(cfgp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f)
+    sh3.tick()
+    check("lines written while off are never sent later",
+          not any("private" in l for _, _, b in sent for l in b["lines"]))
 
     # Queue cap.
     cfg["live_log"] = True
@@ -148,6 +165,10 @@ try:
     sh.tick()
     check("queue capped, dropped counted", len(sh.queue) == L.MAX_QUEUE and sh.dropped >= 50)
 
+    check("backlog range: first run = last 1 MB", L.backlog_range(None, 5 * 1024 * 1024) == (4 * 1024 * 1024, 5 * 1024 * 1024))
+    check("backlog range: from where we got to", L.backlog_range(300, 900) == (300, 900))
+    check("backlog range: log cleared since", L.backlog_range(5000, 900) == (0, 900))
+    check("batch by bytes", L.take_batch(["x" * 1000] * 800, 800, 10000) == 9 and L.take_batch(["y" * 99999], 800, 10) == 1)
     check("redact pure", L.redact("C:/Users/bob/x ab-0123456789abcdef", ["ZZZZ"]) == "C:/Users/<user>/x <token>")
     check("role", L.role_of({"mode": "join"}) == "guest" and L.role_of({}) == "solo")
 finally:

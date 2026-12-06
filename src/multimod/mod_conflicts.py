@@ -5,6 +5,8 @@ scripts folder in Mods). Two multiplayer mods hook the same game functions; her 
 ended abruptly twice. The launcher only removes the old Sims4Multiplayer.ts4script, so a
 folder (or a renamed copy) was never noticed. On load: look through Mods (two levels deep),
 log what was found, and tell the player once in-game.
+12-06: the check runs at the main menu, where a pop-up can't be shown (the game has no zone yet), so the
+warning never appeared. It is shown when the player is first in a lot (network calls on_lot()).
 """
 import os
 import re
@@ -17,6 +19,8 @@ from multimod import userdir as _userdir
 OTHER_MP = ("sims4multiplayer", "sims4mp", "s4mp", "simsmultiplayer", "ts4multiplayer")
 MAX_ENTRIES = 20000     # stop looking after this many entries (huge CC folders)
 MAX_DEPTH = 2           # Mods\a\b
+_found = []
+_told = [False]
 
 
 def _stem(name):
@@ -68,12 +72,22 @@ def check():
     except Exception as e:
         network._log("mod check error: {}".format(e))
         return []
+    _found[:] = found
     if found:
         network._log("mod check: another multiplayer mod is installed next to S4OM: {}".format(", ".join(found[:5])))
-        network._notify("S4OM: another multiplayer mod is installed ({}). Two multiplayer mods fight over the same "
-                        "game functions and can end your game - remove it from your Mods folder.".format(
-                            "Mods\\" + found[0]))
     return found
+
+
+def message(found):
+    return ("S4OM: another multiplayer mod is installed ({}). Two multiplayer mods fight over the same "
+            "game functions and can end your game - remove it from your Mods folder.".format("Mods\\" + found[0]))
+
+
+def on_lot():
+    """First time in a lot this game: show the warning (once)."""
+    if _found and not _told[0]:
+        _told[0] = True
+        network._notify(message(_found))
 
 
 check()

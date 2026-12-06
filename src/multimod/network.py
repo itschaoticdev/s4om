@@ -114,6 +114,16 @@ MAX_INCOMING_QUEUE = 4096
 # 一次性排空全部；对端突发 4096 条时这一 tick 会卡游戏帧（真实游戏引擎的
 # fixed budget 模式：每 tick 固定工作量，余量顺延下一 tick）。
 MAX_MSGS_PER_TICK = 200
+# 12-06: messages that need a loaded lot. A guest still loading the host's lot got 600+ a minute and
+# every one failed ('NoneType' ... 'sim_info_manager'; live log moomi 06:53). Streams repeat every few
+# seconds, so they are skipped while loading; one-off changes wait and run once the lot is up.
+ZONE_STREAM_TYPES = frozenset(("sim_pos", "sim_state", "mood", "activity", "interaction", "clock",
+                               "money_sync", "stats_sync", "state_check"))
+ZONE_EVENT_TYPES = frozenset(("object_state", "sim_look", "inventory", "relationship", "world_state",
+                              "event_start", "event_end", "object_pos", "object_new", "object_del", "npc_data"))
+MAX_LOT_HELD = 3000
+_lot_held = []             # (msg, sender_pid) waiting for the lot
+_lot_held_stats = [0, 0]   # held, skipped - this loading
 
 # v9.23: 周期性状态刷新（研究: authoritative periodic snapshot / eventual
 # consistency——OneUptime 游戏状态同步 + GamedevSE full-vs-delta 讨论）。
@@ -431,7 +441,10 @@ def _notify_now(text):
     """游戏内弹通知（S4MP 同款: sim_info + distributor 直发）"""
     try:
         import services
-        cm = services.client_manager()
+        try:
+            cm = services.client_manager()
+        except Exception:       # 12-06: raises at the main menu (no zone) - the text was lost ("notify failed")
+            cm = None
         client = cm.get_first_client() if cm is not None else None
         if client is None or client.active_sim_info is None:
             _queue_notify(text)
@@ -462,12 +475,66 @@ def _notify_now(text):
         _log("notify failed: {}".format(e))
 
 
+def zone_ready():
+    """True once the lot is running (False at the main menu and while a lot loads). Builds / test fakes
+    without services.current_zone count as ready, so nothing is held back there."""
+    try:
+        import services
+    except Exception:
+        return True
+    cz = getattr(services, "current_zone", None)
+    if cz is None or not callable(cz):
+        return True
+    try:
+        z = cz()
+    except Exception:
+        return False
+    if z is None:
+        return False
+    r = getattr(z, "is_zone_running", None)
+    if r is None:
+        return True
+    try:
+        return bool(r() if callable(r) else r)
+    except Exception:
+        return True
+
+
+def hold_message(held, stats, item, mtype, max_held=MAX_LOT_HELD):
+    """Pure (tested). Keeps a one-off change for later, counts a skipped stream message. -> first of this loading?"""
+    first = stats[0] + stats[1] == 0
+    if mtype in ZONE_STREAM_TYPES:
+        stats[1] += 1
+    else:
+        held.append(item)
+        stats[0] += 1
+        if len(held) > max_held:
+            del held[:len(held) - max_held]
+            stats[1] += 1
+    return first
+
+
+def _release_held():
+    items = _lot_held[:]
+    del _lot_held[:]
+    skipped = _lot_held_stats[1]
+    _lot_held_stats[0] = _lot_held_stats[1] = 0
+    for it in items:
+        if _incoming_queue.qsize() >= MAX_INCOMING_QUEUE:
+            break
+        _incoming_queue.put(it)
+    _log("lot loaded: {} world updates that came while loading applied now ({} position/state updates skipped)".format(
+        len(items), skipped))
+
+
 def _process_incoming():
     """处理收到的消息（游戏主线程调用）
 
     v9.23: 每 tick 最多处理 MAX_MSGS_PER_TICK 条——防突发洪泛卡死游戏帧，
     余量顺延下一 tick（500ms 后），队列上限 4096 仍兜底内存。
     """
+    if (_lot_held or _lot_held_stats[1]) and zone_ready():
+        _release_held()
     for _ in range(MAX_MSGS_PER_TICK):
         try:
             item = _incoming_queue.get_nowait()
@@ -523,6 +590,10 @@ def _process_incoming():
                         dialog_router.note_owner(data.get("sim_id"), sender_pid)
                     except Exception:
                         pass
+            if (mtype in ZONE_STREAM_TYPES or mtype in ZONE_EVENT_TYPES) and not zone_ready():
+                if hold_message(_lot_held, _lot_held_stats, (data, sender_pid), mtype):
+                    _log("lot not loaded yet: world updates wait until it is (positions and states are skipped, they repeat)")
+                continue
             if mtype == "byos_import" and sender_pid in (None, 0):
                 try:
                     from multimod import byos
@@ -1325,6 +1396,11 @@ def _check_lot_status():
             # 没人记得输 → 到达确认流程形同虚设）。非旅行时的进图仍走原逻辑。
             if in_lot:
                 _flush_pending_notifs()
+                try:
+                    from multimod import mod_conflicts
+                    mod_conflicts.on_lot()
+                except Exception as e:
+                    _log("mod check notify error: {}".format(e))
                 try:
                     from multimod import lobby
                     lobby.auto_report_arrival()

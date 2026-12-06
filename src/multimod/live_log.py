@@ -11,6 +11,12 @@ POST https://s4om.gg/api/live a batch every ~3 s:
 If the game's Python can't do HTTPS, it falls back to plain HTTP straight to the S4OM box
 (relay.s4om.gg, Host: s4om.gg). Stops itself after 5 MB in one session.
 
+12-06: earlier sessions too. mp_debug.log keeps every session, but only this session's lines were sent,
+so a game that ended before its lines went out, and every session from before the live log, never
+reached us. At start, the part of the log not sent yet (from where mp_live_log_state.json says we got
+to, at most the last 1 MB) goes first, each line marked "[earlier] ". Lines written while "live_log"
+was false are read and dropped, never sent later (before, turning it back on sent them).
+
 No game imports: it runs before the rest of the mod loads and only reads files.
 """
 import json
@@ -34,9 +40,13 @@ MAX_LINE = 2000
 SESSION_CAP = 5 * 1024 * 1024
 EXC_MAX_LINES = 400         # per lastException file
 PREV_WINDOW = 15 * 60       # error/crash files this recent at start = how the previous session ended
+BACKLOG_MAX = 1024 * 1024   # earlier, not yet sent part of mp_debug.log sent at start (at most)
+BATCH_BYTES = 600 * 1024    # the server takes 1 MB a request
+EARLIER = "[earlier] "
 
 LOG_PATH = _userdir.sims_path("Mods", "mp_debug.log")
 CFG_PATH = _userdir.sims_path("Mods", "mp_launcher_config.json")
+STATE_NAME = "mp_live_log_state.json"    # next to mp_debug.log: how far the log has been sent / skipped
 
 _TOKEN_RE = re.compile(r"\b[a-z0-9]{2,20}-[0-9a-f]{16}\b")
 _USER_RE = re.compile(r"([A-Za-z]:[\\/]+Users[\\/]+)[^\\/\r\n\"']+", re.I)
@@ -76,12 +86,32 @@ def enabled(cfg):
     return (cfg or {}).get("live_log", True) is not False
 
 
+def backlog_range(sent_to, size_at_start, max_bytes=BACKLOG_MAX):
+    """Pure (tested). Byte range of mp_debug.log not sent yet. sent_to None = no state yet (first run);
+    a sent_to past the start size = the log was cleared since."""
+    lo = 0 if sent_to is None or sent_to > size_at_start else sent_to
+    return max(lo, size_at_start - max_bytes), size_at_start
+
+
+def take_batch(lines, max_lines, max_bytes=BATCH_BYTES):
+    """Pure (tested). How many lines from the front fit in one request (at least one)."""
+    n, size = 0, 0
+    for l in lines[:max_lines]:
+        size += len(l.encode("utf-8")) + 4
+        if n and size > max_bytes:
+            break
+        n += 1
+    return n
+
+
 class Shipper:
     """Reads new log lines and sends them. All state on one thread (its own)."""
 
-    def __init__(self, log_path=LOG_PATH, cfg_path=CFG_PATH, sims_dir=None, post=None, now=time.time):
+    def __init__(self, log_path=LOG_PATH, cfg_path=CFG_PATH, sims_dir=None, post=None, now=time.time,
+                 state_path=None):
         self.log_path = log_path
         self.cfg_path = cfg_path
+        self.state_path = state_path or os.path.join(os.path.dirname(log_path), STATE_NAME)
         self.sims_dir = sims_dir if sims_dir is not None else _userdir.SIMS_DIR
         self.session = uuid.uuid4().hex
         self.started = now()
@@ -90,6 +120,8 @@ class Shipper:
             self.offset = os.path.getsize(log_path)
         except OSError:
             self.offset = 0
+        self.start_size = self.offset
+        self.backlog = None        # earlier lines, loaded on the first tick that is allowed to send
         self.rest = b""
         self.queue = []
         self.dropped = 0
@@ -126,6 +158,44 @@ class Shipper:
         self.offset += len(buf)
         lines, self.rest = split_new(self.rest + buf)
         return lines
+
+    def load_state(self):
+        try:
+            with open(self.state_path, "r", encoding="utf-8") as f:
+                v = json.load(f).get("sent_to")
+            return int(v) if v is not None else None
+        except Exception:
+            return None
+
+    def save_state(self, sent_to):
+        try:
+            tmp = self.state_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"sent_to": int(sent_to), "at": int(time.time())}, f)
+            os.replace(tmp, self.state_path)
+        except Exception:
+            pass
+
+    def read_backlog(self, secrets=()):
+        """The earlier, not yet sent part of the log, each line marked [earlier]."""
+        lo, hi = backlog_range(self.load_state(), self.start_size)
+        if hi <= lo:
+            return []
+        try:
+            with open(self.log_path, "rb") as f:
+                f.seek(lo)
+                buf = f.read(hi - lo)
+        except OSError:
+            return []
+        lines, _ = split_new(buf if buf.endswith(b"\n") else buf + b"\n")
+        if lo > 0 and lines:
+            lines = lines[1:]          # cut in the middle of a line
+        lines = [l for l in lines if l.strip()]
+        if not lines:
+            return []
+        head = "{}---- {} lines from before this session (earlier sessions in mp_debug.log not sent yet) ----".format(
+            EARLIER, len(lines))
+        return [head] + [EARLIER + redact(l, secrets) for l in lines] + [EARLIER + "---- end of earlier lines ----"]
 
     def read_exceptions(self):
         """lastException / lastUIException / lastCrash *.txt written since this session started, and
@@ -208,17 +278,23 @@ class Shipper:
         cfg = self.cfg()
         if not enabled(cfg):
             self.queue.clear()
+            self.read_log()                 # read and dropped: never sent later
+            self.backlog = []
+            self.save_state(self.offset)
             return None
         secrets = secrets_of(cfg)
+        if self.backlog is None:
+            self.backlog = self.read_backlog(secrets)
         new = [redact(l, secrets) for l in self.read_log()] + [redact(l, secrets) for l in self.read_exceptions()]
         self.queue += new
         if len(self.queue) > MAX_QUEUE:
             cut = len(self.queue) - MAX_QUEUE
             del self.queue[:cut]
             self.dropped += cut
-        if not self.queue or self.now() < self.next_try:
+        src = self.backlog if self.backlog else self.queue
+        if not src or self.now() < self.next_try:
             return 0
-        batch = self.queue[:MAX_BATCH]
+        batch = src[:take_batch(src, MAX_BATCH)]
         was = self.transport
         try:
             n, refused = self.send(list(batch), cfg)
@@ -227,7 +303,9 @@ class Shipper:
             self.next_try = self.now() + min(60, INTERVAL * (2 ** min(self.fail_streak, 5)))
             return 0
         self.fail_streak = 0
-        del self.queue[:len(batch)]
+        del src[:len(batch)]
+        if not self.backlog and not self.queue and not self.rest:
+            self.save_state(self.offset)    # everything read so far is sent
         self.sent_bytes += n
         if was != self.transport:
             _log_line("S4OM live log: sending over {}".format(self.transport))
@@ -278,8 +356,9 @@ def start(version="?"):
 
         threading.Thread(target=run, name="s4om-live-log", daemon=True).start()
         on = enabled(sh.cfg())
-        _log_line("S4OM live log: {} - this session's log goes to S4OM support (session {}; room codes and "
-                  "tokens removed; \"live_log\": false in mp_launcher_config.json turns it off)".format(
+        _log_line("S4OM live log: {} - this session's log (and earlier lines of it not sent yet) goes to S4OM "
+                  "support (session {}; room codes and tokens removed; \"live_log\": false in "
+                  "mp_launcher_config.json turns it off)".format(
                       "ON" if on else "OFF", sh.session[:8]))
     except Exception as e:
         _log_line("S4OM live log could not start: {}".format(e))

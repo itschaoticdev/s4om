@@ -30,6 +30,7 @@ S4OM_SOURCE = "S4OM mirror"
 
 _last_sent = 0.0
 _node_map = {}             # host drama uid -> our uid
+_drama_failed = set()      # host drama uids that could not be scheduled here (not retried)
 _events_out = {}           # our situation id -> broadcast id (events we started)
 _events_in = {}            # (origin pid, origin situation id) -> our mirrored situation id
 _mirroring = False
@@ -142,6 +143,8 @@ def tick(now=None):
     now = now or time.time()
     if now - _last_sent < SEND_EVERY:
         return
+    if not network.zone_ready():        # 12-06: leaving / loading a lot - every read failed ('NoneType')
+        return
     _last_sent = now
     msg = {"type": "world_state", "ts": now}
     for key, reader in (("drama", read_drama), ("civic", read_civic), ("business", read_business),
@@ -230,6 +233,8 @@ def _apply_drama(nodes):
     now = services.time_service().sim_now
     made = 0
     for n in to_schedule:
+        if n["uid"] in _drama_failed:
+            continue
         node_type = types.get(n["guid"])
         receiver = sims.get(n["receiver"]) if n["receiver"] else None
         if node_type is None or (n["time"] and DateAndTime(n["time"]) < now):
@@ -246,7 +251,10 @@ def _apply_drama(nodes):
                 _node_map[n["uid"]] = uid
                 made += 1
         except Exception as e:
-            network._log("world_sync: schedule {} failed: {}".format(n["guid"], e))
+            # 12-06: some calendar events can't be made here (moomi: 'display_icon', 36 times - the same node
+            # was tried again with every host update). Tried once.
+            _drama_failed.add(n["uid"])
+            network._log("world_sync: schedule {} failed (not tried again): {}".format(n["guid"], e))
     if made or to_cancel:
         network._log("world_sync: calendar +{} -{}".format(made, len(to_cancel)))
 
