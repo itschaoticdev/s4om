@@ -1402,6 +1402,11 @@ def _check_lot_status():
                 except Exception as e:
                     _log("mod check notify error: {}".format(e))
                 try:
+                    from multimod import update_check
+                    update_check.on_lot(_notify)
+                except Exception as e:
+                    _log("update check notify error: {}".format(e))
+                try:
                     from multimod import lobby
                     lobby.auto_report_arrival()
                 except Exception as e:
@@ -2480,13 +2485,14 @@ def mp_join(host=None, port=None, _connection=None):
 
 def _join_via_relay(code):
     """Point the client at the relay for this room code and start connecting."""
-    global _network_thread, _is_host, _relay_join
+    global _network_thread, _is_host, _relay_join, _want_session
     rc = _relay_cfg()
     if rc is None:
         return False, "no relay configured"
     code = str(code).strip().upper()
     _relay_join = (rc[0], rc[1], rc[2], code)
     _is_host = False
+    _want_session = True    # 12-06: mp_join_code never set it -> the watchdog never reconnected after a drop
     try:
         from multimod import clock_sync
         clock_sync.set_host_flag(False)

@@ -23,6 +23,9 @@ for n in ("sims4multiplayer", "Sims4Multiplayer.ts4script", "S4MP", "sims4_multi
     t("flags " + n, mc.is_other_mp(n))
 for n in ("S4OM.ts4script", "multimod", "mp_cmd.json", "MCCC", "s4mpack_hair", "TwistedMexi_BetterExceptions.ts4script", "mp_debug.log"):
     t("ignores " + n, not mc.is_other_mp(n))
+for n in ("Sims4Multiplayer.ts4script.disabled", "S4MP.ts4script.s4om-off"):
+    t("ignores disabled file " + n, not mc.is_other_mp(n))
+t("still flags a renamed FOLDER (game loads scripts inside it)", mc.is_other_mp("sims4multiplayer.bak", True))
 mods = os.path.join(tmp, "Mods")
 os.makedirs(os.path.join(mods, "sims4multiplayer", "lib", "google"))
 os.makedirs(os.path.join(mods, "CC", "Hair"))

@@ -58,6 +58,11 @@ except Exception as _e:
 _log("=== S4OM mod loaded (SimSync v9.21 base) ===")
 _log("S4OM build: {}".format(_BUILD))
 _log("S4OM folder: {}".format(_userdir.SIMS_DIR))
+try:
+    from multimod import update_check as _update_check   # no-launcher players: warn when out of date
+    _update_check.start(_BUILD, _log)
+except Exception as _e:
+    _log("update check not started: {}".format(_e))
 
 # 引入多模块
 from multimod import network  # noqa: F401

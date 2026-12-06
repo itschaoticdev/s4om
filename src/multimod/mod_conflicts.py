@@ -32,8 +32,15 @@ def _stem(name):
     return re.sub(r"[^a-z0-9]", "", base.lower())
 
 
-def is_other_mp(name):
-    """Pure (tested): True for a file / folder name that is another multiplayer mod."""
+DISABLED_EXT = (".disabled", ".s4om-off", ".off", ".bak")   # the game never loads these
+
+
+def is_other_mp(name, is_dir=False):
+    """Pure (tested): True for a file / folder name that is another multiplayer mod.
+    12-06: "Sims4Multiplayer.ts4script.disabled" (the launcher's own rename) was flagged too. Only
+    files: the game still loads the scripts inside a renamed folder."""
+    if not is_dir and name.lower().endswith(DISABLED_EXT):
+        return False
     s = _stem(name)
     if not s or s.startswith("s4om"):
         return False
@@ -49,7 +56,7 @@ def find(mods_dir, max_entries=MAX_ENTRIES, max_depth=MAX_DEPTH):
         keep = []
         for d in dirs:
             seen += 1
-            if is_other_mp(d):
+            if is_other_mp(d, True):
                 found.append(os.path.relpath(os.path.join(here, d), mods_dir))
             elif depth + 1 < max_depth:
                 keep.append(d)
