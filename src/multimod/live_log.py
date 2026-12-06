@@ -33,6 +33,7 @@ MAX_BATCH = 800
 MAX_LINE = 2000
 SESSION_CAP = 5 * 1024 * 1024
 EXC_MAX_LINES = 400         # per lastException file
+PREV_WINDOW = 15 * 60       # error/crash files this recent at start = how the previous session ended
 
 LOG_PATH = _userdir.sims_path("Mods", "mp_debug.log")
 CFG_PATH = _userdir.sims_path("Mods", "mp_launcher_config.json")
@@ -127,7 +128,9 @@ class Shipper:
         return lines
 
     def read_exceptions(self):
-        """lastException*.txt / lastUIException*.txt written since this session started."""
+        """lastException / lastUIException / lastCrash *.txt written since this session started, and
+        those written in the PREV_WINDOW before it: a crash ends the game before its own live log can send
+        the file, so the next start sends it (12-06: a host's game ended twice with nothing in its log)."""
         out = []
         try:
             names = os.listdir(self.sims_dir)
@@ -135,14 +138,14 @@ class Shipper:
             return out
         for n in sorted(names):
             low = n.lower()
-            if not (low.startswith("lastexception") or low.startswith("lastuiexception")) or not low.endswith(".txt"):
+            if not low.startswith(("lastexception", "lastuiexception", "lastcrash")) or not low.endswith(".txt"):
                 continue
             p = os.path.join(self.sims_dir, n)
             try:
                 m = os.path.getmtime(p)
             except OSError:
                 continue
-            if m < self.started or self.seen_exc.get(n) == m:
+            if m < self.started - PREV_WINDOW or self.seen_exc.get(n) == m:
                 continue
             self.seen_exc[n] = m
             try:
@@ -151,7 +154,10 @@ class Shipper:
             except OSError:
                 continue
             body = [l for l in text.splitlines() if l.strip()]
-            out.append("[{}] [lastException] the game wrote {} ({} lines)".format(time.strftime("%H:%M:%S"), n, len(body)))
+            out.append("[{}] [lastException] the game wrote {} ({} lines){}".format(
+                time.strftime("%H:%M:%S"), n, len(body),
+                ", {} min before this session started (how the last one ended)".format(
+                    max(1, int((self.started - m) / 60))) if m < self.started else ""))
             out += ["[lastException] " + l for l in body[:EXC_MAX_LINES]]
             if len(body) > EXC_MAX_LINES:
                 out.append("[lastException] ... {} more lines".format(len(body) - EXC_MAX_LINES))

@@ -111,6 +111,25 @@ try:
     sh.tick()
     check("same lastException not sent twice", len(sent) == before)
 
+    # A crash / error file from just before this session (the last game's end) is sent once;
+    # an old one is not.
+    recent = os.path.join(d, "lastCrash_2026.txt")
+    with open(recent, "w", encoding="utf-8") as f:
+        f.write("<crash>\nAccess violation\n</crash>\n")
+    os.utime(recent, (sh.started - 120, sh.started - 120))
+    old = os.path.join(d, "lastException_old.txt")
+    with open(old, "w", encoding="utf-8") as f:
+        f.write("<report>\nold one\n</report>\n")
+    os.utime(old, (sh.started - 3 * 3600, sh.started - 3 * 3600))
+    clock[0] += 120
+    sh.tick()
+    lines = sent[-1][2]["lines"]
+    check("previous session's lastCrash sent, marked as before",
+          any("the game wrote lastCrash_2026.txt" in l and "before this session started" in l for l in lines)
+          and "[lastException] Access violation" in lines)
+    check("an old lastException is not sent", not any("old one" in l for l in lines))
+    before = len(sent)
+
     # Turned off in the launcher config.
     cfg["live_log"] = False
     with open(cfgp, "w", encoding="utf-8") as f:
