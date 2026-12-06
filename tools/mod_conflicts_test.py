@@ -1,0 +1,37 @@
+# 12-06: other-multiplayer-mod detection (pure parts + a temp Mods folder).
+import os, sys, tempfile, types
+sys.modules["multimod"] = types.ModuleType("multimod")
+logs, notes = [], []
+net = types.ModuleType("multimod.network"); net._log = logs.append; net._notify = notes.append
+tmp = tempfile.mkdtemp()
+ud = types.ModuleType("multimod.userdir"); ud.sims_path = lambda *a: os.path.join(tmp, *a)
+sys.modules["multimod.network"] = net; sys.modules["multimod.userdir"] = ud
+sys.modules["multimod"].network = net; sys.modules["multimod"].userdir = ud
+import importlib.util
+here = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("multimod.mod_conflicts", os.path.join(here, "..", "src", "multimod", "mod_conflicts.py"))
+mc = importlib.util.module_from_spec(spec); spec.loader.exec_module(mc)   # runs check() on an empty dir
+
+ok = 0
+def t(name, cond):
+    global ok
+    print(("PASS " if cond else "FAIL ") + name); ok += bool(cond)
+    if not cond: sys.exit(1)
+
+t("no Mods folder -> nothing, no notice", not notes)
+for n in ("sims4multiplayer", "Sims4Multiplayer.ts4script", "S4MP", "sims4_multiplayer", "Sims4Multiplayer-v2.zip"):
+    t("flags " + n, mc.is_other_mp(n))
+for n in ("S4OM.ts4script", "multimod", "mp_cmd.json", "MCCC", "s4mpack_hair", "TwistedMexi_BetterExceptions.ts4script", "mp_debug.log"):
+    t("ignores " + n, not mc.is_other_mp(n))
+mods = os.path.join(tmp, "Mods")
+os.makedirs(os.path.join(mods, "sims4multiplayer", "lib", "google"))
+os.makedirs(os.path.join(mods, "CC", "Hair"))
+open(os.path.join(mods, "S4OM.ts4script"), "w").close()
+open(os.path.join(mods, "CC", "S4MP.ts4script"), "w").close()
+open(os.path.join(mods, "CC", "Hair", "sims4multiplayer.package"), "w").close()   # 3 levels deep: not looked at
+found = sorted(mc.find(mods))
+t("finds folder + file 2 deep, not 3 deep, not inside a found folder: %s" % found,
+  found == sorted(["sims4multiplayer", os.path.join("CC", "S4MP.ts4script")]))
+got = mc.check()
+t("check notifies once and logs", len(notes) == 1 and "Mods\\" in notes[0] and any("another multiplayer mod" in l for l in logs))
+print("%d/%d passed" % (ok, ok))

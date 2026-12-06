@@ -74,6 +74,7 @@ from multimod import online_setup  # noqa: F401  # fork: mp_online / mp_host_onl
 from multimod import world_sync  # noqa: F401  # fork: calendar, holidays, action plans, businesses, events
 from multimod import session_tweaks  # noqa: F401  # fork: no joiner autosave, keep own Sim after travel
 from multimod import selfcheck  # noqa: F401  # fork: game API self-check + mp_diag
+from multimod import mod_conflicts  # noqa: F401  # warn when another multiplayer mod is installed
 from multimod import save_index  # noqa: F401  # fork: save names for the launcher picker
 from multimod import native  # noqa: F401  # fork: native bridge probe (live build / auto-load prep), mp_native
 from multimod import autoload  # noqa: F401  # fork: open the session save automatically at the main menu
