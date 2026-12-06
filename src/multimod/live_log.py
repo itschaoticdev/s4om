@@ -261,6 +261,8 @@ def start(version="?"):
     global _shipper
     if _shipper is not None or os.environ.get("S4OM_LIVE_LOG") == "0":   # tests set it
         return _shipper
+    if str(version) == "source tree" and os.environ.get("S4OM_LIVE_LOG") != "1":
+        return _shipper     # 12-06: our test rigs run from the source tree and were uploading sessions
     try:
         sh = Shipper()
         sh.version = str(version)[:60]

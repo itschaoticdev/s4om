@@ -62,6 +62,14 @@ def reported(sim_id, pos, zone=None):
     this lot" and the joiner's Sim was simply missing at home. Same spawn, joiner -> host."""
     sid = int(sim_id)
     now = time.time()
+    # 12-06: while this PC's lot is still loading there is no zone yet: every report for a Sim
+    # logged "'NoneType' object has no attribute 'sim_info_manager'" (dozens per join). Wait.
+    try:
+        import services
+        if services.current_zone() is None:
+            return
+    except Exception:
+        return
     if network._is_host:
         if not zone:
             return

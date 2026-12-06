@@ -417,6 +417,9 @@ def on_state_check(data, local=None):
     return fixed
 
 
+_loading_skips = 0
+
+
 def on_obj_list(data, local=None, apply=None):
     """Host's object list arrived: move every shared object that's out of place."""
     global _reported_missing
@@ -424,6 +427,15 @@ def on_obj_list(data, local=None, apply=None):
         return 0
     host = {o[0]: o for o in (data.get("objs") or [])[:MAX_OBJECTS] if isinstance(o, list) and len(o) == 5}
     mine = {o[0]: o for o in (local if local is not None else collect_objects())}
+    # 12-06: a joiner whose lot was still loading got the host's list, saw 0 objects here, logged
+    # "N only at the host" and then backed off for 10 minutes - so the real check never ran. Skip
+    # it while loading; the state check asks for the list again once the lot is up.
+    if local is None and host and not mine:
+        global _loading_skips
+        _loading_skips += 1
+        if _loading_skips in (1, 10, 100):
+            network._log("desync: host's object list came while this lot is still loading - checked again once it's loaded")
+        return 0
     if apply is None:
         from multimod import buy_sync
         apply = buy_sync.process_message
