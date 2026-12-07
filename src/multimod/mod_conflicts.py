@@ -7,6 +7,9 @@ folder (or a renamed copy) was never noticed. On load: look through Mods (two le
 log what was found, and tell the player once in-game.
 12-06: the check runs at the main menu, where a pop-up can't be shown (the game has no zone yet), so the
 warning never appeared. It is shown when the player is first in a lot (network calls on_lot()).
+12-06 (0.7.6.2): four players in one evening still had the folder - they start the game without the
+launcher, which is what moves it. The mod now moves it too, to the "S4OM disabled mods" folder next to Mods (the same
+place as the launcher; nothing is deleted), so the next start is clean.
 """
 import os
 import re
@@ -19,7 +22,9 @@ from multimod import userdir as _userdir
 OTHER_MP = ("sims4multiplayer", "sims4mp", "s4mp", "simsmultiplayer", "ts4multiplayer")
 MAX_ENTRIES = 20000     # stop looking after this many entries (huge CC folders)
 MAX_DEPTH = 2           # Mods\a\b
+DISABLED_DIR = "S4OM disabled mods"   # = launcher's DISABLED_DIR
 _found = []
+_moved = []
 _told = [False]
 
 
@@ -82,10 +87,38 @@ def check():
     _found[:] = found
     if found:
         network._log("mod check: another multiplayer mod is installed next to S4OM: {}".format(", ".join(found[:5])))
+        _moved[:] = move_out(mods, _userdir.sims_path(DISABLED_DIR), found)
+        if _moved:
+            network._log("mod check: moved out of Mods to {} (the game has them loaded until it is restarted): {}".format(
+                DISABLED_DIR, ", ".join(_moved[:5])))
     return found
 
 
-def message(found):
+def move_out(mods_dir, dest, found):
+    """Move the found entries (paths relative to Mods) into dest; nothing is deleted. A file the game
+    holds open stays (the warning still tells the player). Returns the paths moved."""
+    moved = []
+    for rel in found:
+        src = os.path.join(mods_dir, rel)
+        try:
+            os.makedirs(dest, exist_ok=True)
+            name = os.path.basename(rel)
+            target, n = os.path.join(dest, name), 1
+            while os.path.exists(target):
+                n += 1
+                target = os.path.join(dest, "{} ({})".format(name, n))
+            os.rename(src, target)   # same drive; all or nothing (no half-copied folder)
+            moved.append(rel)
+        except Exception as e:
+            network._log("mod check: could not move {}: {}".format(rel, e))
+    return moved
+
+
+def message(found, moved=()):
+    if moved and len(moved) == len(found):
+        return ("S4OM: another multiplayer mod was installed ({}). Two multiplayer mods fight over the same "
+                "game functions and can end your game, so S4OM moved it to the \"{}\" folder next to Mods. "
+                "Restart the game once.".format("Mods\\" + found[0], DISABLED_DIR))
     return ("S4OM: another multiplayer mod is installed ({}). Two multiplayer mods fight over the same "
             "game functions and can end your game - remove it from your Mods folder.".format("Mods\\" + found[0]))
 
@@ -94,7 +127,7 @@ def on_lot():
     """First time in a lot this game: show the warning (once)."""
     if _found and not _told[0]:
         _told[0] = True
-        network._notify(message(_found))
+        network._notify(message(_found, _moved))
 
 
 check()

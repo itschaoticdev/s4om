@@ -35,9 +35,17 @@ open(os.path.join(mods, "CC", "Hair", "sims4multiplayer.package"), "w").close() 
 found = sorted(mc.find(mods))
 t("finds folder + file 2 deep, not 3 deep, not inside a found folder: %s" % found,
   found == sorted(["sims4multiplayer", os.path.join("CC", "S4MP.ts4script")]))
+os.makedirs(os.path.join(tmp, "S4OM disabled mods", "sims4multiplayer"))   # a copy moved earlier
 got = mc.check()
 t("check at the main menu logs, no pop-up yet (it can't be shown there)", not notes and any("another multiplayer mod" in l for l in logs))
+dis = os.path.join(tmp, "S4OM disabled mods")
+t("moved out of Mods: %s" % sorted(os.listdir(dis)),
+  not os.path.exists(os.path.join(mods, "sims4multiplayer")) and not os.path.exists(os.path.join(mods, "CC", "S4MP.ts4script"))
+  and sorted(os.listdir(dis)) == ["S4MP.ts4script", "sims4multiplayer", "sims4multiplayer (2)"])
+t("inside of the moved folder kept", os.path.isdir(os.path.join(dis, "sims4multiplayer (2)", "lib", "google")))
+t("S4OM and other files stay", os.path.exists(os.path.join(mods, "S4OM.ts4script")) and os.path.exists(os.path.join(mods, "CC", "Hair", "sims4multiplayer.package")))
 mc.on_lot()
 mc.on_lot()
-t("first time in a lot: warned once", len(notes) == 1 and "Mods\\" in notes[0])
+t("first time in a lot: warned once, says it was moved", len(notes) == 1 and "Mods\\" in notes[0] and "moved it" in notes[0])
+t("next start: nothing found", mc.find(mods) == [])
 print("%d/%d passed" % (ok, ok))
