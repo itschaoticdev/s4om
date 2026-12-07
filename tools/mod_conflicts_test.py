@@ -31,17 +31,32 @@ os.makedirs(os.path.join(mods, "sims4multiplayer", "lib", "google"))
 os.makedirs(os.path.join(mods, "CC", "Hair"))
 open(os.path.join(mods, "S4OM.ts4script"), "w").close()
 open(os.path.join(mods, "CC", "S4MP.ts4script"), "w").close()
-open(os.path.join(mods, "CC", "Hair", "sims4multiplayer.package"), "w").close()   # 3 levels deep: not looked at
+open(os.path.join(mods, "CC", "Hair", "sims4multiplayer.package"), "w").close()   # a FILE 3 levels deep: not looked at
+# 12-07: loose scripts under <mod>/Scripts (folder 3 deep), and a renamed script archive holding the package
+os.makedirs(os.path.join(mods, "Other", "Scripts", "sims4multiplayer", "lib"))
+import zipfile
+with zipfile.ZipFile(os.path.join(mods, "Multiplayer Core.ts4script"), "w") as z:
+    z.writestr("sims4multiplayer/lib/__pycache__/six.cpython-312.pyc", b"x")
+with zipfile.ZipFile(os.path.join(mods, "CC", "MCCC.ts4script"), "w") as z:
+    z.writestr("mc_cmd_center/mc.pyc", b"x")
+with zipfile.ZipFile(os.path.join(mods, "S4OM_extra.ts4script"), "w") as z:   # ours: never opened
+    z.writestr("sims4multiplayer/x.pyc", b"x")
+open(os.path.join(mods, "broken.ts4script"), "wb").write(b"not a zip")
+t("archive check: renamed archive with the package", mc.archive_has_other_mp(os.path.join(mods, "Multiplayer Core.ts4script")))
+t("archive check: another script mod is not", not mc.archive_has_other_mp(os.path.join(mods, "CC", "MCCC.ts4script")))
+t("archive check: a broken archive is not", not mc.archive_has_other_mp(os.path.join(mods, "broken.ts4script")))
 found = sorted(mc.find(mods))
-t("finds folder + file 2 deep, not 3 deep, not inside a found folder: %s" % found,
-  found == sorted(["sims4multiplayer", os.path.join("CC", "S4MP.ts4script")]))
+t("finds folders (3 deep too), files 2 deep, renamed archives; not files 3 deep, not ours: %s" % found,
+  found == sorted(["sims4multiplayer", os.path.join("CC", "S4MP.ts4script"),
+                   os.path.join("Other", "Scripts", "sims4multiplayer"), "Multiplayer Core.ts4script"]))
 os.makedirs(os.path.join(tmp, "S4OM disabled mods", "sims4multiplayer"))   # a copy moved earlier
 got = mc.check()
 t("check at the main menu logs, no pop-up yet (it can't be shown there)", not notes and any("another multiplayer mod" in l for l in logs))
 dis = os.path.join(tmp, "S4OM disabled mods")
 t("moved out of Mods: %s" % sorted(os.listdir(dis)),
   not os.path.exists(os.path.join(mods, "sims4multiplayer")) and not os.path.exists(os.path.join(mods, "CC", "S4MP.ts4script"))
-  and sorted(os.listdir(dis)) == ["S4MP.ts4script", "sims4multiplayer", "sims4multiplayer (2)"])
+  and sorted(os.listdir(dis)) == ["Multiplayer Core.ts4script", "S4MP.ts4script", "sims4multiplayer",
+                                   "sims4multiplayer (2)", "sims4multiplayer (3)"])
 t("inside of the moved folder kept", os.path.isdir(os.path.join(dis, "sims4multiplayer (2)", "lib", "google")))
 t("S4OM and other files stay", os.path.exists(os.path.join(mods, "S4OM.ts4script")) and os.path.exists(os.path.join(mods, "CC", "Hair", "sims4multiplayer.package")))
 mc.on_lot()

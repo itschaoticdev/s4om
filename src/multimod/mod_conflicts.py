@@ -10,6 +10,11 @@ warning never appeared. It is shown when the player is first in a lot (network c
 12-06 (0.7.6.2): four players in one evening still had the folder - they start the game without the
 launcher, which is what moves it. The mod now moves it too, to the "S4OM disabled mods" folder next to Mods (the same
 place as the launcher; nothing is deleted), so the next start is clean.
+12-07: no live log ever showed a "mod check" line, yet 22 sessions (one on 0.7.6.3) had the game import
+'sims4multiplayer/lib/...cpython-312' files at start. The folder sits deeper than two levels (loose scripts go
+in Mods/<mod>/Scripts/...) or inside a script archive with another name. Folders are now looked for five
+levels deep, and .ts4script / .zip files (two levels, where the game loads them) are opened to see whether
+their top level is another multiplayer mod's package.
 """
 import os
 import re
@@ -21,7 +26,10 @@ from multimod import userdir as _userdir
 # multiplayer mods. Exact names, so a mod that merely contains "mp" is never flagged.
 OTHER_MP = ("sims4multiplayer", "sims4mp", "s4mp", "simsmultiplayer", "ts4multiplayer")
 MAX_ENTRIES = 20000     # stop looking after this many entries (huge CC folders)
-MAX_DEPTH = 2           # Mods\a\b
+MAX_DEPTH = 2           # files: Mods\a\file (where the game loads script archives)
+MAX_DIR_DEPTH = 5       # folders: Mods\a\Scripts\sims4multiplayer (12-07)
+MAX_ARCHIVES = 400      # script archives opened per start
+ARCHIVE_EXT = (".ts4script", ".zip")
 DISABLED_DIR = "S4OM disabled mods"   # = launcher's DISABLED_DIR
 _found = []
 _moved = []
@@ -52,9 +60,25 @@ def is_other_mp(name, is_dir=False):
     return s in OTHER_MP or s.startswith("sims4multiplayer")
 
 
-def find(mods_dir, max_entries=MAX_ENTRIES, max_depth=MAX_DEPTH):
-    """Paths (relative to Mods) of other multiplayer mods; folders are not looked into further."""
-    found, seen = [], 0
+def archive_has_other_mp(path):
+    """True when a script archive's top level holds another multiplayer mod's package, whatever the
+    archive is called (12-07). Only the archive's directory is read."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            for n in z.namelist():
+                top = n.replace("\\", "/").split("/", 1)[0]
+                if top and is_other_mp(top, True):
+                    return True
+    except Exception:
+        return False
+    return False
+
+
+def find(mods_dir, max_entries=MAX_ENTRIES, max_depth=MAX_DEPTH, max_dir_depth=MAX_DIR_DEPTH):
+    """Paths (relative to Mods) of other multiplayer mods; folders are not looked into further.
+    Folders are matched down to max_dir_depth, files (by name, or archives by what they hold) down to max_depth."""
+    found, seen, archives = [], 0, 0
     root_depth = mods_dir.rstrip("\\/").count(os.sep)
     for here, dirs, files in os.walk(mods_dir):
         depth = here.rstrip("\\/").count(os.sep) - root_depth
@@ -63,13 +87,20 @@ def find(mods_dir, max_entries=MAX_ENTRIES, max_depth=MAX_DEPTH):
             seen += 1
             if is_other_mp(d, True):
                 found.append(os.path.relpath(os.path.join(here, d), mods_dir))
-            elif depth + 1 < max_depth:
+            elif depth + 1 < max_dir_depth:
                 keep.append(d)
         dirs[:] = keep
-        for f in files:
-            seen += 1
-            if is_other_mp(f):
-                found.append(os.path.relpath(os.path.join(here, f), mods_dir))
+        if depth < max_depth:
+            for f in files:
+                seen += 1
+                if is_other_mp(f):
+                    found.append(os.path.relpath(os.path.join(here, f), mods_dir))
+                elif f.lower().endswith(ARCHIVE_EXT) and not _stem(f).startswith("s4om") and archives < MAX_ARCHIVES:
+                    archives += 1
+                    if archive_has_other_mp(os.path.join(here, f)):
+                        found.append(os.path.relpath(os.path.join(here, f), mods_dir))
+        else:
+            seen += len(files)
         if seen >= max_entries:
             break
     return found
