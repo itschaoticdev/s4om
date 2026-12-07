@@ -7,9 +7,19 @@ so: read s4om.gg/download/latest.json once per game start (background thread) an
 neither the current release nor the current test build, tell the player once they're in a lot.
 
 Players WITH the launcher are skipped: it swaps the mod itself before the game starts.
+
+12-06 (0.7.6.3): every player in that evening's logs had no launcher, so a notice was all they got and
+fixes reached nobody. Now the mod updates itself: it downloads mod_url, checks the file's full
+SHA-256 against latest.json's mod_sha256 (background thread), and at the next lot entry (main thread)
+puts it in place of its own .ts4script. The game reads modules out of that file on first import, so
+any module of ours not imported yet is imported first - a file swapped under it would break a later
+import. The new version runs at the next game start.
 """
+import hashlib
 import json
 import os
+import sys
+import importlib
 import threading
 
 from multimod import userdir as _userdir
@@ -21,7 +31,7 @@ HOST_HEADER = "s4om.gg"
 UA = "S4OM-mod-update-check"
 CFG_PATH = _userdir.sims_path("Mods", "mp_launcher_config.json")
 
-_state = {"message": None, "told": False}
+_state = {"message": None, "told": False, "pending": None, "log": None}
 
 
 def own_hash(build):
@@ -46,6 +56,121 @@ def message(info):
     v = (info or {}).get("mod_version") or "a newer version"
     return ("S4OM: your copy of the mod is out of date (latest is {}). Install the S4OM app from "
             "s4om.gg/download - it keeps the mod up to date by itself.".format(v))
+
+
+def updated_message(info):
+    v = (info or {}).get("mod_version") or "a newer version"
+    return "S4OM updated itself to {}. Restart the game to use it.".format(v)
+
+
+def archive_path(path=None):
+    """The .ts4script this module runs from, or None (source tree)."""
+    p = path or __file__
+    while p and not os.path.isfile(p):
+        parent = os.path.dirname(p)
+        if parent == p:
+            return None
+        p = parent
+    return p if p and p.lower().endswith(".ts4script") else None
+
+
+def modules_in(archive):
+    """Dotted module names inside the archive ('multimod/sync.pyc' -> 'multimod.sync')."""
+    import zipfile
+    out = []
+    with zipfile.ZipFile(archive) as z:
+        for n in z.namelist():
+            if n.endswith((".pyc", ".py")):
+                m = n.rsplit(".", 1)[0].replace("/", ".")
+                out.append(m[:-len(".__init__")] if m.endswith(".__init__") else m)
+    return out
+
+
+def not_loaded(names, loaded=None):
+    """Pure (tested): the names not yet imported."""
+    loaded = sys.modules if loaded is None else loaded
+    return [n for n in names if n not in loaded]
+
+
+def download_verified(url, want_sha, get_bytes):
+    """Pure-ish (tested): the bytes at url if their sha256 is want_sha (full, 64 hex), else None."""
+    want = str(want_sha or "").lower()
+    if len(want) != 64 or not url:
+        return None
+    data = get_bytes(url)
+    if not data or hashlib.sha256(data).hexdigest() != want:
+        return None
+    return data
+
+
+def _get_bytes(url):
+    import urllib.request
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.read()
+    except Exception:
+        pass
+    if url.startswith("https://s4om.gg/"):          # no _ssl in some game installs: the grey-cloud name
+        try:
+            req = urllib.request.Request("http://relay.s4om.gg/" + url[len("https://s4om.gg/"):],
+                                         headers={"User-Agent": UA, "Host": HOST_HEADER})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return r.read()
+        except Exception:
+            return None
+    return None
+
+
+def prepare_update(latest, log, archive=None, get_bytes=_get_bytes):
+    """Background thread: download + verify. Returns (latest, data, archive) or None."""
+    archive = archive or archive_path()
+    url = (latest or {}).get("mod_url") or ""
+    if not archive or not url.startswith("https://s4om.gg/"):
+        return None
+    data = download_verified(url, latest.get("mod_sha256"), get_bytes)
+    if data is None:
+        log("self-update: download failed or the file's hash did not match - not installed")
+        return None
+    log("self-update: {} downloaded and verified ({} bytes); installed at the next lot entry".format(
+        latest.get("mod_version"), len(data)))
+    return (latest, data, archive)
+
+
+def install_update(pending, log, loaded=None, import_module=importlib.import_module):
+    """Main thread: import what's left of our modules, then replace our file. True when done."""
+    latest, data, archive = pending
+    try:
+        names = modules_in(archive)
+    except Exception as e:
+        log("self-update: can't read our own file: {}".format(e))
+        return False
+    for n in not_loaded(names, loaded):
+        try:
+            import_module(n)
+        except Exception as e:
+            log("self-update: importing {} first failed: {}".format(n, e))
+    missing = not_loaded(names, loaded)
+    if missing:
+        log("self-update: not installed - still not loaded: {}".format(", ".join(missing[:8])))
+        return False
+    tmp = archive + ".new"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, archive)
+    except Exception as e:
+        log("self-update: couldn't replace {}: {}".format(os.path.basename(archive), e))
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return False
+    log("self-update: installed {} ({} bytes, sha256 {}) - runs at the next game start".format(
+        latest.get("mod_version"), len(data), str(latest.get("mod_sha256"))[:12]))
+    return True
 
 
 def _get(url, host=None):
@@ -74,7 +199,7 @@ def has_launcher(cfg_path=CFG_PATH):
     return os.path.isfile(cfg_path)
 
 
-def run(build, log, fetch=_fetch, launcher=has_launcher):
+def run(build, log, fetch=_fetch, launcher=has_launcher, updater=None):
     """Check once. Sets the message to show (or None). Returns it (tests)."""
     mine = own_hash(build)
     if not mine or launcher():
@@ -87,27 +212,42 @@ def run(build, log, fetch=_fetch, launcher=has_launcher):
     if is_current(mine, latest, test):
         log("update check: mod is current ({})".format(latest.get("mod_version")))
         return None
+    log("update check: OUT OF DATE - running {}, latest {}".format(mine, latest.get("mod_version")))
     msg = message(latest)
     _state["message"] = msg
-    log("update check: OUT OF DATE - running {}, latest {}".format(mine, latest.get("mod_version")))
+    if updater is not None:
+        try:
+            _state["pending"] = updater(latest, log)
+        except Exception as e:
+            log("self-update error: {}".format(e))
     return msg
 
 
 def start(build, log):
+    _state["log"] = log
     if os.environ.get("S4OM_UPDATE_CHECK") == "0":     # tests
         return
 
     def go():
         try:
-            run(build, log)
+            run(build, log, updater=None if os.environ.get("S4OM_SELF_UPDATE") == "0" else prepare_update)
         except Exception as e:
             log("update check error: {}".format(e))
 
     threading.Thread(target=go, name="s4om-update-check", daemon=True).start()
 
 
-def on_lot(notify):
-    """First time in a lot: show the warning once."""
+def on_lot(notify, installer=install_update):
+    """Lot entry (main thread): install a downloaded update, then show the message once."""
+    pending, _state["pending"] = _state["pending"], None
+    if pending:
+        log = _state["log"] or (lambda m: None)
+        try:
+            if installer(pending, log):
+                _state["message"] = updated_message(pending[0])
+                _state["told"] = False
+        except Exception as e:
+            log("self-update error: {}".format(e))
     if _state["message"] and not _state["told"]:
         _state["told"] = True
         notify(_state["message"])

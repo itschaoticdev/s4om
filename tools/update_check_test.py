@@ -37,4 +37,52 @@ uc.run("S4OM.ts4script sha256 aa09ba654d08", logs.append, fetch_ok, lambda: Fals
 notes = []
 uc.on_lot(notes.append); uc.on_lot(notes.append)
 t("shown once in a lot", len(notes) == 1)
+
+# 12-06 (0.7.6.3): self-update for players without the launcher
+import hashlib, zipfile
+NEW = b"new mod bytes"
+SHA = hashlib.sha256(NEW).hexdigest()
+LAT = {"mod_version": "9.9.9", "mod_url": "https://s4om.gg/download/S4OM-mod-9.9.9.ts4script", "mod_sha256": SHA}
+arch = os.path.join(tmp, "Mods", "S4OM.ts4script")
+os.makedirs(os.path.dirname(arch), exist_ok=True)
+with zipfile.ZipFile(arch, "w") as z:
+    z.writestr("multimod/__init__.pyc", b"x"); z.writestr("multimod/sync.pyc", b"x"); z.writestr("ctypes/util.pyc", b"x")
+t("modules_in maps package + modules", sorted(uc.modules_in(arch)) == ["ctypes.util", "multimod", "multimod.sync"])
+t("archive_path walks up from a module inside it", uc.archive_path(os.path.join(arch, "multimod", "x.pyc")) == arch)
+t("download_verified: hash match", uc.download_verified(LAT["mod_url"], SHA, lambda u: NEW) == NEW)
+t("download_verified: wrong bytes -> None", uc.download_verified(LAT["mod_url"], SHA, lambda u: b"evil") is None)
+t("download_verified: short hash -> None", uc.download_verified(LAT["mod_url"], SHA[:12], lambda u: NEW) is None)
+lg = []
+t("bad hash -> nothing pending", uc.prepare_update(LAT, lg.append, arch, lambda u: b"evil") is None)
+t("other host refused", uc.prepare_update(dict(LAT, mod_url="https://evil.example/x"), lg.append, arch, lambda u: NEW) is None)
+pend = uc.prepare_update(LAT, lg.append, arch, lambda u: NEW)
+t("verified download -> pending, file untouched", pend and pend[1] == NEW and zipfile.is_zipfile(arch))
+part = {"multimod": 1}
+imported = []
+def imp(n):
+    imported.append(n)
+    part[n] = 1
+t("install imports the modules not loaded yet, then replaces",
+  uc.install_update(pend, lg.append, part, imp) and sorted(imported) == ["ctypes.util", "multimod.sync"]
+  and open(arch, "rb").read() == NEW and not os.path.exists(arch + ".new"))
+with zipfile.ZipFile(arch, "w") as z:
+    z.writestr("multimod/__init__.pyc", b"x"); z.writestr("multimod/broken.pyc", b"x")
+def bad_imp(n):
+    raise ImportError("nope")
+t("a module that won't import -> not replaced", not uc.install_update(pend, lg.append, {"multimod": 1}, bad_imp)
+  and zipfile.is_zipfile(arch))
+uc._state.update(message=None, told=False, pending=None)
+m = uc.run("S4OM.ts4script sha256 aa09ba654d08", lg.append, lambda u, f=None: LAT, lambda: False, lambda l, log: (LAT, NEW, arch))
+t("run: download pending, out-of-date notice set for now", uc._state["pending"] and "out of date" in m)
+notes = []
+uc.on_lot(notes.append, lambda p, log: True)
+t("lot entry installs it and says so", notes == [uc.updated_message(LAT)] and uc._state["pending"] is None)
+uc.on_lot(notes.append, lambda p, log: True)
+t("not shown twice", len(notes) == 1)
+uc._state.update(message="old notice", told=False, pending=(LAT, NEW, arch))
+notes = []
+uc.on_lot(notes.append, lambda p, log: False)
+t("install failed -> the out-of-date notice instead", notes == ["old notice"])
+t("launcher players: updater never called", uc.run("S4OM.ts4script sha256 aa09ba654d08", lg.append, lambda u, f=None: LAT,
+  lambda: True, lambda l, log: 1 / 0) is None)
 print("%d/%d passed" % (ok, ok))
