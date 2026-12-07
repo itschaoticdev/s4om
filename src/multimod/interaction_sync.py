@@ -108,6 +108,7 @@ def _interaction_key(si):
 
 
 _crafts_sent = set()       # crafting processes already announced (id)
+_auto_of = {}              # interaction key -> chosen by autonomy (True/False/None), sent along
 _dbg_seen = set()
 
 
@@ -161,6 +162,9 @@ def collect_running_interactions(sim):
                 key = _interaction_key(si)
                 if key is None:
                     continue
+                if len(_auto_of) > 2000:
+                    _auto_of.clear()
+                _auto_of[key] = is_autonomous(si)
                 # 只同步非临时/非打断类交互（防止把"被推"的交互回环）
                 result.append((key, sim_id))
             except Exception:
@@ -264,7 +268,7 @@ def _broadcast_interaction(sim_id, key):
         network._log("interaction_sync: sent {} on sim {} (target {}) #{}".format(guid, sim_id, target_id, _sent_count))
     try:
         msg = {"type": "interaction", "sim_id": sim_id, "affordance": guid, "target_id": target_id,
-               "target_def": _target_defs.get(target_id, 0), "ts": time.time()}
+               "target_def": _target_defs.get(target_id, 0), "ts": time.time(), "auto": _auto_of.get(key)}
         if network._is_host:
             network._broadcast(msg)
         elif network._client_socket is not None:
@@ -366,6 +370,84 @@ def _find_copy(sim, remote_id, def_id):
         return best
     except Exception:
         return None
+
+
+def is_autonomous(si):
+    """True when the Sim chose this by itself (autonomy), False when the player ordered it, None unknown."""
+    try:
+        v = getattr(si, "is_autonomous", None)
+        if isinstance(v, bool):
+            return v
+        from interactions.context import InteractionContext
+        src = getattr(getattr(si, "context", None), "source", None)
+        if src is None:
+            return None
+        return src == InteractionContext.SOURCE_AUTONOMY
+    except Exception:
+        return None
+
+
+def is_young(target):
+    """A baby, infant or toddler (a Sim someone looks after - one carer at a time)."""
+    try:
+        info = getattr(target, "sim_info", None)
+        age = getattr(info, "age", None)
+        if age is None:
+            return False
+        from sims.sim_info_types import Age
+        young = [Age.BABY, Age.TODDLER] + ([Age.INFANT] if hasattr(Age, "INFANT") else [])
+        return age in young
+    except Exception:
+        return False
+
+
+def should_yield(my_id, their_id, mine_auto, theirs_auto):
+    """Pure (tested). Both players' Sims started looking after the same baby/toddler (12-07 ruzyqwerty:
+    "when child is crying my main sim tries to calm him down, but mother is my gf's sim, so we have 2
+    actions with baby"). Keep exactly one, decided the same way on both machines: an order the player
+    gave beats autonomy; between two autonomous (or unknown) ones the lower Sim id keeps it.
+    True = cancel ours (and let theirs play here)."""
+    if mine_auto is False:
+        return False
+    if theirs_auto is False:
+        return True
+    return int(my_id) > int(their_id)
+
+
+def _same_target(si, target):
+    t = getattr(si, "target", None)
+    if t is None:
+        return False
+    return t is target or (getattr(t, "id", None) is not None and getattr(t, "id", None) == getattr(target, "id", -1))
+
+
+def resolve_carer_conflict(sim, target, theirs_auto, me=None):
+    """Our active Sim is already looking after `target` (young) while the other player's Sim `sim` starts
+    to. Returns "push" (theirs plays here; ours cancelled if we yield) or "skip" (ours keeps it; their
+    machine cancels theirs)."""
+    me = me if me is not None else _get_my_sim()
+    if me is None or me is sim or target is None or not is_young(target):
+        return "push"
+    mine = [si for si in list(me.si_state.sis_actor_gen()) + list(getattr(me, "queue", None) or [])
+            if _same_target(si, target)]
+    if not mine:
+        return "push"
+    my_id = getattr(getattr(me, "sim_info", None), "id", 0)
+    their_id = getattr(getattr(sim, "sim_info", None), "id", 0)
+    mine_auto = None if any(is_autonomous(si) is None for si in mine) else all(is_autonomous(si) for si in mine)
+    if not should_yield(my_id, their_id, mine_auto, theirs_auto):
+        network._log("interaction_sync: {} and sim {} both went to {} - ours keeps it (theirs is cancelled there)".format(
+            my_id, their_id, getattr(target, "id", "?")))
+        return "skip"
+    try:
+        from interactions.interaction_finisher import FinishingType
+        for si in mine:
+            si.cancel(FinishingType.USER_CANCEL, cancel_reason_msg="S4OM: the other player's Sim is looking after them")
+    except Exception as e:
+        network._log("interaction_sync: carer cancel error: {!r}".format(e))
+    network._log("interaction_sync: {} and sim {} both went to {} - ours stepped back".format(
+        my_id, their_id, getattr(target, "id", "?")))
+    return "push"
 
 
 def is_local_only(aff):
@@ -470,6 +552,9 @@ def process_message(data):
         # played on another player's screen. Priority lives in interactions.priority.
         ctx = InteractionContext(sim, InteractionContext.SOURCE_SCRIPT, Priority.High,
                                  insert_strategy=QueueInsertStrategy.NEXT)
+        if target is not None and resolve_carer_conflict(sim, target, data.get("auto")) == "skip":
+            _applied_ts[sim_id] = time.time()
+            return
         res = sim.push_super_affordance(aff, target, ctx)
         _applied_ts[sim_id] = time.time()  # 回环抑制
         if not res:
