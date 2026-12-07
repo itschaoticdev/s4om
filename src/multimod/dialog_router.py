@@ -34,6 +34,8 @@ _fake_ids = itertools.count(FAKE_ID_BASE)
 _shown_remote = {}         # our display id -> (origin pid, origin dialog id)
 _recent_local = {}         # text fingerprint -> (time, local dialog id)
 _linked = {}               # local dialog id -> [(origin pid, origin dialog id)] answered together
+_sent = {}                 # our dialog id -> (time, show-it-here callable): forwarded, may come back
+SENT_KEEP_SECONDS = 600.0
 _installed = False
 
 
@@ -175,6 +177,35 @@ def handle(msg):
         _show_forwarded(msg)
     elif msg.get("type") == "dialog_answer":
         _apply_answer(msg)
+    elif msg.get("type") == "dialog_back":
+        _show_back(msg)
+
+
+def _show_back(msg):
+    """Their game couldn't show the pop-up we sent: show it here, so it is still answered."""
+    entry = _sent.pop(int(msg.get("dialog_id", 0)), None)
+    if entry is None:
+        network._log("popups: dialog {} came back but is gone here".format(msg.get("dialog_id")))
+        return
+    try:
+        entry[1]()
+        network._log("popups: dialog {} came back (their game couldn't show it): shown here".format(msg.get("dialog_id")))
+    except Exception as e:
+        network._log("popups: showing returned dialog {} failed: {}".format(msg.get("dialog_id"), e))
+
+
+def incomplete(proto):
+    """Pure-ish (tested): the missing required fields of a pop-up message, [] when it can be sent.
+    12-06 (0.7.6.2): a forwarded pop-up arrived without dialog_type / choice names; the game kept
+    it in its send queue and failed on it every tick (lastException every 5 s, 260 lines each)."""
+    if not hasattr(proto, "IsInitialized"):
+        return []
+    try:
+        if proto.IsInitialized():
+            return []
+        return list(proto.FindInitializationErrors()) or ["?"]
+    except Exception as e:
+        return ["check failed: {}".format(e)]
 
 
 def _fingerprint(msg_proto):
@@ -184,7 +215,7 @@ def _fingerprint(msg_proto):
         return None
 
 
-def maybe_forward(service, dialog, kwargs):
+def maybe_forward(service, dialog, kwargs, show_here=None):
     """True when the dialog was sent to its owner instead of being shown here."""
     if not (in_session() and enabled()):
         return False
@@ -197,11 +228,23 @@ def maybe_forward(service, dialog, kwargs):
         if not dialog.has_responses():
             return False
         msg = dialog.build_msg(**kwargs)
+        missing = incomplete(msg)
+        if missing:
+            network._log("popups: dialog {} ({}) is incomplete ({}): shown here, not sent".format(
+                dialog.dialog_id, type(msg).__name__, ", ".join(str(m) for m in missing[:4])))
+            return False
+        data = msg.SerializeToString()
         service._active_dialogs[dialog.dialog_id] = dialog        # still answerable here
+        now = time.time()
+        for k in [k for k, v in _sent.items() if now - v[0] > SENT_KEEP_SECONDS]:
+            del _sent[k]
+        if show_here is not None:
+            _sent[int(dialog.dialog_id)] = (now, show_here)
         _route({"type": "dialog_fwd", "to": pid, "origin": me, "dialog_id": int(dialog.dialog_id),
                 "msg_type": int(dialog.DIALOG_MSG_TYPE),
-                "proto": base64.b64encode(msg.SerializeToString()).decode("ascii")})
-        network._log("popups: dialog {} about sim of player {} sent to them".format(dialog.dialog_id, pid))
+                "proto": base64.b64encode(data).decode("ascii")})
+        network._log("popups: dialog {} ({}, {} bytes, type {}) about sim of player {} sent to them".format(
+            dialog.dialog_id, type(dialog).__name__, len(data), int(dialog.DIALOG_MSG_TYPE), pid))
         return True
     except Exception as e:
         network._log("popups: forward failed, showing here: {}".format(e))
@@ -226,8 +269,20 @@ def _show_forwarded(msg):
         _linked.setdefault(hit[1], []).append(origin)     # we're already asking this question
         return
     fake = next(_fake_ids)
-    _shown_remote[fake] = origin
     proto.dialog_id = fake
+    # Never hand the game a message it can't send: it stays in the send queue and fails every tick.
+    missing = incomplete(proto)
+    if not missing:
+        try:
+            proto.SerializeToString()
+        except Exception as e:
+            missing = [str(e)[:160]]
+    if missing:
+        network._log("popups: forwarded dialog {} from player {} can't be shown here ({}): sent back".format(
+            origin[1], origin[0], ", ".join(str(m) for m in missing[:4])))
+        _route({"type": "dialog_back", "to": origin[0], "dialog_id": origin[1]})
+        return
+    _shown_remote[fake] = origin
     Distributor.instance().add_event(int(msg.get("msg_type")), proto)
 
 
@@ -280,7 +335,8 @@ def install():
     def dialog_show(self, dialog, phone_ring_type, *args, **kwargs):
         try:
             build_kwargs = {k: v for k, v in kwargs.items() if k not in ("auto_response", "caller_id", "immediate")}
-            if maybe_forward(self, dialog, build_kwargs):
+            if maybe_forward(self, dialog, build_kwargs,
+                             lambda: orig_show(self, dialog, phone_ring_type, *args, **kwargs)):
                 return
             if in_session() and getattr(dialog, "has_responses", lambda: False)():
                 on_local_show(dialog, self, build_kwargs)

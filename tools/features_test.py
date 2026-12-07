@@ -372,6 +372,49 @@ def part_a():
     network._clients = {1: ("sock1", None)}
     check("popups: answering a forwarded pop-up sends it back", dr.on_respond(7, 2) and out[-1][1]["to"] == 1
           and out[-1][1]["dialog_id"] == 55 and out[-1][1]["response"] == 2)
+    # 12-06 (0.7.6.2): an incomplete pop-up message poisoned the joiner's send queue
+    class Bad(Msg):
+        def IsInitialized(self):
+            return False
+
+        def FindInitializationErrors(self):
+            return ["dialog_type"]
+    bad = Dialog()
+    bad.build_msg = lambda **kw: Bad()
+    out.clear()
+    network._clients = {2: ("sock2", None)}
+    dr.note_owner(222, 2)
+    check("popups: incomplete message -> shown here, not sent", not dr.maybe_forward(svc, bad, {}) and not out)
+    shown_here = []
+    check("popups: forwarded with a show-here fallback",
+          dr.maybe_forward(svc, Dialog(), {}, lambda: shown_here.append(1)) and 4321 in dr._sent)
+    dr.handle({"type": "dialog_back", "to": 0, "dialog_id": 4321})
+    check("popups: came back -> shown on the host once", shown_here == [1] and 4321 not in dr._sent)
+    added = []
+    pb = types.ModuleType("protocolbuffers"); dpb = types.ModuleType("protocolbuffers.Dialog_pb2")
+
+    class Parsed(Bad):
+        dialog_id = 0
+
+        def ParseFromString(self, b):
+            pass
+    dpb.UiDialogMessage = Parsed; pb.Dialog_pb2 = dpb
+    dsys = types.ModuleType("distributor.system")
+    dsys.Distributor = types.SimpleNamespace(instance=lambda: types.SimpleNamespace(add_event=lambda t, p: added.append(p)))
+    old_mods = {k: sys.modules.get(k) for k in ("protocolbuffers", "protocolbuffers.Dialog_pb2", "distributor", "distributor.system")}
+    sys.modules.update({"protocolbuffers": pb, "protocolbuffers.Dialog_pb2": dpb,
+                        "distributor": types.ModuleType("distributor"), "distributor.system": dsys})
+    out.clear()
+    network._clients = {1: ("sock1", None)}
+    dr._show_forwarded({"type": "dialog_fwd", "to": 0, "origin": 1, "dialog_id": 77, "msg_type": 5,
+                        "proto": base64.b64encode(b"x").decode()})
+    check("popups: incomplete forwarded message is not given to the game, sent back",
+          not added and out and out[-1][1] == {"type": "dialog_back", "to": 1, "dialog_id": 77})
+    for k, v in old_mods.items():
+        if v is None:
+            sys.modules.pop(k, None)
+        else:
+            sys.modules[k] = v
     network._load_launcher_config = lambda: {"route_popups": False}
     check("popups: option off -> shown where raised", not dr.maybe_forward(svc, Dialog(), {}))
     network._load_launcher_config = lambda: {}
