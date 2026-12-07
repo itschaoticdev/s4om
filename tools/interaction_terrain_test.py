@@ -1,0 +1,24 @@
+# 12-07: interactions aimed at a spot on the ground are skipped when they come with no target.
+import os, sys, types
+for m in ("sims4", "sims4.commands", "sims4.resources", "multimod", "multimod.network"):
+    sys.modules.setdefault(m, types.ModuleType(m))
+sys.modules["sims4.commands"].Command = lambda *a, **k: (lambda f: f)
+sys.modules["sims4.commands"].CommandType = types.SimpleNamespace(Live=0, Cheat=1, Automation=2, DebugOnly=3)
+sys.modules["sims4"].commands = sys.modules["sims4.commands"]
+sys.modules["sims4"].resources = sys.modules["sims4.resources"]
+import importlib.util
+here = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("multimod.interaction_sync", os.path.join(here, "..", "src", "multimod", "interaction_sync.py"))
+isync = importlib.util.module_from_spec(spec); spec.loader.exec_module(isync)
+ok = 0
+def t(name, cond):
+    global ok
+    print(("PASS " if cond else "FAIL ") + name); ok += bool(cond)
+    if not cond: sys.exit(1)
+T = lambda n: type(n, (), {})
+t("terrain_putdown_wings is a ground interaction", isync.is_terrain_interaction(T("terrain_putdown_wings")))
+t("Terrain-GoHere style too", isync.is_terrain_interaction(T("terrain-GoHere")))
+for n in ("superInteraction_FairyOccult_Wings_HoldWingProxyObject_Back", "sim_Chat", "sit", "stereo_Dance"):
+    t("not a ground interaction: " + n, not isync.is_terrain_interaction(T(n)))
+t("odd input is not", not isync.is_terrain_interaction(None) and not isync.is_terrain_interaction(42))
+print("%d/%d passed" % (ok, ok))

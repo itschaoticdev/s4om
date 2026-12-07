@@ -366,6 +366,19 @@ def _find_copy(sim, remote_id, def_id):
         return None
 
 
+def is_terrain_interaction(aff):
+    """Pure-ish (tested): an interaction aimed at a spot on the ground (terrain_* tuning, or the game's
+    terrain interaction classes) - it can't run without that spot."""
+    name = str(getattr(aff, "__name__", "") or "").lower()
+    if name.startswith("terrain_") or name.startswith("terrain-"):
+        return True
+    try:
+        from objects.terrain import TerrainInteractionMixin
+        return isinstance(aff, type) and issubclass(aff, TerrainInteractionMixin)
+    except Exception:
+        return False
+
+
 # ---------------- 接收应用 ----------------
 def process_message(data):
     """收到对端交互 → 在本地执行同款交互"""
@@ -419,6 +432,13 @@ def process_message(data):
             aff = guid
         if aff is None:
             network._log("interaction_sync: unknown interaction {}".format(guid))
+            return
+        if target is None and is_terrain_interaction(aff):
+            # 12-07 (Ruslan + dora): a fairy's "terrain_putdown_wings" (the game's own step when the wings
+            # are put away) came with no target - a spot on the ground isn't sent - so the game raised
+            # "'NoneType' object has no attribute 'transform'" into lastException, 3 retries each time.
+            network._log("interaction_sync: {} on sim {} skipped - a spot on the ground isn't synced".format(
+                getattr(aff, "__name__", aff), sim_id))
             return
         try:
             from crafting.crafting_interactions import StartCraftingMixin
