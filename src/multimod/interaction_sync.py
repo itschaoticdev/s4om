@@ -156,6 +156,8 @@ def collect_running_interactions(sim):
             try:
                 if _kind(si) == "craft_step":
                     continue        # fork 2026-10-26: the receiver's own recipe runs these steps
+                if is_local_only(getattr(si, "affordance", None)):
+                    continue        # 12-07: the game runs these itself (fairy wing proxy)
                 key = _interaction_key(si)
                 if key is None:
                     continue
@@ -366,6 +368,15 @@ def _find_copy(sim, remote_id, def_id):
         return None
 
 
+def is_local_only(aff):
+    """Pure (tested): interactions the game runs by itself on every machine, never synced. 12-07 (dora,
+    Inna, Ruslan): a fairy's wing proxy (superInteraction_FairyOccult_Wings_HoldWingProxyObject_Back,
+    terrain_putdown_wings) pushed onto the copy again gave "Attempting to get an element from next_stage
+    on 'PosturePrimitive(posture_CarryWingProxyObject_Back)'" timeline errors."""
+    name = str(getattr(aff, "__name__", "") or "").lower()
+    return "wingproxy" in name or name.endswith("putdown_wings")
+
+
 def is_terrain_interaction(aff):
     """Pure-ish (tested): an interaction aimed at a spot on the ground (terrain_* tuning, or the game's
     terrain interaction classes) - it can't run without that spot."""
@@ -432,6 +443,10 @@ def process_message(data):
             aff = guid
         if aff is None:
             network._log("interaction_sync: unknown interaction {}".format(guid))
+            return
+        if is_local_only(aff):
+            network._log("interaction_sync: {} on sim {} skipped - the game runs it itself".format(
+                getattr(aff, "__name__", aff), sim_id))
             return
         if target is None and is_terrain_interaction(aff):
             # 12-07 (Ruslan + dora): a fairy's "terrain_putdown_wings" (the game's own step when the wings

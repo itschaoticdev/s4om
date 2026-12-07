@@ -22,3 +22,10 @@ for n in ("superInteraction_FairyOccult_Wings_HoldWingProxyObject_Back", "sim_Ch
     t("not a ground interaction: " + n, not isync.is_terrain_interaction(T(n)))
 t("odd input is not", not isync.is_terrain_interaction(None) and not isync.is_terrain_interaction(42))
 print("%d/%d passed" % (ok, ok))
+# 12-07: the fairy's wing proxy is the game's own business on every machine
+t("wing proxy hold is local only", isync.is_local_only(T("superInteraction_FairyOccult_Wings_HoldWingProxyObject_Back")))
+t("putdown wings is local only", isync.is_local_only(T("terrain_putdown_wings")))
+for n in ("sim_Chat", "sit", "fairy_FlyAround", "stereo_Dance"):
+    t("synced: " + n, not isync.is_local_only(T(n)))
+t("odd input is synced (no error)", not isync.is_local_only(None))
+print("%d/%d passed" % (ok, ok))
