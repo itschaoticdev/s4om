@@ -78,8 +78,8 @@ def reported(sim_id, pos, zone=None):
             from multimod import lobby
             si = services.sim_info_manager().get(sid)
             if si is None or not host_should_spawn(zone, services.current_zone_id(), network._has_active_sim(),
-                                                   lobby.is_travel_active(), si.get_sim_instance() is not None):
-                if si is not None and si.get_sim_instance() is not None:
+                                                   lobby.is_travel_active(), instanced(si)):
+                if si is not None and instanced(si):
                     _attempts.pop(sid, None)
                 return
         except Exception as e:
@@ -95,7 +95,7 @@ def reported(sim_id, pos, zone=None):
                 network._log("npc_sync: host has Sim {} that isn't in this save yet - asking for them".format(sid))
                 network._send_json(network._client_socket, {"type": "npc_req", "sim_id": sid})
             return
-        if si.get_sim_instance() is not None:
+        if instanced(si):
             _attempts.pop(sid, None)            # they're here - next time they leave, start fresh
             return
         if not should_spawn(sid, now, _tried, attempts=_attempts):
@@ -120,6 +120,20 @@ def reported(sim_id, pos, zone=None):
                 "" if n == 1 else " (try {}, they keep leaving - next in {:.0f}s)".format(n, retry_after(n))))
     except Exception as e:
         network._log("npc_sync spawn error: {}".format(e))
+
+
+def instanced(si):
+    """True when the Sim is on this lot in any form - also hidden (rabbit hole, abduction, in a car...).
+    12-07 dora: get_sim_instance() leaves hidden Sims out, so npc_sync spawned one that was there and the
+    game raised "Attempting to set instanced sim into current zone" into lastException."""
+    try:
+        from objects import ALL_HIDDEN_REASONS
+        return si.get_sim_instance(allow_hidden_flags=ALL_HIDDEN_REASONS) is not None
+    except Exception:
+        try:
+            return si.is_instanced() or si.get_sim_instance() is not None
+        except Exception:
+            return si.get_sim_instance() is not None
 
 
 _joined_at = None
