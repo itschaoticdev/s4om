@@ -33,6 +33,7 @@ ARCHIVE_EXT = (".ts4script", ".zip")
 DISABLED_DIR = "S4OM disabled mods"   # = launcher's DISABLED_DIR
 _found = []
 _moved = []
+_returned = []   # 12-08: moved out before and back again (the other mod's launcher reinstalls it)
 _told = [False]
 
 
@@ -118,7 +119,12 @@ def check():
     _found[:] = found
     if found:
         network._log("mod check: another multiplayer mod is installed next to S4OM: {}".format(", ".join(found[:5])))
-        _moved[:] = move_out(mods, _userdir.sims_path(DISABLED_DIR), found)
+        dest = _userdir.sims_path(DISABLED_DIR)
+        _returned[:] = came_back(found, dest)
+        if _returned:
+            network._log("mod check: these were moved out before and are back - something reinstalls them "
+                         "(the other mod's launcher?): {}".format(", ".join(_returned[:5])))
+        _moved[:] = move_out(mods, dest, found)
         if _moved:
             network._log("mod check: moved out of Mods to {} (the game has them loaded until it is restarted): {}".format(
                 DISABLED_DIR, ", ".join(_moved[:5])))
@@ -145,7 +151,21 @@ def move_out(mods_dir, dest, found):
     return moved
 
 
-def message(found, moved=()):
+def came_back(found, dest):
+    """Pure-ish (tested): the found entries a copy of which is already in the disabled folder."""
+    try:
+        there = set(n.lower() for n in os.listdir(dest))
+    except OSError:
+        return []
+    return [rel for rel in found if os.path.basename(rel).lower() in there]
+
+
+def message(found, moved=(), returned=()):
+    if returned:
+        return ("S4OM: the other multiplayer mod ({}) was back in your Mods folder - S4OM had moved it out before, "
+                "so something puts it back, most likely that mod's own launcher. S4OM moved it out again. "
+                "To stop this, uninstall the other multiplayer mod or stop starting the game with its launcher, "
+                "then restart the game once.".format("Mods\\" + returned[0]))
     if moved and len(moved) == len(found):
         return ("S4OM: another multiplayer mod was installed ({}). Two multiplayer mods fight over the same "
                 "game functions and can end your game, so S4OM moved it to the \"{}\" folder next to Mods. "
@@ -158,7 +178,7 @@ def on_lot():
     """First time in a lot this game: show the warning (once)."""
     if _found and not _told[0]:
         _told[0] = True
-        network._notify(message(_found, _moved))
+        network._notify(message(_found, _moved, _returned))
 
 
 check()
