@@ -90,6 +90,8 @@ def running(sim):
             aff = getattr(si, "affordance", None)
             if aff is None or ignorable(getattr(aff, "__name__", "")):
                 continue
+            if interaction_sync.is_local_only(aff):
+                continue        # 12-07: the game's own steps (wings, carry put-downs) - never pushed, never cancelled
             if interaction_sync._kind(si) == "craft_step":
                 continue
             g = getattr(aff, "guid64", None)

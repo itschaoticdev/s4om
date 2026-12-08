@@ -29,3 +29,12 @@ for n in ("sim_Chat", "sit", "fairy_FlyAround", "stereo_Dance"):
     t("synced: " + n, not isync.is_local_only(T(n)))
 t("odd input is synced (no error)", not isync.is_local_only(None))
 print("%d/%d passed" % (ok, ok))
+# 12-07: carry put-downs are the carry system's own (they need its arguments)
+for n in ("put_down_anywhere", "putDown_CarriedSim", "carry_PutDown_Here"):
+    t("local only: " + n, isync.is_local_only(T(n)))
+class PutDownBase: pass
+PutDownBase.__module__ = "carry.put_down_interactions"
+t("local only: any class from carry.put_down_interactions", isync.is_local_only(type("someTuning", (PutDownBase,), {})))
+for n in ("pickUp_Toddler", "carry_PickUp_Sim", "sim_Chat"):
+    t("still synced: " + n, not isync.is_local_only(T(n)))
+print("%d/%d passed" % (ok, ok))

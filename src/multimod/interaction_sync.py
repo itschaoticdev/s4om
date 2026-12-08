@@ -456,7 +456,20 @@ def is_local_only(aff):
     terrain_putdown_wings) pushed onto the copy again gave "Attempting to get an element from next_stage
     on 'PosturePrimitive(posture_CarryWingProxyObject_Back)'" timeline errors."""
     name = str(getattr(aff, "__name__", "") or "").lower()
-    return "wingproxy" in name or name.endswith("putdown_wings")
+    if "wingproxy" in name:
+        return True
+    # 12-07 (167.249.188.124 + GRISBook): carry put-downs ("put_down_anywhere" on a pet toy, "putDown_CarriedSim")
+    # only work when the carry system starts them - pushed by us: "__init__() missing 7 required keyword-only
+    # arguments: 'slot_types_and_costs', ..." every time. Pick-ups still sync.
+    if "putdown" in name or "put_down" in name:
+        return True
+    try:
+        for k in getattr(aff, "__mro__", ()) or ():
+            if str(getattr(k, "__module__", "") or "").startswith("carry.put_down"):
+                return True
+    except Exception:
+        pass
+    return False
 
 
 def is_terrain_interaction(aff):
