@@ -389,6 +389,28 @@ def _queue_notify(text):
     _log("notify queued until in game: {}".format(text[:40]))
 
 
+def lan_connect_timeout(host):
+    """Pure (tested). Seconds to wait for a TCP connect: short for a home-network address, None (the OS
+    default) for anything else."""
+    p = str(host or "").split(".")
+    if len(p) != 4 or not all(x.isdigit() for x in p):
+        return None
+    a, b = int(p[0]), int(p[1])
+    if a == 10 or (a == 192 and b == 168) or (a == 172 and 16 <= b <= 31) or a == 127:
+        return 4.0
+    return None
+
+
+def drop_failed_notices(pending=None, queue=None):
+    """12-09 (Ptitlu): the first port timed out, the next one connected, and the player still got
+    "Connection failed" (held until they were in a lot) next to "Connected". Once connected, a held
+    failure is old news."""
+    pending = _pending_notifs if pending is None else pending
+    queue = _notif_q if queue is None else queue
+    pending[:] = [(ts, t) for ts, t in pending if not str(t).startswith("Connection failed")]
+    queue[:] = [t for t in queue if not str(t).startswith("Connection failed")]
+
+
 def _flush_pending_notifs():
     now = time.time()
     items = [t for ts, t in _pending_notifs if now - ts <= PENDING_NOTIF_TTL]
@@ -2272,8 +2294,15 @@ def _client_thread(host, port=DEFAULT_PORT):
             except Exception:
                 pass
         else:
+            # 12-09 (Ptitlu): a LAN host answers at once; the wrong port (7654 while the host is on 7655)
+            # waited the OS's 21 s before the next port was tried, on every join.
+            t = lan_connect_timeout(host)
+            if t:
+                sock.settimeout(t)
             sock.connect((host, port))
+            sock.settimeout(None)
         _log("connected to {}:{}".format(host, port))
+        drop_failed_notices()
         # 记录主机 IP（主机迁移重连用）——connect 成功后记录
         try:
             from multimod import lobby
