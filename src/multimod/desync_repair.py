@@ -418,6 +418,21 @@ def on_state_check(data, local=None):
 
 
 _loading_skips = 0
+_small_since = None
+LOADING_GRACE = 120     # s: a joiner's lot fills up for a while after it says it is loaded
+
+
+def still_loading(n_host, n_mine, now, since):
+    """Pure (tested). (loading?, new since). 12-09 (Ptitlu): the 12-06 guard only skipped 0 objects here; 11 s
+    after the lot loaded Ptitlu had 1 of the host's 349, so it logged "348 only at the host" and waited 10 min.
+    Far fewer objects than the host (under a tenth) counts as still loading for LOADING_GRACE seconds; a lot
+    that really is that empty (the host built there, this save didn't) is reported after that."""
+    small = n_host > 0 and n_mine < max(1, n_host // 10)
+    if not small:
+        return False, None
+    if since is None:
+        since = now
+    return now - since < LOADING_GRACE, since
 
 
 def on_obj_list(data, local=None, apply=None):
@@ -430,7 +445,9 @@ def on_obj_list(data, local=None, apply=None):
     # 12-06: a joiner whose lot was still loading got the host's list, saw 0 objects here, logged
     # "N only at the host" and then backed off for 10 minutes - so the real check never ran. Skip
     # it while loading; the state check asks for the list again once the lot is up.
-    if local is None and host and not mine:
+    global _small_since
+    loading, _small_since = still_loading(len(host), len(mine), time.time(), _small_since)
+    if local is None and loading:
         global _loading_skips
         _loading_skips += 1
         if _loading_skips in (1, 10, 100):

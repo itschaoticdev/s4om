@@ -109,6 +109,14 @@ def part_a():
     moved = d.on_obj_list({"objs": host_objs}, local=mine, apply=lambda m: calls["moves"].append(m["obj_id"]))
     check("object repair moves only drifted shared objects", moved == 2 and sorted(calls["moves"]) == [2, 3])
     check("objects that exist on one side only are reported", any("only at the host" in str(l) for l in logs))
+    # 12-09 (Ptitlu): 1 of the host's 349 objects 11 s after the lot loaded = still loading, not a desync
+    ld, since = d.still_loading(349, 1, 1000.0, None)
+    check("1 of 349 objects right after load -> still loading", ld and since == 1000.0)
+    ld, since = d.still_loading(349, 1, 1000.0 + d.LOADING_GRACE + 1, since)
+    check("still that few after the grace time -> reported (a lot that really is that empty)", not ld)
+    check("0 objects here -> loading", d.still_loading(10, 0, 5.0, None)[0])
+    check("normal counts -> not loading", d.still_loading(349, 340, 5.0, None) == (False, None))
+    check("host has none -> not loading", d.still_loading(0, 0, 5.0, None) == (False, None))
 
     d.reset()
     lobby.is_travel_active = lambda: True
