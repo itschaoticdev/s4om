@@ -52,8 +52,11 @@ def is_current(mine, *infos):
     return any(k.startswith(mine) for k in known)
 
 
-def message(info):
+def message(info, launcher=False):
     v = (info or {}).get("mod_version") or "a newer version"
+    if launcher:
+        return ("S4OM: your copy of the mod is out of date (latest is {}). Start the game from the S4OM app - "
+                "it updates the mod before the game starts.".format(v))
     return ("S4OM: your copy of the mod is out of date (latest is {}). Install the S4OM app from "
             "s4om.gg/download - it keeps the mod up to date by itself.".format(v))
 
@@ -201,8 +204,11 @@ def has_launcher(cfg_path=CFG_PATH):
 
 def run(build, log, fetch=_fetch, launcher=has_launcher, updater=None):
     """Check once. Sets the message to show (or None). Returns it (tests)."""
+    # 12-09: the launcher skip left players stuck who once used the app (mp_launcher_config.json stays) but
+    # start the game from Steam/EA: 4 of them on 0.7.5.12 / 0.7.6.10 while 0.7.6.11 was out. The launcher
+    # updates the mod before a game it starts, so a launcher start is current here and nothing happens.
     mine = own_hash(build)
-    if not mine or launcher():
+    if not mine:
         return None
     latest = fetch(URL_HTTPS, URL_HTTP)
     if not latest:
@@ -213,7 +219,7 @@ def run(build, log, fetch=_fetch, launcher=has_launcher, updater=None):
         log("update check: mod is current ({})".format(latest.get("mod_version")))
         return None
     log("update check: OUT OF DATE - running {}, latest {}".format(mine, latest.get("mod_version")))
-    msg = message(latest)
+    msg = message(latest, launcher())
     _state["message"] = msg
     if updater is not None:
         try:

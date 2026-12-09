@@ -30,7 +30,8 @@ uc._state.update(message=None, told=False)
 m = uc.run("S4OM.ts4script sha256 aa09ba654d08", logs.append, fetch_ok, lambda: False)
 t("old build, no launcher -> message names latest version", m and "0.7.5.11" in m and "s4om.gg/download" in m)
 uc._state.update(message=None, told=False)
-t("old build WITH launcher -> no message (launcher updates it)", uc.run("S4OM.ts4script sha256 aa09ba654d08", logs.append, fetch_ok, lambda: True) is None)
+m2 = uc.run("S4OM.ts4script sha256 aa09ba654d08", logs.append, fetch_ok, lambda: True)
+t("old build WITH launcher config (game started without the app) -> told to start from the app", m2 and "S4OM app" in m2 and "0.7.5.11" in m2)
 t("offline -> no message", uc.run("S4OM.ts4script sha256 aa09ba654d08", logs.append, lambda u, f=None: None, lambda: False) is None)
 t("source tree -> never checks", uc.run("source tree", logs.append, fetch_ok, lambda: False) is None)
 uc.run("S4OM.ts4script sha256 aa09ba654d08", logs.append, fetch_ok, lambda: False)
@@ -83,6 +84,8 @@ uc._state.update(message="old notice", told=False, pending=(LAT, NEW, arch))
 notes = []
 uc.on_lot(notes.append, lambda p, log: False)
 t("install failed -> the out-of-date notice instead", notes == ["old notice"])
-t("launcher players: updater never called", uc.run("S4OM.ts4script sha256 aa09ba654d08", lg.append, lambda u, f=None: LAT,
-  lambda: True, lambda l, log: 1 / 0) is None)
+called = []
+uc.run("S4OM.ts4script sha256 aa09ba654d08", lg.append, lambda u, f=None: LAT, lambda: True,
+       lambda l, log: called.append(1))
+t("launcher config but game started without the app: self-update still runs (12-09)", called == [1])
 print("%d/%d passed" % (ok, ok))
