@@ -1805,6 +1805,12 @@ def process_message(data, sender_pid=None):
             # 向主机上报自己的进图状态（若已在家庭地段）
             _write_state_file()
             start_heartbeat()  # M3d 增强: 客户端开始心跳
+            # 12-09: a joiner still at the main menu is told to load the host's save (menu_notice)
+            try:
+                from multimod import menu_notice
+                menu_notice.on_joined()
+            except Exception as e:
+                network._log("menu notice error: {}".format(e))
             # v9.21 P1: 客机（含重连）握手完成 → 重置位置基准。
             # 重连后本机 _last_broadcast_pos 仍是旧值 → 只会发 delta，
             # 而房主端的基准可能已随断线失效 → 双向位置都不同步。
