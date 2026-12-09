@@ -2424,6 +2424,35 @@ def already_joined(host, port, sock=None, is_host=None):
     return peer[0] == want and int(peer[1]) == int(port)
 
 
+def split_host_port(host, port=None, default=None):
+    """Pure (tested): "192.168.1.158:7655" -> ("192.168.1.158", 7655). 12-08 FedUpWizardPC typed the host's
+    IP with the port in the launcher's LAN box, the mod added its own and tried "192.168.1.158:7655:7655"
+    (getaddrinfo failed, 20 reconnects). Also strips spaces, a scheme and a trailing slash; [IPv6]:port works."""
+    h = str(host or "").strip()
+    for scheme in ("tcp://", "http://", "https://"):
+        if h.lower().startswith(scheme):
+            h = h[len(scheme):]
+    h = h.strip().rstrip("/")
+    typed = None
+    if h.startswith("["):                       # [v6]:port
+        end = h.find("]")
+        if end > 0:
+            rest = h[end + 1:]
+            h = h[1:end]
+            if rest.startswith(":") and rest[1:].isdigit():
+                typed = int(rest[1:])
+    elif h.count(":") == 1:                     # v4 or name with :port (a bare v6 has more colons)
+        name, _, p = h.partition(":")
+        if p.isdigit():
+            h, typed = name, int(p)
+    try:
+        port = int(port) if port not in (None, "") else None
+    except Exception:
+        port = None
+    use = port or typed or default
+    return h, use
+
+
 @sims4.commands.Command('mp_join', command_type=sims4.commands.CommandType.Live)
 def mp_join(host=None, port=None, _connection=None):
     global _network_thread, _is_host
@@ -2432,10 +2461,7 @@ def mp_join(host=None, port=None, _connection=None):
     if not host:
         output('Usage: mp_join <host IP> [port]')
         return
-    try:
-        port = int(port) if port else DEFAULT_PORT
-    except Exception:
-        port = DEFAULT_PORT
+    host, port = split_host_port(host, port, DEFAULT_PORT)
     # fork 2026-11-27: typed again while already in that game (a player's log: 19 times in one
     # evening) it opened a second connection - new key, the host dropped the old one as a
     # duplicate and the joiner went through a full reconnect each time. Stay connected instead.
@@ -2706,6 +2732,7 @@ def _apply_launcher_config():
         host = cfg.get("host", "")
         if not host:
             return False, "Join mode needs the host's IP"
+        host, port = split_host_port(host, None, port)
         if _network_thread and _network_thread.is_alive():
             return False, 'S4OM is already running'
         _is_host = False
