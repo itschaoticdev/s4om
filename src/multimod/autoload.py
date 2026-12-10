@@ -46,12 +46,65 @@ def _game_version():
         return ""
 
 
+# The function's first bytes in every build so far, up to the RIP displacement that changes with each patch.
+PROLOGUE = bytes.fromhex("405355565741564883ec4048c7442430feffffff448bf133ff893d")
+
+
+def find_prologue(text, text_va):
+    """Pure (tested). The one address in `text` (mapped at text_va) where PROLOGUE starts, or (None, why)."""
+    first = text.find(PROLOGUE)
+    if first < 0:
+        return None, "load function not found in the game's code"
+    if text.find(PROLOGUE, first + 1) >= 0:
+        return None, "load function bytes found more than once"
+    return text_va + first, "ok"
+
+
+def _scan_game():
+    """12-10 (Sims 4 1.130.84.1020): a patch moved the function and its file is encrypted on disk (EA's .ooa
+    protection), so a new KNOWN entry can't be made from the download. The running game is decrypted: look
+    for the function's first bytes in its code section. (address, reason)."""
+    from multimod import native
+    ctypes, _how = native.load_ctypes()
+    import struct
+    base = ctypes.windll.kernel32.GetModuleHandleW(None)
+    if not base:
+        return None, "no game module"
+    pe = struct.unpack_from("<I", ctypes.string_at(base + 0x3C, 4))[0]
+    hdr = ctypes.string_at(base + pe, 0x18 + 0xF0)
+    nsec = struct.unpack_from("<H", hdr, 6)[0]
+    opt = struct.unpack_from("<H", hdr, 0x14)[0]
+    secs = ctypes.string_at(base + pe + 0x18 + opt, 40 * nsec)
+    for i in range(nsec):
+        name = secs[40 * i:40 * i + 8].rstrip(b"\x00")
+        vsize, va = struct.unpack_from("<II", secs, 40 * i + 8)
+        if name == b".text":
+            return find_prologue(ctypes.string_at(base + va, vsize), base + va)
+    return None, "no .text section"
+
+
+_scanned = {}
+
+
 def _load_fn(version=None):
     """ctypes function for the game's load-save-slot, or (None, reason)."""
     version = version or _game_version()
     known = KNOWN.get(version)
     if not known:
-        return None, "game version {} not supported yet".format(version or "?")
+        if version not in _scanned:
+            try:
+                _scanned[version] = _scan_game()
+            except Exception as e:
+                _scanned[version] = (None, "scan failed: {}".format(e))
+            network._log("autoload: game {} not in the table - searched its code: {}".format(
+                version or "?", "found at 0x{:X}".format(_scanned[version][0]) if _scanned[version][0]
+                else _scanned[version][1]))
+        addr, why = _scanned[version]
+        if addr is None:
+            return None, "game version {} not supported yet ({})".format(version or "?", why)
+        from multimod import native
+        ctypes, _how = native.load_ctypes()
+        return ctypes.CFUNCTYPE(None, ctypes.c_int)(addr), "ok"
     addr, sig = known
     from multimod import native
     ctypes, _how = native.load_ctypes()
