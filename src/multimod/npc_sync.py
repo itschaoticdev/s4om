@@ -70,6 +70,11 @@ def reported(sim_id, pos, zone=None):
             return
     except Exception:
         return
+    # 12-10 (Ptitlu, 7 in one join): the zone exists while the loading screen is still up, and the game's
+    # spawner failed there ("'NoneType' object has no attribute 'try_get_spawner_tag_override'",
+    # LoadingScreenActiveFlag 1). Spawn only once our own Sim is in the lot; reports repeat every few seconds.
+    if not network._has_active_sim():
+        return
     if network._is_host:
         if not zone:
             return
