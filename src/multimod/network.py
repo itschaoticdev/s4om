@@ -2355,7 +2355,10 @@ def _client_thread(host, port=DEFAULT_PORT):
         _recv_loop(sock, is_client=True)
     except Exception as e:
         _log("connect error: {}".format(e))
-        _notify('Connection failed: {}'.format(e))
+        # 12-10: a relay refusal (ERR AUTH, ...) already got its friendly message from _relay_error_notice;
+        # the raw "Connection failed: ERR AUTH" next to it told the player nothing.
+        if not any(str(e).startswith(k) for k in RELAY_ERRORS):
+            _notify('Connection failed: {}'.format(e))
         # 记录已知主机 IP（重连调度需要）
         try:
             from multimod import lobby
