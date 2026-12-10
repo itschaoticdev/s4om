@@ -218,6 +218,19 @@ def _apply_trends(trends):
             tracker.set_value(st, float(value))
 
 
+def is_holiday_node(node_type):
+    """Pure (tested). A holiday drama node (HolidayDramaNode and its kin). 12-10 (Judith, 1025 errors in one
+    session): mirrored with schedule_node(type, resolver, time) it has no holiday id here, so the holiday
+    situation it starts asks the holiday service for a holiday that isn't there ("'NoneType' object has no
+    attribute 'traditions'") on every Bouncer update. Holidays come from each player's own calendar in the
+    shared save - they are not mirrored."""
+    try:
+        names = [c.__name__ for c in getattr(node_type, "__mro__", ())] or [type(node_type).__name__]
+    except Exception:
+        return False
+    return any("holiday" in n.lower() for n in names)
+
+
 def _apply_drama(nodes):
     import services
     from date_and_time import DateAndTime
@@ -238,6 +251,9 @@ def _apply_drama(nodes):
         node_type = types.get(n["guid"])
         receiver = sims.get(n["receiver"]) if n["receiver"] else None
         if node_type is None or (n["time"] and DateAndTime(n["time"]) < now):
+            continue
+        if is_holiday_node(node_type):
+            _drama_failed.add(n["uid"])        # not mirrored (see is_holiday_node); not looked at again
             continue
         if receiver is None:
             hh = services.active_household()
