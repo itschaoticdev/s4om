@@ -116,6 +116,31 @@ def part_a():
     check("still that few after the grace time -> reported (a lot that really is that empty)", not ld)
     check("0 objects here -> loading", d.still_loading(10, 0, 5.0, None)[0])
     check("normal counts -> not loading", d.still_loading(349, 340, 5.0, None) == (False, None))
+    # 12-10 (macho + Judith): objects the host bought have another id here - reported under the host's id
+    import types as _types
+    fake_bs = _types.ModuleType("multimod.buy_sync")
+    class _O:
+        def __init__(self, i): self.id = i
+    fake_bs._iter_lot_objects = lambda: [_O(111), _O(9001)]
+    fake_bs._obj_state = lambda o: (1.0, 0.0, 2.0, 0.5)
+    fake_bs._remote_ids = {555: 9001}           # host's 555 is our 9001
+    real_bs = sys.modules.get("multimod.buy_sync")
+    sys.modules["multimod.buy_sync"] = fake_bs
+    import multimod as _mm
+    old_attr = getattr(_mm, "buy_sync", None); _mm.buy_sync = fake_bs
+    try:
+        network._is_host = False
+        ids = [o[0] for o in d.collect_objects()]
+        check("joiner reports a synced purchase under the host's id", sorted(ids) == [111, 555])
+        network._is_host = True
+        ids = [o[0] for o in d.collect_objects()]
+        check("host reports its own ids", sorted(ids) == [111, 9001])
+    finally:
+        network._is_host = False
+        if real_bs is not None: sys.modules["multimod.buy_sync"] = real_bs
+        else: sys.modules.pop("multimod.buy_sync", None)
+        if old_attr is not None: _mm.buy_sync = old_attr
+
     check("host has none -> not loading", d.still_loading(0, 0, 5.0, None) == (False, None))
 
     d.reset()

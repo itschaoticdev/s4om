@@ -100,11 +100,17 @@ def collect_objects():
     out = []
     try:
         from multimod import buy_sync
+        # 12-10 (macho + Judith): an object the host bought is placed here under a NEW id (buy_sync._remote_ids:
+        # host id -> ours), so every synced purchase counted as "1 only at the host, 1 only here" for good and
+        # the digest never matched. A joiner reports such objects under the host's id; the host's ids are the
+        # reference, so the host reports its own.
+        to_host = {} if network._is_host else {int(l): int(h) for h, l in getattr(buy_sync, "_remote_ids", {}).items()}
         for obj in buy_sync._iter_lot_objects():
             st = buy_sync._obj_state(obj)
             oid = getattr(obj, "id", 0)
             if st is None or not oid:
                 continue
+            oid = to_host.get(int(oid), int(oid))
             out.append([int(oid), round(st[0], 2), round(st[1], 2), round(st[2], 2), round(st[3], 3)])
             if len(out) >= MAX_OBJECTS:
                 break
