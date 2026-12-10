@@ -9,6 +9,7 @@ sys.modules["multimod.userdir"] = ud; sys.modules["multimod"].userdir = ud
 here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("multimod.update_check", os.path.join(here, "..", "src", "multimod", "update_check.py"))
 uc = importlib.util.module_from_spec(spec); spec.loader.exec_module(uc)
+uc.launcher_cache_dir = lambda: os.path.join(tmp, "appcache")   # never the real %LOCALAPPDATA%\S4OM
 
 ok = 0
 def t(name, cond):
@@ -88,4 +89,20 @@ called = []
 uc.run("S4OM.ts4script sha256 aa09ba654d08", lg.append, lambda u, f=None: LAT, lambda: True,
        lambda l, log: called.append(1))
 t("launcher config but game started without the app: self-update still runs (12-09)", called == [1])
+# 12-10: the S4OM app reinstalled its own older mod at every start - the self-update now seeds the app's cache
+import json as _j
+cd = tempfile.mkdtemp()
+L = {"mod_version": "0.7.6.16", "mod_sha256": "AB" * 32, "version": "0.7.6", "mod_min_launcher": "0.7.1"}
+t("no app cache yet: written with latest.json's app version", uc.seed_launcher_cache(L, b"NEWMOD", logs.append, cd))
+m = _j.load(open(os.path.join(cd, "mod.json")))
+t("cache meta names the app version, the sha (lower case) and the version",
+  m["launcher"] == "0.7.6" and m["sha256"] == ("ab" * 32) and m["mod_version"] == "0.7.6.16")
+t("cache file is the new mod", open(os.path.join(cd, "S4OM.ts4script"), "rb").read() == b"NEWMOD")
+_j.dump({"sha256": "x", "launcher": "0.7.5.2"}, open(os.path.join(cd, "mod.json"), "w"))
+uc.seed_launcher_cache(L, b"NEWER", logs.append, cd)
+t("an existing cache keeps ITS app version (the app checks it)", _j.load(open(os.path.join(cd, "mod.json")))["launcher"] == "0.7.5.2")
+_j.dump({"sha256": "x", "launcher": "0.6.9"}, open(os.path.join(cd, "mod.json"), "w"))
+t("an app older than mod_min_launcher: cache left alone", not uc.seed_launcher_cache(L, b"X", logs.append, cd)
+  and open(os.path.join(cd, "S4OM.ts4script"), "rb").read() == b"NEWER")
+
 print("%d/%d passed" % (ok, ok))

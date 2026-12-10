@@ -125,6 +125,54 @@ def _get_bytes(url):
     return None
 
 
+def launcher_cache_dir():
+    """The S4OM app's mod cache (s4om_launcher.mod_cache_dir)."""
+    if sys.platform == "darwin":
+        base = os.path.expanduser("~/Library/Application Support")
+    else:
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "S4OM", "mod")
+
+
+def seed_launcher_cache(latest, data, log, cache_dir=None):
+    """12-10 (Axelnev + Ptitlu, both back on 0.7.5.8 the day after 0.7.6.14 had installed itself): the S4OM
+    app copies ITS mod into Mods at every start whenever the files differ - its cached update, else the copy
+    packed inside the app - so a mod that updated itself was put back to the app's older one each time. The
+    verified new file goes into the app's cache too, with the app version the cache already names (else the
+    app version from latest.json), so the app's next start installs this one. Returns True when written."""
+    import json as _json
+    d = cache_dir or launcher_cache_dir()
+    try:
+        meta_p = os.path.join(d, "mod.json")
+        old = {}
+        try:
+            with open(meta_p, encoding="utf-8") as f:
+                old = _json.load(f) or {}
+        except (OSError, ValueError):
+            pass
+        app = str(old.get("launcher") or (latest or {}).get("version") or "")
+        if not app:
+            return False
+        vt = lambda v: tuple(int(x) for x in str(v).split(".") if x.isdigit())
+        if vt(app) < vt((latest or {}).get("mod_min_launcher") or "0"):
+            return False                      # that app can't run this mod: leave its cache alone
+        os.makedirs(d, exist_ok=True)
+        tmp = os.path.join(d, "S4OM.ts4script.download")
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, os.path.join(d, "S4OM.ts4script"))
+        with open(meta_p + ".tmp", "w", encoding="utf-8") as f:
+            _json.dump({"sha256": str(latest.get("mod_sha256") or "").lower(), "launcher": app,
+                        "mod_version": latest.get("mod_version", ""), "at": int(__import__("time").time()),
+                        "by": "mod self-update"}, f)
+        os.replace(meta_p + ".tmp", meta_p)
+        log("self-update: the S4OM app's mod cache now has {} too (app {})".format(latest.get("mod_version"), app))
+        return True
+    except Exception as e:
+        log("self-update: couldn't update the app's mod cache: {}".format(e))
+        return False
+
+
 def prepare_update(latest, log, archive=None, get_bytes=_get_bytes):
     """Background thread: download + verify. Returns (latest, data, archive) or None."""
     archive = archive or archive_path()
@@ -137,6 +185,7 @@ def prepare_update(latest, log, archive=None, get_bytes=_get_bytes):
         return None
     log("self-update: {} downloaded and verified ({} bytes); installed at the next lot entry".format(
         latest.get("mod_version"), len(data)))
+    seed_launcher_cache(latest, data, log)
     return (latest, data, archive)
 
 
