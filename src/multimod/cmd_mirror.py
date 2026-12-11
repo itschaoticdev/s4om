@@ -65,6 +65,25 @@ SPECS = {
     "bucks.unlock_multiple_perks": ("bucks.bucks_commands", "unlock_multiple_perks_with_buck_type", {}),
     "bucks.lock_perk": ("bucks.bucks_commands", "lock_perk_by_name_or_id", {"sim": [2]}),
     "bucks.lock_all_perks_for_bucks_type": ("bucks.bucks_commands", "lock_all_perks_for_bucks_type", {"sim": [1]}),
+    # from S4MP's own command list (12-11 dig): For Rent landlords, notes, Social Bunny, university, fame,
+    # whim locks, Eco Lifestyle utilities. Ids in them are the same on every PC.
+    # (the game's file defines select_tenant twice; the second is a debug command, which leaves the module name
+    # None - the real one is found by its arguments)
+    "multi_unit.select_tenant": ("multi_unit.multi_unit_commands", "select_tenant", {"has_arg": "household_id"}),
+    "multi_unit.set_unit_rent_price": ("multi_unit.multi_unit_commands", "set_unit_rent_price", {}),
+    "multi_unit.set_unit_signed_lease_length": ("multi_unit.multi_unit_commands", "set_unit_signed_lease_length", {}),
+    "notebook.save_notes": ("notebook.notebook_commands", "save_notes", {}),
+    "social_media.add_reaction_to_post_ids": ("social_media.social_media_commands",
+                                              "add_social_media_reaction_to_post_ids", {}),
+    "social_media.social_media_mark_messages_seen": ("social_media.social_media_commands",
+                                                     "social_media_mark_messages_seen", {}),
+    "social_media.social_media_mark_posts_seen": ("social_media.social_media_commands", "social_media_mark_posts_seen", {}),
+    "social_media.social_media_remove_friend": ("social_media.social_media_commands", "social_media_remove_friend", {}),
+    "university.enroll": ("sims.university.university_commands", "enroll", {"sim": [2]}),
+    "fame.set_allow_fame": ("fame.fame_commands", "set_allow_fame", {"sim": [1]}),
+    "whims.toggle_lock": ("server_commands.whim_commands", "toggle_lock", {"sim": [1]}),
+    "bills.sell_excess_utility": ("sims.bills_commands", "sell_excess_utility", {"active_sim": True}),
+    "bills.set_utility_end_bill_action": ("sims.bills_commands", "set_utility_end_bill_action", {"active_sim": True}),
     # club outfits: club_sync moves the club itself, but the game's update_club_from_data skips these three
     "clubs.set_club_outfit_style": ("clubs.club_commands", "set_club_outfit_style", {}),
     "clubs.set_club_outfit_color": ("clubs.club_commands", "set_club_outfit_color", {}),
@@ -381,9 +400,10 @@ def on_message(data, sender_pid=None):
             mod.id_generator = _ForcedId(real, int(data["new_id"]))
         if spec.get("active_sim") and data.get("sim"):
             them = services.sim_info_manager().get(int(data["sim"]))
-            if them is not None:                           # the command asks for "the active Sim" = the sender's
-                real_active = services.active_sim_info
+            if them is not None:                           # "the active Sim / household" = the sender's
+                real_active = (services.active_sim_info, services.active_household)
                 services.active_sim_info = lambda: them
+                services.active_household = lambda: them.household
         args = data.get("args") or []
         if data.get("tgz"):
             args = apply_tg(args, data["tgz"], {z: u for u, z in _travel_groups().items()})
@@ -395,8 +415,29 @@ def on_message(data, sender_pid=None):
         if real is not None:
             mod.id_generator = real
         if real_active is not None:
-            services.active_sim_info = real_active
+            services.active_sim_info, services.active_household = real_active
         _mirroring = False
+
+
+def _argnames(func):
+    try:
+        return inspect.getfullargspec(func).args
+    except Exception:
+        return []
+
+
+_shadowed = {}             # (module, function, arg) -> found function or None (looked once: gc walk is slow)
+
+
+def _find_shadowed(modname, fname, arg):
+    """A command function whose module name was taken by a later definition (still alive in the game's
+    command registration)."""
+    key = (modname, fname, arg)
+    if key not in _shadowed:
+        import gc
+        _shadowed[key] = next((o for o in gc.get_objects() if inspect.isfunction(o) and o.__name__ == fname
+                               and o.__module__ == modname and arg in _argnames(o)), None)
+    return _shadowed[key]
 
 
 def install(force=False):
@@ -414,6 +455,8 @@ def install(force=False):
                     continue
             mod = importlib.import_module(modname)
             func = getattr(mod, fname, None)
+            if spec.get("has_arg") and (func is None or spec["has_arg"] not in _argnames(func)):
+                func = _find_shadowed(modname, fname, spec["has_arg"])
             if func is None:
                 continue
             if _funcs.get(name) is func and not force:
