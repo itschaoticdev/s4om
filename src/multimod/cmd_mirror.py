@@ -59,6 +59,10 @@ SPECS = {
     "business.set_advertising": ("business.business_commands", "set_advertising_type", {}),
     "business.set_quality": ("business.business_commands", "set_quality", {}),
     "restaurant.set_ingredient_quality": ("restaurants.restaurant_commands", "set_ingredient_quality", {}),
+    # club outfits: club_sync moves the club itself, but the game's update_club_from_data skips these three
+    "clubs.set_club_outfit_style": ("clubs.club_commands", "set_club_outfit_style", {}),
+    "clubs.set_club_outfit_color": ("clubs.club_commands", "set_club_outfit_color", {}),
+    "clubs.set_outfit_setting": ("clubs.club_commands", "set_outfit_setting", {}),
     # getaways (Adventure Awaits, EP20). Plan + edit = create_getaway_situation (drama_node_uid = the plan being
     # edited, or the running getaway's travel group); the plan's drama node gets the sender's uid everywhere.
     # zone 0 = "here", time 0 = "now", and the planner = "the active Sim": all made the sender's.
