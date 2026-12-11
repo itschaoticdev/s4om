@@ -121,7 +121,7 @@ ZONE_STREAM_TYPES = frozenset(("sim_pos", "sim_state", "mood", "activity", "inte
                                "money_sync", "stats_sync", "state_check"))
 ZONE_EVENT_TYPES = frozenset(("object_state", "sim_look", "inventory", "relationship", "world_state",
                               "event_start", "event_end", "object_pos", "object_new", "object_del", "object_look", "npc_data",
-                              "build_op", "lot_dust"))
+                              "build_op", "lot_dust", "club_state"))
 MAX_LOT_HELD = 3000
 _lot_held = []             # (msg, sender_pid) waiting for the lot
 _lot_held_stats = [0, 0]   # held, skipped - this loading
@@ -146,7 +146,7 @@ HOST_ONLY_TYPES = frozenset([
     "challenge_start", "challenge_update", "challenge_end",
     "resync_start", "resync_ready", "resync_failed", "sim_owners", "world_state",
     "host_left", "host_back", "start_hold", "control_rules", "world_move", "byos_import", "object_state", "npc_data",
-    "lot_live", "lot_rebase", "lot_live_refused",
+    "lot_live", "lot_rebase", "lot_live_refused", "club_state",
 ])
 
 # fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
@@ -844,6 +844,16 @@ def _process_incoming():
                     object_state_sync.on_dust(data)
                 except Exception as e:
                     _log("lot_dust err: {}".format(e))
+            elif mtype in ("club_state", "club_up"):
+                # 12-11: clubs + gatherings (club_sync.py)
+                try:
+                    from multimod import club_sync
+                    if mtype == "club_state":
+                        club_sync.on_state(data)
+                    else:
+                        club_sync.on_up(data, sender_pid)
+                except Exception as e:
+                    _log("club_sync err: {}".format(e))
             elif mtype in ("build_op", "build_op_fail"):
                 # 12-11: wall-by-wall building - each build op as it happens (build_ops.py)
                 try:
@@ -1277,6 +1287,11 @@ def _desync_tick():
         build_ops.tick()
     except Exception as e:
         _log("build_ops tick error: {}".format(e))
+    try:
+        from multimod import club_sync
+        club_sync.tick()
+    except Exception as e:
+        _log("club_sync tick error: {}".format(e))
     try:
         from multimod import activity_sync
         activity_sync.tick()

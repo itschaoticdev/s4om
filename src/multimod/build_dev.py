@@ -686,6 +686,41 @@ try:
                 a2 = _sy._autonomy_state_name(sim)
                 svc.set_autonomy_for_active_sim(was)
                 res = (True, me, a1, a2, me in _sy._disabled_autonomy_sims, _sy._autonomy_state_name(sim))
+            elif what == "clubs":                  # club_sync round trip: edit, members, create+delete, gathering
+                from multimod import club_sync as _c
+                svc = _c._svc()
+                n0 = len(list(svc.clubs))
+                club = next((c for c in svc.clubs if len(c.members) >= 2), None)
+                if club is None:
+                    res = (False, "no club with 2+ members", n0)
+                else:
+                    orig = _c._save(club)
+                    d0 = _c._digest(orig)
+                    p = _c._proto()
+                    p.CopyFrom(orig)
+                    p.name = "S4OM test club"
+                    drop = p.members[-1]
+                    del p.members[-1]
+                    _c._apply_sets([p.SerializeToString()], svc)
+                    edited = (str(club._name), len(club.members), drop in [m.sim_id for m in club.members])
+                    _c._apply_sets([orig.SerializeToString()], svc)
+                    back = (_c._digest(_c._save(club)) == d0, len(club.members))
+                    q = _c._proto()
+                    q.CopyFrom(orig)
+                    q.club_id = orig.club_id + 7
+                    q.name = "S4OM copy"
+                    made = _c._apply_sets([q.SerializeToString()], svc)
+                    n1 = len(list(svc.clubs))
+                    gone = _c._apply_dels([q.club_id], svc)
+                    g = None
+                    if arg == "gather":
+                        svc.start_gathering(club, zone_id=_c._zone(), ignore_zone_validity=True)
+                        g1 = _c.gathering_ids()
+                        gg = svc.clubs_to_gatherings_map.get(club)
+                        if gg is not None:
+                            gg._self_destruct()
+                        g = (g1, _c.gathering_ids())
+                    res = (True, int(club.club_id), n0, edited, back, made, n1, gone, len(list(svc.clubs)), g)
             elif what == "dust":
                 from multimod import object_state_sync as _o
                 res = (True, _o._dust_commodity(), _o.read_dust())

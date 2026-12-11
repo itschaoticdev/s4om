@@ -209,6 +209,21 @@ def dust_tests():
           "lot_dust" in nw.PEER_RELAY_TYPES and "lot_dust" in nw.ZONE_EVENT_TYPES)
 
 
+def club_tests():
+    from multimod import club_sync as cs, network as nw
+    check("clubs: new / changed / gone (full)", cs.plan_clubs({1: "a", 2: "b"}, {2: "x", 3: "c"}, True) == ([1], [2], [3]))
+    check("clubs: partial set never deletes", cs.plan_clubs({1: "a"}, {3: "c"}, False) == ([1], [], []))
+    check("clubs: same digests -> nothing", cs.plan_clubs({1: "a"}, {1: "a"}, True) == ([], [], []))
+    check("clubs: gatherings start/end to match host", cs.plan_gatherings([1, 2], [2, 5]) == ([1], [5]))
+    check("clubs: changed() new+edit+removed", cs.changed({1: "a", 2: "b"}, {1: "a", 2: "c", 4: "d"}) == ([2, 4], [])
+          and cs.changed({1: "a"}, {}) == ([], [1]))
+    check("clubs: members add/remove + leader", cs.plan_members([1, 2, 3], [2, 4], 3, 2) == ([1, 3], [4], 3))
+    check("clubs: same leader -> no reassign", cs.plan_members([1], [1], 1, 1) == ([], [], None))
+    check("network: club_state host-only + waits for lot, club_up not relayed",
+          "club_state" in nw.HOST_ONLY_TYPES and "club_state" in nw.ZONE_EVENT_TYPES
+          and "club_up" not in nw.PEER_RELAY_TYPES)
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -216,6 +231,7 @@ def main():
     clock_tests()
     fav_tests()
     dust_tests()
+    club_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 
