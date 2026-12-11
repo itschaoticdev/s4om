@@ -120,7 +120,7 @@ MAX_MSGS_PER_TICK = 200
 ZONE_STREAM_TYPES = frozenset(("sim_pos", "sim_state", "mood", "activity", "interaction", "clock",
                                "money_sync", "stats_sync", "state_check"))
 ZONE_EVENT_TYPES = frozenset(("object_state", "sim_look", "inventory", "relationship", "world_state",
-                              "event_start", "event_end", "object_pos", "object_new", "object_del", "npc_data"))
+                              "event_start", "event_end", "object_pos", "object_new", "object_del", "object_look", "npc_data"))
 MAX_LOT_HELD = 3000
 _lot_held = []             # (msg, sender_pid) waiting for the lot
 _lot_held_stats = [0, 0]   # held, skipped - this loading
@@ -152,7 +152,7 @@ HOST_ONLY_TYPES = frozenset([
 # every other joiner - before this, in rooms of 3+ joiners never saw each other move.
 PEER_RELAY_TYPES = frozenset([
     "sim_pos", "mood", "interaction", "inventory", "relationship", "object_pos",
-    "stats_sync", "money_sync", "object_new", "object_del", "sim_state", "event_start", "event_end", "sim_look", "object_state", "activity",
+    "stats_sync", "money_sync", "object_new", "object_del", "object_look", "sim_state", "event_start", "event_end", "sim_look", "object_state", "activity",
     "build_lock", "player_left_lot",
 ])
 
@@ -827,7 +827,7 @@ def _process_incoming():
                     sim_state_sync.process_message(data)
                 except Exception as e:
                     _log("sim_state err: {}".format(e))
-            elif mtype in ("object_pos", "object_new", "object_del"):
+            elif mtype in ("object_pos", "object_new", "object_del", "object_look"):
                 # v9.17: Buy 家具同步（阶段 5 后半——家具放置/旋转/移动）
                 # (竞品 S4MP/SimSync 均确认 buy mode 可同步、build mode 不做)
                 try:

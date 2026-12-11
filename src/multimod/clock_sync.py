@@ -58,6 +58,8 @@ def _install_clock_hook():
                             network._log("start hold clock error: {}".format(e))
                         # 主机：正常执行 + 广播给客机
                         result = _orig_set_clock_speed(self, speed, *args, **kwargs)
+                        if is_ui_modal(args, kwargs):
+                            return result      # the host's own screen paused - not everyone's
                         try:
                             network._log("clock: host speed -> {} (result {})".format(int(speed), result))
                         except Exception:
@@ -67,6 +69,8 @@ def _install_clock_hook():
                         except Exception as e:
                             network._log("clock broadcast error: {}".format(e))
                         return result
+                    if is_ui_modal(args, kwargs):
+                        return _orig_set_clock_speed(self, speed, *args, **kwargs)    # our own pop-up pause
                     if _applying_remote:
                         # 来自主机的广播 → 放行
                         return _orig_set_clock_speed(self, speed, *args, **kwargs)
@@ -189,9 +193,36 @@ def get_current_speed():
         gcs = _get_game_clock()
         if gcs is None:
             return None
-        return shareable_speed(gcs.clock_speed)
+        return shareable_speed(gameplay_speed(gcs))
     except Exception:
         return None
+
+
+UI_MODAL_SOURCE = 1     # clock.GameSpeedChangeSource.UI_MODAL
+
+
+def gameplay_speed(gcs):
+    """The speed without the pauses a player's own screen adds: a pop-up, the map, the ESC menu,
+    the Steam/EA overlay and build mode push a UI_MODAL pause (clock.GameClockService.push_speed).
+    clock_speed includes them, so a host reading a pop-up paused every joiner at the next state
+    refresh. persistable_clock_speed is the game's own "speed without UI pauses" (what it saves).
+    2026-12-11: S4MP 0.45/0.48 stopped these pauses reaching other players; same here."""
+    try:
+        sp = gcs.persistable_clock_speed
+        if sp is not None:
+            return sp
+    except Exception:
+        pass
+    return gcs.clock_speed
+
+
+def is_ui_modal(args, kwargs):
+    """set_clock_speed(speed, source, ...) called for a UI pause (not a player's play/pause)."""
+    src = kwargs.get("source", args[0] if args else None)
+    try:
+        return src is not None and int(src) == UI_MODAL_SOURCE
+    except (TypeError, ValueError):
+        return False
 
 
 def shareable_speed(speed):

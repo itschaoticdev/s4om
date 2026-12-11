@@ -160,7 +160,8 @@ def _iter_lot_objects():
 
 
 def _obj_state(obj):
-    """(x, y, z, rot, level, def_id) or None."""
+    """(x, y, z, rot, level, def_id, scale) or None. def_id changes when a player picks another
+    colour/swatch in buy mode (the same object, new definition); scale = buy mode's resize."""
     try:
         pos = getattr(obj, "position", None)
         if pos is None:
@@ -181,7 +182,12 @@ def _obj_state(obj):
             def_id = int(obj.definition.id)
         except Exception:
             def_id = 0
-        return (float(pos.x), float(pos.y), float(pos.z), rot, level, def_id)
+        scale = 1.0
+        try:
+            scale = round(float(obj.scale), 3)
+        except Exception:
+            scale = 1.0
+        return (float(pos.x), float(pos.y), float(pos.z), rot, level, def_id, scale)
     except Exception:
         return None
 
@@ -192,6 +198,23 @@ def _moved(prev, cur):
     return dx >= MOVE_THRESHOLD or abs(prev[3] - cur[3]) >= ROT_THRESHOLD or level_changed
 
 
+SCALE_THRESHOLD = 0.01
+
+
+def _restyled(prev, cur):
+    """Same object, another colour (definition) or size. 2026-12-11: S4MP has synced buy-mode
+    colour + scale since 2021; ours only sent moves, so a recoloured/resized object stayed as it
+    was on everyone else's screen."""
+    if len(prev) > 5 and len(cur) > 5 and prev[5] and cur[5] and prev[5] != cur[5]:
+        return True
+    if len(prev) > 6 and len(cur) > 6:
+        try:
+            return abs(float(prev[6]) - float(cur[6])) >= SCALE_THRESHOLD
+        except (TypeError, ValueError):
+            return False
+    return False
+
+
 def diff(previous, current, baseline_done=True):
     """Events from two snapshots {obj_id: state}. Pure - tested without the game."""
     events = []
@@ -200,7 +223,10 @@ def diff(previous, current, baseline_done=True):
         if prev is None:
             if baseline_done:
                 events.append(("new", oid, st))
-        elif _moved(prev, st):
+            continue
+        if _restyled(prev, st):
+            events.append(("look", oid, st))
+        if _moved(prev, st):
             events.append(("pos", oid, st))
     for oid in previous:
         if oid not in current:
@@ -255,9 +281,12 @@ def poll_once():
         if kind == "pos":
             _send({"type": "object_pos", "obj_id": wid, "x": st[0], "y": st[1], "z": st[2], "rot": st[3],
                    "level": st[4], "ts": time.time()})
+        elif kind == "look":
+            _send({"type": "object_look", "obj_id": wid, "def_id": st[5],
+                   "scale": st[6] if len(st) > 6 else 1.0, "ts": time.time()})
         elif kind == "new" and st[5]:
             _send({"type": "object_new", "obj_id": wid, "def_id": st[5], "x": st[0], "y": st[1], "z": st[2],
-                   "rot": st[3], "level": st[4], "ts": time.time()})
+                   "rot": st[3], "level": st[4], "scale": st[6] if len(st) > 6 else 1.0, "ts": time.time()})
         elif kind == "del":
             _send({"type": "object_del", "obj_id": wid, "ts": time.time()})
             _local_to_remote.pop(oid, None)
@@ -303,8 +332,29 @@ def _remember(obj):
             _last_objs[int(obj.id)] = st      # so our poll doesn't send it straight back
 
 
+def _apply_look(obj, def_id, scale):
+    """Another player's colour (definition) / size for this object. Returns what changed."""
+    changed = []
+    try:
+        def_id = int(def_id or 0)
+        if def_id and int(obj.definition.id) != def_id:
+            obj.set_definition(def_id)
+            changed.append("colour")
+    except Exception as e:
+        network._log("buy_sync: colour change failed: {}".format(e))
+    try:
+        if scale is not None:
+            scale = float(scale)
+            if 0.05 <= scale <= 20.0 and abs(float(obj.scale) - scale) >= SCALE_THRESHOLD:
+                obj.scale = scale
+                changed.append("size")
+    except Exception as e:
+        network._log("buy_sync: size change failed: {}".format(e))
+    return changed
+
+
 def process_message(data):
-    """object_pos / object_new / object_del from another player."""
+    """object_pos / object_new / object_del / object_look from another player."""
     try:
         t = data.get("type", "object_pos")
         rid = int(data.get("obj_id", 0))
@@ -319,6 +369,15 @@ def process_message(data):
                 obj.destroy(source=obj, cause="S4OM: removed by another player")
                 network._log("buy_sync: removed {}".format(oid))
             _remote_ids.pop(rid, None)
+            return
+        if t == "object_look":
+            obj = _local_obj(rid)
+            if obj is None:
+                return
+            changed = _apply_look(obj, data.get("def_id"), data.get("scale"))
+            _remember(obj)
+            if changed:
+                network._log("buy_sync: {} of {} changed ({})".format(" + ".join(changed), int(obj.id), data.get("def_id")))
             return
         x, y, z = float(data.get("x", 0)), float(data.get("y", 0)), float(data.get("z", 0))
         rot, level = float(data.get("rot", 0)), int(data.get("level", 0) or 0)
@@ -336,6 +395,8 @@ def process_message(data):
                 build_buy.add_object_to_buildbuy_system(obj.id)
             except Exception as e:
                 network._log("buy_sync place error: {}".format(e))
+            if data.get("scale") not in (None, 1, 1.0):
+                _apply_look(obj, None, data.get("scale"))
             _remember(obj)
             network._log("buy_sync: placed def {} as {} at {:.1f},{:.1f}".format(data.get("def_id"), int(obj.id), x, z))
             return

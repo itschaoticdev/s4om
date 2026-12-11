@@ -1,0 +1,170 @@
+# -*- coding: utf-8 -*-
+"""2026-12-11 S4MP parity: buy-mode colour/scale sync + host UI pauses not shared.
+
+Run:  py -3.7 -X utf8 tools/s4mp_parity_test.py
+"""
+import os
+import sys
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import two_process_test as t  # noqa: E402
+
+res = []
+
+
+def check(name, ok):
+    res.append(bool(ok))
+    print("PASS" if ok else "FAIL", name)
+
+
+def buy_tests():
+    from multimod import network, buy_sync
+    logs = []
+    network._log = logs.append
+
+    # --- diff: colour (definition) / size changes on the same object
+    base = {1: (0, 0, 0, 0, 0, 10, 1.0), 2: (1, 0, 1, 0, 0, 11, 1.0)}
+    ev = buy_sync.diff(base, {1: (0, 0, 0, 0, 0, 99, 1.0), 2: (1, 0, 1, 0, 0, 11, 1.0)})
+    check("diff: new colour -> look event", [(k, o) for k, o, _ in ev] == [("look", 1)])
+    ev = buy_sync.diff(base, {1: (0, 0, 0, 0, 0, 10, 1.5), 2: (1, 0, 1, 0, 0, 11, 1.0)})
+    check("diff: resized -> look event", [(k, o) for k, o, _ in ev] == [("look", 1)])
+    ev = buy_sync.diff(base, {1: (0, 0, 0, 0, 0, 10, 1.004), 2: (1, 0, 1, 0, 0, 11, 1.0)})
+    check("diff: float noise in scale -> nothing", ev == [])
+    ev = buy_sync.diff(base, {1: (5, 0, 5, 0, 0, 99, 2.0), 2: (1, 0, 1, 0, 0, 11, 1.0)})
+    check("diff: recoloured + moved -> look + pos", sorted(k for k, _, _ in ev) == ["look", "pos"])
+    old = {1: (0, 0, 0, 0, 0, 10)}
+    check("diff: old 6-field states still work", buy_sync.diff(old, {1: (0, 0, 0, 0, 0, 10)}) == [])
+    check("diff: unknown def (0) is not a colour change",
+          buy_sync.diff({1: (0, 0, 0, 0, 0, 0, 1.0)}, {1: (0, 0, 0, 0, 0, 10, 1.0)}) == [])
+
+    # --- poll sends object_look with def + scale
+    sent = []
+    buy_sync._send = sent.append
+    live = {1: (0, 0, 0, 0, 0, 10, 1.0)}
+    buy_sync._iter_lot_objects = lambda: [types.SimpleNamespace(id=k) for k in live]
+    buy_sync._obj_state = lambda o: live[o.id]
+    buy_sync._zone_running = lambda: True
+    buy_sync.lot_up()
+    buy_sync.poll_once()
+    live[1] = (0, 0, 0, 0, 0, 12, 0.5)
+    buy_sync.poll_once()
+    looks = [m for m in sent if m.get("type") == "object_look"]
+    check("poll: object_look sent with new def + scale",
+          len(looks) == 1 and looks[0]["def_id"] == 12 and looks[0]["scale"] == 0.5 and looks[0]["obj_id"] == 1)
+    live[2] = (3, 0, 3, 0, 0, 20, 2.0)
+    buy_sync.poll_once()
+    news = [m for m in sent if m.get("type") == "object_new"]
+    check("poll: object_new carries scale", len(news) == 1 and news[0]["scale"] == 2.0)
+
+    # --- receiving side
+    class Obj:
+        def __init__(self, oid, def_id=10, scale=1.0):
+            self.id, self.scale, self.location, self.destroyed = oid, scale, None, False
+            self.definition = types.SimpleNamespace(id=def_id)
+
+        def set_definition(self, def_id):
+            self.definition = types.SimpleNamespace(id=def_id)
+
+        def destroy(self, **kw):
+            self.destroyed = True
+    store = {700: Obj(700)}
+    made = []
+
+    def create_object(def_id):
+        o = Obj(9000 + len(made), def_id)
+        made.append(o)
+        store[o.id] = o
+        return o
+    sys.modules["objects"] = types.ModuleType("objects")
+    sys.modules["objects.system"] = types.SimpleNamespace(create_object=create_object)
+    sys.modules["build_buy"] = types.SimpleNamespace(add_object_to_buildbuy_system=lambda oid: None)
+    sys.modules["services"].object_manager = lambda: types.SimpleNamespace(get=store.get)
+    buy_sync._location = lambda *a: ("loc",) + a
+    buy_sync._obj_state = lambda o: (0, 0, 0, 0, 0, o.definition.id, o.scale)
+    buy_sync.process_message({"type": "object_look", "obj_id": 700, "def_id": 55, "scale": 1.25})
+    o = store[700]
+    check("apply: colour + size set on our copy", o.definition.id == 55 and o.scale == 1.25)
+    check("apply: remembered, so our poll doesn't echo it", buy_sync._last_objs.get(700) == (0, 0, 0, 0, 0, 55, 1.25))
+    buy_sync.process_message({"type": "object_look", "obj_id": 700, "def_id": 55, "scale": 999})
+    check("apply: absurd scale refused", o.scale == 1.25)
+    buy_sync.process_message({"type": "object_look", "obj_id": 4242, "def_id": 55, "scale": 2})
+    check("apply: unknown object ignored quietly", not any("error" in str(l) for l in logs))
+    buy_sync.process_message({"type": "object_new", "obj_id": 801, "def_id": 77, "x": 1, "y": 0, "z": 2,
+                              "rot": 0, "level": 0, "scale": 0.75})
+    check("apply: new object placed at the sender's size", made and made[-1].scale == 0.75)
+    buy_sync.process_message({"type": "object_new", "obj_id": 802, "def_id": 78, "x": 1, "y": 0, "z": 2,
+                              "rot": 0, "level": 0})
+    check("apply: old sender without scale -> default size", made[-1].scale == 1.0)
+
+    from multimod import network as nw
+    check("network: object_look relayed to other joiners", "object_look" in nw.PEER_RELAY_TYPES)
+    check("network: object_look waits for the lot", "object_look" in nw.ZONE_EVENT_TYPES)
+
+
+def clock_tests():
+    from multimod import clock_sync, network
+    gcs = types.SimpleNamespace(clock_speed=0, persistable_clock_speed=2)
+    check("clock: UI pause not in the shared speed", clock_sync.gameplay_speed(gcs) == 2)
+    check("clock: no persistable -> clock_speed",
+          clock_sync.gameplay_speed(types.SimpleNamespace(clock_speed=3)) == 3)
+    real = clock_sync._get_game_clock
+    clock_sync._get_game_clock = lambda: gcs
+    check("clock: get_current_speed (state refresh) ignores the host's pop-up pause",
+          clock_sync.get_current_speed() == 2)
+    clock_sync._get_game_clock = real
+    check("clock: source UI_MODAL positional", clock_sync.is_ui_modal((1,), {}))
+    check("clock: source UI_MODAL keyword", clock_sync.is_ui_modal((), {"source": 1}))
+    check("clock: GAMEPLAY is a real speed change", not clock_sync.is_ui_modal((2,), {}))
+    check("clock: no source = gameplay", not clock_sync.is_ui_modal((), {}))
+
+    # the hook: a host UI pause isn't broadcast, a host play/pause is
+    clk = sys.modules.get("clock") or types.ModuleType("clock")
+    sys.modules["clock"] = clk
+    calls = []
+
+    class FakeClock:
+        def set_clock_speed(self, speed, source=2, reason="", immediate=False):
+            calls.append((speed, source))
+            return True
+    clk.GameClock = FakeClock
+    clk.ClockSpeedMode = types.SimpleNamespace(PAUSED=0)
+    sent = []
+    network._send_clock_broadcast = sent.append
+    clock_sync._orig_set_clock_speed = None
+    clock_sync._install_clock_hook()
+    clock_sync._is_host, clock_sync._clock_sync_enabled = True, True
+    sys.modules["multimod.start_hold"] = types.SimpleNamespace(block_unpause=lambda s: False)
+    import multimod
+    real_sh = getattr(multimod, "start_hold", None)
+    multimod.start_hold = sys.modules["multimod.start_hold"]
+    fc = FakeClock()
+    fc.set_clock_speed(0, 1, "From Command")
+    check("hook: host UI pause applied locally, not broadcast", calls[-1] == (0, 1) and sent == [])
+    fc.set_clock_speed(0, 2)
+    check("hook: host pause button still broadcast", sent == [0])
+    clock_sync._is_host = False
+    notes = []
+    network._notify = notes.append
+    n0 = len(calls)
+    fc.set_clock_speed(0, source=1)
+    check("hook: joiner's own pop-up pause allowed (no 'controlled by host' notice)",
+          len(calls) == n0 + 1 and not notes)
+    fc.set_clock_speed(1, 2)
+    check("hook: joiner pressing play still blocked", len(calls) == n0 + 1 and notes)
+    if real_sh is not None:
+        multimod.start_hold = real_sh
+
+
+def main():
+    t._install_game_stubs()
+    sys.path.insert(0, t.SRC)
+    buy_tests()
+    clock_tests()
+    print("\n{}/{} passed".format(sum(res), len(res)))
+    return 0 if all(res) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
