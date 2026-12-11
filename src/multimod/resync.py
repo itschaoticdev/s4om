@@ -331,6 +331,12 @@ def lot_changed(before, after):
 def _on_build_buy_enter(*args, **kwargs):
     global _build_snapshot
     try:
+        from multimod import lot_live, build_ops
+        if not lot_live.placing():
+            build_ops.on_build_enter()
+    except Exception as e:
+        network._log("resync: live ops enter: {}".format(e))
+    try:
         _build_snapshot = _lot_snapshot()
     except Exception:
         _build_snapshot = None
@@ -347,12 +353,32 @@ def _joiner_build_exit():
     if what != "structure":
         network._log("resync: my build exit - {}".format("only furniture (already live)" if what else "nothing changed"))
         return
+    if _live_ops_done():
+        return
     network._log("resync: my build exit - structure changed, sending it to the host")
     if not lot_live.send():
         lot_live._fallback("it couldn't be saved")
 
 
+def _live_ops_done():
+    """12-11: the walls/floors/paint already went op by op (build_ops.py) - no whole lot."""
+    try:
+        from multimod import build_ops
+        if build_ops.session_clean():
+            network._log("resync: build exit - {} build ops already sent live, no whole-lot send".format(
+                build_ops._st["streamed"]))
+            return True
+    except Exception as e:
+        network._log("resync: live ops check: {}".format(e))
+    return False
+
+
 def _on_build_buy_exit(*args, **kwargs):
+    try:
+        from multimod import build_ops
+        build_ops.on_build_exit()
+    except Exception as e:
+        network._log("resync: live ops exit: {}".format(e))
     try:
         from multimod import lot_live
         if lot_live.placing():
@@ -405,6 +431,8 @@ def _on_build_buy_exit(*args, **kwargs):
     # on by default; "live_build": false in the launcher config turns it off (full re-sync instead).
     # Verified on the box with a lot the joiner's game had never seen: refused as unknown, then placed
     # via the swap in lot_live.py (own item registered, host's blueprint content put in) in ~25 s.
+    if _live_ops_done():
+        return
     if _cfg_on("live_build"):
         try:
             from multimod import lot_live

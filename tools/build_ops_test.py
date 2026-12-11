@@ -1,0 +1,64 @@
+# -*- coding: utf-8 -*-
+"""build_ops pure parts: byte patterns, address finding, the capture stub, ring reading, session rules."""
+import os
+import struct
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import two_process_test as t  # noqa: E402
+t._install_game_stubs()
+sys.path.insert(0, t.SRC)
+from multimod import build_ops as b  # noqa: E402
+
+res = []
+
+
+def check(name, ok):
+    res.append(bool(ok))
+    print("{} {}".format("PASS" if ok else "FAIL", name))
+
+
+rx = b.pattern_regex("4883..20c3")
+check("pattern wildcard matches", rx.match(bytes.fromhex("4883ec20c3")) is not None)
+check("pattern rejects other bytes", rx.match(bytes.fromhex("4883ec21c3")) is None)
+check("pattern '..' matches a newline byte", rx.match(bytes.fromhex("48830a20c3")) is not None)
+check("pattern length", b.pattern_len("4883..20c3") == 5)
+
+# executor excerpt: mov rcx,[rip+0x7165c4] at va 0x1000 ... mov r8d,0x2c2
+code = b"\x90" * 8 + b"\x48\x8b\x0d" + struct.pack("<i", 0x100) + b"\x90" * 6 + b"\x41\xb8\xc2\x02\x00\x00"
+check("zone global from the 0x2C2 send", b.find_zone_global(code, 0x1000) == 0x1000 + 8 + 7 + 0x100)
+check("no 0x2C2 -> None", b.find_zone_global(b"\x90" * 32, 0x1000) is None)
+
+ctor = b"\x90" * 4 + b"\x48\x8d\x05" + struct.pack("<i", 0x10) + b"\x90" * 3 + b"\x48\x8d\x05" + struct.pack("<i", -0x20)
+check("second vtable of the stream ctor", b.find_stream_vt(ctor, 0x2000) == 0x2000 + 14 + 7 - 0x20)
+
+ex = b"\x90" * 0x45 + b"\xe8" + struct.pack("<i", 0x100) + b"\xe8" + struct.pack("<i", -0x50) + b"\x90" * 0x40
+got = b.call_targets(ex, 0x3000)
+check("call targets in the executor's head", got[:2] == [0x3000 + 0x4A + 0x100, 0x3000 + 0x4F - 0x50])
+
+stub = b.sent_stub(0x1111, 0x22220000, 0x33333333)
+check("stub filters on 0x2C2", stub.startswith(b"\x41\x81\xf8\xc2\x02\x00\x00\x0f\x85"))
+check("stub jumps on to the original", stub.endswith(b"\x48\xb8" + struct.pack("<Q", 0x33333333) + b"\xff\xe0"))
+body_len = struct.unpack_from("<i", stub, 9)[0]
+check("jne skips exactly the copy", 13 + body_len == len(stub) - 12)
+
+raw = struct.pack("<IIQQQ", 5, 5, 0xABC, 0, 0) + b"hello" + b"\0" * 10
+check("slot parsed", b.parse_slot(raw) == (True, 0xABC, b"hello"))
+raw = struct.pack("<IIQQQ", 3, 9, 1, 0, 0) + b"abc"
+check("cut op = incomplete", b.parse_slot(raw)[0] is False)
+
+r, over = b.ring_range(0, 10)
+check("ring: all new", list(r) == list(range(10)) and not over)
+r, over = b.ring_range(5, 5 + b.CAP_N + 3)
+check("ring: overrun noticed, newest kept", over and len(r) == b.CAP_N)
+
+b._st.update(streamed=3, dirty=False, peer_fail=False)
+check("clean session", b.session_clean())
+b._st["dirty"] = True
+check("dirty session -> whole lot", not b.session_clean())
+b._st.update(dirty=False, streamed=0)
+check("nothing streamed -> whole lot", not b.session_clean())
+
+print("{}/{} passed".format(sum(res), len(res)))
+sys.exit(0 if all(res) else 1)

@@ -31,10 +31,11 @@ def main():
     os.makedirs(stage)
 
     count = 0
+    DEV_ONLY = {"build_dev.py"}      # reverse-engineering kit, hot-loaded on the dev box only
     for dirpath, dirnames, filenames in os.walk(SRC):
         dirnames[:] = [d for d in dirnames if d != "__pycache__"]
         for fn in filenames:
-            if not fn.endswith(".py"):
+            if not fn.endswith(".py") or fn in DEV_ONLY:
                 continue
             src = os.path.join(dirpath, fn)
             rel = os.path.relpath(src, SRC)

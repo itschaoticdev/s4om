@@ -146,7 +146,15 @@ def hot_load(name, src_root):
     path = hot_source(name, src_root)
     if path is None or not os.path.exists(path):
         return False, "no such module: {}".format(name)
-    mod = sys.modules.get("multimod." + name) or importlib.import_module("multimod." + name)
+    mod = sys.modules.get("multimod." + name)
+    if mod is None:
+        try:
+            mod = importlib.import_module("multimod." + name)
+        except ImportError:                      # a module the installed build doesn't have yet
+            import types
+            mod = types.ModuleType("multimod." + name)
+            mod.__file__ = path
+            sys.modules["multimod." + name] = mod
     with open(path, "rb") as f:
         code = compile(f.read(), path, "exec")
     exec(code, mod.__dict__)

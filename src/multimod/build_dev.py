@@ -1,0 +1,726 @@
+# -*- coding: utf-8 -*-
+"""DEV ONLY (not imported by the mod; mp_hot build_dev): the reverse-engineering kit behind build_ops.py.
+
+How the game builds (found 12-11 in Simulation_x64.dll, the in-process zone server):
+  the build tools on the client side (TS4_x64.exe) send each edit - a wall drawn, a floor
+  tile, a paint stroke - to the zone as ClientToZoneIFace::RequestBuildBuyOp(PkgRequestBuildBuyOpMsg).
+  ZoneInstance's handler wraps the message in an event and posts it (id 0xD9C1DCC0) to the
+  zone's message service; the zone's handler then reads the op from the message's byte buffer
+  and runs it on the lot (and its undo stack).
+So one edit = one byte string. Here:
+  capture: the zone's message service gets a few bytes of machine code in front of its post()
+           that copy the op bytes of every 0xD9C1DCC0 into a ring buffer (no Python on the game's
+           threads); Python reads the ring.
+  replay:  build the same event for this player's own zone session and post it - the zone runs
+           the op as if this player's build tool had sent it.
+"""
+import struct
+import time
+
+from multimod import network
+
+OP_MSG = 0xD9C1DCC0
+CAP_N = 64                       # ring of captured ops (power of two)
+CAP_STRIDE = 0x10000             # bytes per captured op (header 0x20 + up to 0xFFE0 of op)
+CAP_MAX = CAP_STRIDE - 0x20
+SIM_PREFERRED = 0x0F000000       # Simulation_x64.dll's preferred image base (addresses below)
+
+# Simulation_x64.dll for Sims 4 1.130.84 (12-10 hotfix). name -> (address at the preferred base, first bytes)
+SIM_KNOWN = {
+    "svc_getter": (0x0FB03FE0, "488b05c94b4f00c3"),       # zone message service (mov rax,[rip+x]; ret)
+    "alloc": (0x0F07F170, "488bd1488b0d"),                 # game allocator (size, 0, 0, 0, 0, 0)
+    "msg_ctor": (0x0F606E50, "48894c240857"),              # PkgRequestBuildBuyOpMsg()
+    "msg_copy": (0x0F0926C0, "48895c2408"),                # PkgRequestBuildBuyOpMsg(const&) - shallow buffer copy
+    "event_vt": (0x0FC0BB88, None),                        # RequestBuildBuyOp event vtable (0x58-byte object)
+    "zone_global": (0x0FFE8010, None),                     # current ZoneInstance + 0xB8
+    "zone_vt": (0x0FC0BD18, None),                         # ZoneInstance vtable (to check the global)
+    "area_vt": (0x0FBFCB80, None),                         # AreaInstance vtable (what the global's object has in SP)
+    "stream_ctor": (0x0FAF2DA0, "48894c2408534883"),       # read stream(this, data, len, 1, 0, 0, 0) - 0x58 bytes
+    "stream_vt": (0x0FBFDEC8, None),                       # its base vtable (set back before freeing)
+    "stream_free": (0x0FAF3170, "40534883ec208b41"),       # frees the stream's buffer object ([stream+0x18])
+    "reader_ctor": (0x0F895CE0, "40534883ec2048c7"),       # op reader(this, &stream, 1, 0) - 0x20 bytes
+    "op_read": (0x0F9C9F60, "48895c2410488974"),           # read one op: (reader, &op) -> bool
+    "op_exec": (0x0F8D1820, "4055565741564157"),           # run an op on the lot: (op, reason, validate) - what redo uses
+}
+ZONE_SUB = 0xB8                  # the global points this far into AreaInstance
+OP_READY = 0x70                  # build op vtable: mark ready (state 2) - the executor wants it
+AREA_ZONES = 0x288              # AreaInstance: eastl list of its ZoneInstances (node: next, prev, zone)
+SESSIONS = 0xA0 + 0x168          # ZoneInstance: client sessions hash map (buckets ptr, then u32 count)
+
+_st = globals().get("_st") or {"cap": False, "read": 0, "keep": []}     # survives a dev hot reload
+
+
+# ---------- pure (tested) ----------
+def capture_stub(counter, buf, orig):
+    """x64 bytes for the zone message service's post(this, id, payload, x): when id is OP_MSG,
+    copy the op's bytes into ring slot (counter++ % CAP_N); then jmp orig. Saves what it uses
+    besides rax/r10/r11 (volatile, free at a function's first instruction)."""
+    b = bytearray()
+    b += b"\x81\xFA" + struct.pack("<I", OP_MSG)             # cmp edx, OP_MSG
+    body = bytearray()
+    body += b"\x56\x57\x51"                                  # push rsi; push rdi; push rcx
+    body += b"\x49\xBB" + struct.pack("<Q", counter)         # mov r11, counter
+    body += b"\x41\xBA\x01\x00\x00\x00"                      # mov r10d, 1
+    body += b"\xF0\x4D\x0F\xC1\x13"                          # lock xadd [r11], r10
+    body += b"\x49\x81\xE2" + struct.pack("<I", CAP_N - 1)   # and r10, CAP_N-1
+    body += b"\x49\xC1\xE2\x10"                              # shl r10, 16      (CAP_STRIDE)
+    body += b"\x49\xBB" + struct.pack("<Q", buf)             # mov r11, buf
+    body += b"\x4D\x01\xDA"                                  # add r10, r11
+    body += b"\x49\x8B\x70\x48"                              # mov rsi, [r8+0x48]   op bytes
+    body += b"\x41\x8B\x48\x40"                              # mov ecx, [r8+0x40]   end
+    body += b"\x41\x2B\x48\x3C"                              # sub ecx, [r8+0x3c]   - begin
+    body += b"\x41\x8B\x40\x3C"                              # mov eax, [r8+0x3c]
+    body += b"\x41\x89\x42\x04"                              # mov [r10+4], eax     begin
+    body += b"\x41\x8B\x40\x20"                              # mov eax, [r8+0x20]
+    body += b"\x41\x89\x42\x08"                              # mov [r10+8], eax     msg int
+    body += b"\x4D\x89\x42\x10"                              # mov [r10+0x10], r8   event
+    body += b"\x49\x8B\x40\x10"                              # mov rax, [r8+0x10]
+    body += b"\x49\x89\x42\x18"                              # mov [r10+0x18], rax  session
+    body += b"\x81\xF9" + struct.pack("<I", CAP_MAX)         # cmp ecx, CAP_MAX
+    body += b"\x76\x05"                                      # jbe +5
+    body += b"\xB9" + struct.pack("<I", CAP_MAX)             # mov ecx, CAP_MAX
+    body += b"\x41\x89\x0A"                                  # mov [r10], ecx       length
+    body += b"\x49\x8D\x7A\x20"                              # lea rdi, [r10+0x20]
+    body += b"\x48\x85\xF6"                                  # test rsi, rsi
+    body += b"\x74\x02"                                      # jz +2
+    body += b"\xF3\xA4"                                      # rep movsb
+    body += b"\x59\x5F\x5E"                                  # pop rcx; pop rdi; pop rsi
+    b += b"\x0F\x85" + struct.pack("<i", len(body))          # jne past body
+    b += body
+    b += b"\x48\xB8" + struct.pack("<Q", orig)               # mov rax, orig
+    b += b"\xFF\xE0"                                         # jmp rax
+    return bytes(b)
+
+
+SENT_MSG = 0x2C2                 # zone -> client "op ran" message: carries the op's serialized bytes
+
+
+def sent_stub(counter, buf, orig):
+    """x64 bytes for ZoneInstance+0xB8's send(this, key, msg_id, data, len): when msg_id is
+    SENT_MSG copy len bytes of data into ring slot (counter++ % CAP_N); then jmp orig.
+    len is the 5th argument: [rsp+0x28] at entry."""
+    b = bytearray()
+    b += b"\x41\x81\xF8" + struct.pack("<I", SENT_MSG)       # cmp r8d, SENT_MSG
+    body = bytearray()
+    body += b"\x56\x57\x51"                                  # push rsi; push rdi; push rcx  (rsp -= 0x18)
+    body += b"\x49\xBB" + struct.pack("<Q", counter)         # mov r11, counter
+    body += b"\x41\xBA\x01\x00\x00\x00"                      # mov r10d, 1
+    body += b"\xF0\x4D\x0F\xC1\x13"                          # lock xadd [r11], r10
+    body += b"\x49\x81\xE2" + struct.pack("<I", CAP_N - 1)   # and r10, CAP_N-1
+    body += b"\x49\xC1\xE2\x10"                              # shl r10, 16
+    body += b"\x49\xBB" + struct.pack("<Q", buf)             # mov r11, buf
+    body += b"\x4D\x01\xDA"                                  # add r10, r11
+    body += b"\x4C\x89\xCE"                                  # mov rsi, r9          data
+    body += b"\x48\x8B\x4C\x24\x40"                          # mov rcx, [rsp+0x40]  len (0x28 + 0x18)
+    body += b"\x49\x89\x52\x10"                              # mov [r10+0x10], rdx  key
+    body += b"\x41\xC7\x42\x04\x00\x00\x00\x00"              # mov dword [r10+4], 0
+    body += b"\x41\xC7\x42\x08" + struct.pack("<I", SENT_MSG)  # mov dword [r10+8], SENT_MSG
+    body += b"\x49\xC7\x42\x18\x00\x00\x00\x00"              # mov qword [r10+0x18], 0
+    body += b"\x48\x81\xF9" + struct.pack("<I", CAP_MAX)     # cmp rcx, CAP_MAX
+    body += b"\x76\x05"                                      # jbe +5
+    body += b"\xB9" + struct.pack("<I", CAP_MAX)             # mov ecx, CAP_MAX
+    body += b"\x41\x89\x0A"                                  # mov [r10], ecx       length
+    body += b"\x49\x8D\x7A\x20"                              # lea rdi, [r10+0x20]
+    body += b"\x48\x85\xF6"                                  # test rsi, rsi
+    body += b"\x74\x02"                                      # jz +2
+    body += b"\xF3\xA4"                                      # rep movsb
+    body += b"\x59\x5F\x5E"                                  # pop rcx; pop rdi; pop rsi
+    b += b"\x0F\x85" + struct.pack("<i", len(body))          # jne past body
+    b += body
+    b += b"\x48\xB8" + struct.pack("<Q", orig)               # mov rax, orig
+    b += b"\xFF\xE0"                                         # jmp rax
+    return bytes(b)
+
+
+def parse_capture(raw):
+    """Pure (tested). One ring slot -> dict."""
+    n, begin, ival = struct.unpack_from("<III", raw, 0)
+    event, session = struct.unpack_from("<QQ", raw, 0x10)
+    return {"len": n, "begin": begin, "int": ival, "event": event, "session": session,
+            "op": bytes(raw[0x20:0x20 + min(n, CAP_MAX)])}
+
+
+# ---------- the game ----------
+def _ct():
+    from multimod import native
+    ctypes, _how = native.load_ctypes()
+    return ctypes
+
+
+def sim_base():
+    ctypes = _ct()
+    k32 = ctypes.windll.kernel32
+    k32.GetModuleHandleW.restype = ctypes.c_void_p
+    return k32.GetModuleHandleW("Simulation_x64.dll") or 0
+
+
+def addr(name):
+    """Runtime address of a SIM_KNOWN entry, or (None, why) if its bytes don't match."""
+    ctypes = _ct()
+    base = sim_base()
+    if not base:
+        return None, "Simulation_x64.dll not loaded"
+    va, sig = SIM_KNOWN[name]
+    a = va - SIM_PREFERRED + base
+    if sig and ctypes.string_at(a, len(sig) // 2).hex() != sig:
+        return None, "{} not where expected (bytes {})".format(name, ctypes.string_at(a, 8).hex())
+    return a, "ok"
+
+
+def _svc():
+    ctypes = _ct()
+    g, why = addr("svc_getter")
+    if not g:
+        return None, why
+    svc = ctypes.PYFUNCTYPE(ctypes.c_void_p)(g)()
+    return (svc, "ok") if svc else (None, "zone message service not up")
+
+
+def capture_on():
+    if _st["cap"]:
+        return True, "already on"
+    ctypes = _ct()
+    svc, why = _svc()
+    if not svc:
+        return False, why
+    k32 = ctypes.windll.kernel32
+    k32.VirtualAlloc.restype = ctypes.c_void_p
+    k32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+    vt = ctypes.c_void_p.from_address(svc).value
+    n = 0
+    base = sim_base()
+    while n < 64:
+        p = ctypes.c_void_p.from_address(vt + 8 * n).value or 0
+        if not base <= p < base + 0x1100000:
+            break
+        n += 1
+    if n < 7:
+        return False, "zone message service has only {} methods".format(n)
+    size = 0x2000 + CAP_N * CAP_STRIDE
+    mem = k32.VirtualAlloc(None, size, 0x3000, 0x40)
+    if not mem:
+        return False, "VirtualAlloc failed"
+    counter, newvt, code, buf = mem, mem + 0x100, mem + 0x1000, mem + 0x2000
+    ctypes.memset(mem, 0, 0x2000)
+    for i in range(-1, n):
+        ctypes.c_void_p.from_address(newvt + 8 + 8 * i).value = ctypes.c_void_p.from_address(vt + 8 * i).value
+    stub = capture_stub(counter, buf, ctypes.c_void_p.from_address(vt + 0x30).value)
+    ctypes.memmove(code, stub, len(stub))
+    k32.FlushInstructionCache(k32.GetCurrentProcess(), ctypes.c_void_p(code), len(stub))
+    ctypes.c_void_p.from_address(newvt + 8 + 0x30).value = code
+    ctypes.c_void_p.from_address(svc).value = newvt + 8
+    _st.update(cap=True, svc=svc, vt=vt, counter=counter, buf=buf, read=0)
+    network._log("build_ops: capture on (zone service {:x}, {} methods)".format(svc, n))
+    return True, "on"
+
+
+def capture_off():
+    if not _st["cap"]:
+        return True, "not on"
+    ctypes = _ct()
+    ctypes.c_void_p.from_address(_st["svc"]).value = _st["vt"]
+    _st["cap"] = False                     # the stub memory stays: a call may still be inside it
+    return True, "off"
+
+
+def sent_on():
+    """Hook the zone's send (ZoneInstance+0xB8 vtable slot 2) by vptr swap; ring like capture."""
+    if _st.get("sent"):
+        return True, "already on"
+    ctypes = _ct()
+    g, why = addr("zone_global")
+    if not g:
+        return False, why
+    obj = ctypes.c_void_p.from_address(g).value
+    if not obj:
+        return False, "no zone"
+    k32 = ctypes.windll.kernel32
+    k32.VirtualAlloc.restype = ctypes.c_void_p
+    k32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+    vt = ctypes.c_void_p.from_address(obj).value
+    base = sim_base()
+    n = 0
+    while n < 64 and base <= (ctypes.c_void_p.from_address(vt + 8 * n).value or 0) < base + 0x1100000:
+        n += 1
+    if n < 3:
+        return False, "zone send vtable has {} methods".format(n)
+    mem = k32.VirtualAlloc(None, 0x2000 + CAP_N * CAP_STRIDE, 0x3000, 0x40)
+    if not mem:
+        return False, "VirtualAlloc failed"
+    counter, newvt, code, buf = mem, mem + 0x100, mem + 0x1000, mem + 0x2000
+    ctypes.memset(mem, 0, 0x2000)
+    for i in range(-1, n):
+        ctypes.c_void_p.from_address(newvt + 8 + 8 * i).value = ctypes.c_void_p.from_address(vt + 8 * i).value
+    stub = sent_stub(counter, buf, ctypes.c_void_p.from_address(vt + 0x10).value)
+    ctypes.memmove(code, stub, len(stub))
+    ctypes.c_void_p.from_address(newvt + 8 + 0x10).value = code
+    ctypes.c_void_p.from_address(obj).value = newvt + 8
+    _st.update(sent=True, sobj=obj, svt=vt, scounter=counter, sbuf=buf, sread=0)
+    network._log("build_ops: sent-capture on ({:x}, {} methods)".format(obj, n))
+    return True, "on"
+
+
+def sent_off():
+    if not _st.get("sent"):
+        return True, "not on"
+    ctypes = _ct()
+    ctypes.c_void_p.from_address(_st["sobj"]).value = _st["svt"]
+    _st["sent"] = False
+    return True, "off"
+
+
+def sent_ops():
+    """Ops the zone told the client it ran, since the last call (oldest first)."""
+    if not _st.get("sent"):
+        return []
+    ctypes = _ct()
+    total = ctypes.c_uint64.from_address(_st["scounter"]).value
+    out = []
+    for k in range(max(_st["sread"], total - CAP_N), total):
+        slot = _st["sbuf"] + (k % CAP_N) * CAP_STRIDE
+        n = struct.unpack("<I", ctypes.string_at(slot, 4))[0]
+        out.append(parse_capture(ctypes.string_at(slot, 0x20 + min(n, CAP_MAX))))
+    _st["sread"] = total
+    return out
+
+
+def captured():
+    """Ops captured since the last call (oldest first)."""
+    if not _st["cap"]:
+        return []
+    ctypes = _ct()
+    total = ctypes.c_uint64.from_address(_st["counter"]).value
+    start = max(_st["read"], total - CAP_N)
+    out = []
+    for k in range(start, total):
+        slot = _st["buf"] + (k % CAP_N) * CAP_STRIDE
+        n = struct.unpack("<I", ctypes.string_at(slot, 4))[0]
+        out.append(parse_capture(ctypes.string_at(slot, 0x20 + min(n, CAP_MAX))))
+    _st["read"] = total
+    return out
+
+
+def zone_session():
+    """This player's own client session in the zone (the one its build tool sends through)."""
+    ctypes = _ct()
+    g, _ = addr("zone_global")
+    zvt, _ = addr("zone_vt")
+    sub = ctypes.c_void_p.from_address(g).value if g else None
+    if not sub:
+        return None, "no zone"
+    area = sub - ZONE_SUB                  # AreaInstance (the host); its zones: eastl list at +0x288
+    head = area + AREA_ZONES
+    zone, node, hops = None, ctypes.c_void_p.from_address(head).value, 0
+    while node and node != head and hops < 64:
+        z = ctypes.c_void_p.from_address(node + 0x10).value
+        if z and ctypes.c_void_p.from_address(z).value == zvt:
+            zone = z
+            break
+        node, hops = ctypes.c_void_p.from_address(node).value, hops + 1
+    if not zone:
+        return None, "no ZoneInstance in the area ({} hops, area vt {:x})".format(
+            hops, ctypes.c_void_p.from_address(area).value or 0)
+    buckets = ctypes.c_void_p.from_address(zone + SESSIONS).value
+    count = ctypes.c_uint32.from_address(zone + SESSIONS + 8).value
+    if not buckets or not 0 < count < 4096:
+        return None, "no sessions (buckets {:x} count {})".format(buckets or 0, count)
+    for i in range(count):
+        node = ctypes.c_void_p.from_address(buckets + 8 * i).value
+        while node:
+            sess = ctypes.c_void_p.from_address(node + 8).value
+            if sess:
+                return sess, "ok"
+            node = ctypes.c_void_p.from_address(node + 0x10).value
+    return None, "no session found"
+
+
+def replay(op, ival=0):
+    """Run one captured op on this player's lot. Returns (ok, message)."""
+    ctypes = _ct()
+    svc, why = _svc()
+    if not svc:
+        return False, why
+    sess, why = zone_session()
+    if not sess:
+        return False, why
+    names = ("alloc", "msg_ctor", "msg_copy", "event_vt")
+    got = {n: addr(n) for n in names}
+    for n in names:
+        if not got[n][0]:
+            return False, got[n][1]
+    data = ctypes.create_string_buffer(bytes(op), max(len(op), 1))
+    msg = ctypes.create_string_buffer(0x40)
+    ctypes.PYFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p)(got["msg_ctor"][0])(ctypes.addressof(msg))
+    m = ctypes.addressof(msg)
+    ctypes.c_uint32.from_address(m + 8).value = int(ival) & 0xFFFFFFFF
+    ctypes.c_uint32.from_address(m + 0x24).value = 0                 # begin
+    ctypes.c_uint32.from_address(m + 0x28).value = len(op)           # end
+    ctypes.c_uint32.from_address(m + 0x2C).value = len(op)           # capacity
+    ctypes.c_void_p.from_address(m + 0x30).value = ctypes.addressof(data)
+    ctypes.c_uint8.from_address(m + 0x38).value = 0                  # we own the bytes, not the game
+    alloc = ctypes.PYFUNCTYPE(ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64,
+                             ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint32)(got["alloc"][0])
+    ev = alloc(0x58, 0, 0, 0, 0, 0)
+    if not ev:
+        return False, "allocation failed"
+    ctypes.memset(ev, 0, 0x58)
+    ctypes.c_void_p.from_address(ev).value = got["event_vt"][0]
+    ctypes.c_void_p.from_address(ev + 0x10).value = sess
+    ctypes.c_int32.from_address(sess + 8).value += 1                  # the event holds the session
+    ctypes.PYFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(got["msg_copy"][0])(ev + 0x18, m)
+    vt = got["event_vt"][0]
+    addref = ctypes.PYFUNCTYPE(None, ctypes.c_void_p)(ctypes.c_void_p.from_address(vt + 8).value)
+    release = ctypes.PYFUNCTYPE(None, ctypes.c_void_p)(ctypes.c_void_p.from_address(vt + 0x10).value)
+    svt = ctypes.c_void_p.from_address(svc).value
+    post = ctypes.PYFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
+                            ctypes.c_void_p)(ctypes.c_void_p.from_address(svt + 0x30).value)
+    addref(ev)
+    post(svc, OP_MSG, ev, None)
+    release(ev)
+    _st["keep"] = (_st["keep"] + [data, msg])[-64:]                  # the zone reads the bytes later
+    return True, "posted {} B".format(len(op))
+
+
+def exec_op(sent):
+    """Run an op the way redo does: sent = the bytes of a zone->client SENT_MSG
+    (u64 reason, then the serialized op). Reads the op with the game's own reader and runs it
+    through the zone's op executor (no client-request validation: composite ops are fine).
+    Returns (ok, message)."""
+    ctypes = _ct()
+    if len(sent) < 12:
+        return False, "too short"
+    names = ("stream_ctor", "stream_vt", "stream_free", "reader_ctor", "op_read", "op_exec")
+    got = {n: addr(n) for n in names}
+    for n in names:
+        if not got[n][0]:
+            return False, got[n][1]
+    reason = struct.unpack_from("<Q", sent, 0)[0]
+    body = bytes(sent[8:])
+    data = ctypes.create_string_buffer(body, len(body))
+    stream = ctypes.create_string_buffer(0x80)
+    reader = ctypes.create_string_buffer(0x40)
+    vp, u8, u32, u64 = ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint64
+    ctypes.PYFUNCTYPE(vp, vp, vp, u32, u8, u8, u64, u64)(got["stream_ctor"][0])(
+        ctypes.addressof(stream), ctypes.addressof(data), len(body), 1, 0, 0, 0)
+    ctypes.PYFUNCTYPE(vp, vp, vp, u32, vp)(got["reader_ctor"][0])(
+        ctypes.addressof(reader), ctypes.addressof(stream), 1, None)
+    op = ctypes.c_void_p(0)
+    ok_read = ctypes.PYFUNCTYPE(u8, vp, vp)(got["op_read"][0])(ctypes.addressof(reader), ctypes.addressof(op))
+    ran = None
+    if ok_read and op.value:
+        scratch = ctypes.create_string_buffer(0x40)
+        vt = ctypes.c_void_p.from_address(op.value).value
+        ready = ctypes.c_void_p.from_address(vt + OP_READY).value      # state = 2, children too
+        ctypes.PYFUNCTYPE(u8, vp, vp)(ready)(op.value, ctypes.addressof(scratch))
+        ran = ctypes.PYFUNCTYPE(u8, vp, u64, u8)(got["op_exec"][0])(op.value, reason, 0)
+        rc = ctypes.c_int32.from_address(op.value + 8)
+        rc.value -= 1
+        if rc.value == 0:                      # last reference: the op's deleting destructor
+            rc.value = 1
+            dtor = ctypes.c_void_p.from_address(ctypes.c_void_p.from_address(op.value).value).value
+            ctypes.PYFUNCTYPE(None, vp, u32)(dtor)(op.value, 1)
+    s = ctypes.addressof(stream)                # the stream's own cleanup, as the zone does it
+    ctypes.c_void_p.from_address(s).value = got["stream_vt"][0]
+    if ctypes.c_void_p.from_address(s + 0x18).value:
+        ctypes.PYFUNCTYPE(None, vp)(got["stream_free"][0])(ctypes.c_void_p.from_address(s + 0x18).value)
+    if not ok_read or not op.value:
+        return False, "op not read ({} B, type {:x})".format(len(body), struct.unpack_from("<I", body, 0)[0])
+    return bool(ran), "ran" if ran else "executor refused"
+
+
+def veh_on():
+    """Dev: a vectored exception handler (machine code) that records the address and the top
+    of the stack of the last access violation, then lets the normal handling run."""
+    if _st.get("veh"):
+        return _st["veh"]
+    ctypes = _ct()
+    k32 = ctypes.windll.kernel32
+    k32.VirtualAlloc.restype = ctypes.c_void_p
+    k32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+    k32.AddVectoredExceptionHandler.restype = ctypes.c_void_p
+    k32.AddVectoredExceptionHandler.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    mem = k32.VirtualAlloc(None, 0x1000, 0x3000, 0x40)
+    ctypes.memset(mem, 0, 0x1000)
+    out, code = mem, mem + 0x200            # out: [addr, fault va, rsp, 16 stack qwords]
+    stub = (b"\x48\x8B\x01" +                                    # mov rax, [rcx]   record
+            b"\x81\x38\x05\x00\x00\xC0" +                        # cmp dword [rax], 0xC0000005
+            b"\x75\x3C" +                                        # jne done
+            b"\x49\xBB" + struct.pack("<Q", out) +              # mov r11, out
+            b"\x48\x8B\x50\x10" +                                # mov rdx, [rax+0x10]  address
+            b"\x49\x89\x13" +                                    # mov [r11], rdx
+            b"\x48\x8B\x50\x28" +                                # mov rdx, [rax+0x28]  info[1] = fault va
+            b"\x49\x89\x53\x08" +                                # mov [r11+8], rdx
+            b"\x48\x8B\x51\x08" +                                # mov rdx, [rcx+8]     context
+            b"\x48\x8B\x92\x98\x00\x00\x00" +                    # mov rdx, [rdx+0x98]  Rsp
+            b"\x49\x89\x53\x10" +                                # mov [r11+0x10], rdx
+            b"\x56\x57\x51" +                                    # push rsi; push rdi; push rcx
+            b"\x48\x89\xD6" +                                    # mov rsi, rdx
+            b"\x49\x8D\x7B\x18" +                                # lea rdi, [r11+0x18]
+            b"\xB9\x80\x00\x00\x00" +                            # mov ecx, 0x80
+            b"\xF3\xA4" +                                        # rep movsb
+            b"\x59\x5F\x5E" +                                    # pop rcx; pop rdi; pop rsi
+            b"\x31\xC0\xC3")                                     # done: xor eax, eax; ret
+    ctypes.memmove(code, stub, len(stub))
+    k32.AddVectoredExceptionHandler(1, code)
+    _st["veh"] = out
+    return out
+
+
+def veh_last():
+    ctypes = _ct()
+    out = _st.get("veh")
+    if not out:
+        return None
+    base = sim_base()
+    vals = struct.unpack("<19Q", ctypes.string_at(out, 19 * 8))
+    pref = lambda v: "{:x}{}".format(v - base + SIM_PREFERRED if base <= v < base + 0x1100000 else v,
+                                     "*" if base <= v < base + 0x1100000 else "")
+    return {"at": pref(vals[0]), "va": hex(vals[1]), "stack": [pref(v) for v in vals[3:]]}
+
+
+_probes = globals().get("_probes") or {}
+
+
+def probe(va_pref, slot_name):
+    """Dev: count calls through one vtable slot of Simulation_x64.dll (address at the preferred
+    base). Patches the slot in place (VirtualProtect). Returns the counter address."""
+    ctypes = _ct()
+    k32 = ctypes.windll.kernel32
+    k32.VirtualAlloc.restype = ctypes.c_void_p
+    k32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+    k32.VirtualProtect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+    slot = va_pref - SIM_PREFERRED + sim_base()
+    if slot_name in _probes:
+        unprobe(slot_name)
+    orig = ctypes.c_void_p.from_address(slot).value
+    mem = k32.VirtualAlloc(None, 0x1000, 0x3000, 0x40)
+    counter, code, ring = mem, mem + 0x100, mem + 0x400     # ring: 32 x (rdx, r8, r9, caller)
+    ctypes.memset(mem, 0, 0x1000)
+    stub = (b"\x49\xBB" + struct.pack("<Q", counter) +          # mov r11, counter
+            b"\x41\xBA\x01\x00\x00\x00" +                        # mov r10d, 1
+            b"\xF0\x4D\x0F\xC1\x13" +                            # lock xadd [r11], r10
+            b"\x49\x83\xE2\x1F" +                                # and r10, 31
+            b"\x49\xC1\xE2\x05" +                                # shl r10, 5
+            b"\x49\xBB" + struct.pack("<Q", ring) +             # mov r11, ring
+            b"\x4D\x01\xDA" +                                    # add r10, r11
+            b"\x49\x89\x12" +                                    # mov [r10], rdx
+            b"\x4D\x89\x42\x08" +                                # mov [r10+8], r8
+            b"\x4D\x89\x4A\x10" +                                # mov [r10+16], r9
+            b"\x48\x8B\x04\x24" +                                # mov rax, [rsp]
+            b"\x49\x89\x42\x18" +                                # mov [r10+24], rax
+            b"\x48\xB8" + struct.pack("<Q", orig) + b"\xFF\xE0")  # mov rax, orig; jmp rax
+    ctypes.memmove(code, stub, len(stub))
+    _write_slot(slot, code)
+    _probes[slot_name] = (counter, slot, orig)
+    network._log("build_ops: probe {} on slot {:x} (was {:x})".format(slot_name, slot, orig))
+    return counter
+
+
+def _write_slot(slot, value):
+    ctypes = _ct()
+    k32 = ctypes.windll.kernel32
+    k32.VirtualProtect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+    old = ctypes.c_uint32()
+    k32.VirtualProtect(slot, 8, 0x04, ctypes.byref(old))
+    ctypes.c_void_p.from_address(slot).value = value
+    k32.VirtualProtect(slot, 8, old.value, ctypes.byref(old))
+
+
+def unprobe(slot_name):
+    p = _probes.pop(slot_name, None)
+    if p and len(p) > 3:                   # entry hook: put the original bytes back
+        _write_code(p[1], p[2])
+    elif p:
+        _write_slot(p[1], p[2])
+
+
+def _write_code(at, data):
+    ctypes = _ct()
+    k32 = ctypes.windll.kernel32
+    k32.VirtualProtect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+    old = ctypes.c_uint32()
+    k32.VirtualProtect(at, len(data), 0x40, ctypes.byref(old))
+    ctypes.memmove(at, bytes(data), len(data))
+    k32.VirtualProtect(at, len(data), old.value, ctypes.byref(old))
+    k32.FlushInstructionCache(k32.GetCurrentProcess(), ctypes.c_void_p(at), len(data))
+
+
+def hook_entry(va_pref, n, sig, name, third_r9=False):
+    """Dev: count calls to a function of Simulation_x64.dll by patching its first n bytes
+    (position-independent instructions only, n >= 12, checked against sig) with
+    mov rax, stub; jmp rax. The stub records rcx/rdx/r8/caller, runs the moved bytes, jumps back."""
+    ctypes = _ct()
+    k32 = ctypes.windll.kernel32
+    k32.VirtualAlloc.restype = ctypes.c_void_p
+    k32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+    at = va_pref - SIM_PREFERRED + sim_base()
+    if name in _probes:
+        unprobe(name)
+    orig = ctypes.string_at(at, n)
+    if orig.hex() != sig or n < 12:
+        return None
+    mem = k32.VirtualAlloc(None, 0x1000, 0x3000, 0x40)
+    counter, code, ring = mem, mem + 0x100, mem + 0x400
+    ctypes.memset(mem, 0, 0x1000)
+    stub = (b"\x49\xBB" + struct.pack("<Q", counter) +          # mov r11, counter
+            b"\x41\xBA\x01\x00\x00\x00" +                        # mov r10d, 1
+            b"\xF0\x4D\x0F\xC1\x13" +                            # lock xadd [r11], r10
+            b"\x49\x83\xE2\x1F" +                                # and r10, 31
+            b"\x49\xC1\xE2\x05" +                                # shl r10, 5
+            b"\x49\xBB" + struct.pack("<Q", ring) +             # mov r11, ring
+            b"\x4D\x01\xDA" +                                    # add r10, r11
+            b"\x49\x89\x0A" +                                    # mov [r10], rcx
+            b"\x49\x89\x52\x08" +                                # mov [r10+8], rdx
+            (b"\x4D\x89\x4A\x10" if third_r9 else                # mov [r10+16], r9
+             b"\x4D\x89\x42\x10") +                              # mov [r10+16], r8
+            b"\x4C\x8B\x1C\x24" +                                # mov r11, [rsp]
+            b"\x4D\x89\x5A\x18" +                                # mov [r10+24], r11
+            orig +                                               # the moved instructions
+            b"\x49\xBB" + struct.pack("<Q", at + n) +           # mov r11, at+n
+            b"\x41\xFF\xE3")                                     # jmp r11
+    ctypes.memmove(code, stub, len(stub))
+    patch = b"\x48\xB8" + struct.pack("<Q", code) + b"\xFF\xE0" + b"\x90" * (n - 12)
+    _write_code(at, patch)
+    _probes[name] = (counter, at, orig, "entry")
+    network._log("build_ops: entry hook {} at {:x}".format(name, at))
+    return counter
+
+
+def probe_counts():
+    """{probe: (calls, ['rdx/r8/r9@caller' of the last up to 32 calls, oldest first])}"""
+    ctypes = _ct()
+    out = {}
+    for k, v in _probes.items():
+        n = ctypes.c_uint64.from_address(v[0]).value
+        recs = []
+        for i in range(max(0, n - 32), n):
+            rdx, r8, r9, caller = struct.unpack("<QQQQ", ctypes.string_at(v[0] + 0x400 + (i % 32) * 32, 32))
+            if len(v) > 3:                 # entry hook: rcx/rdx/r8 in full
+                recs.append("{:x}/{:x}/{:x}@{:x}".format(rdx, r8, r9, caller))
+            else:
+                recs.append("{:x}/{:x}/{:x}@{:x}".format(rdx & 0xFFFFFFFF, r8 & 0xFFFFFFFF, r9, caller))
+        out[k] = (n, recs)
+    return out
+
+
+def lot_state():
+    """Dev: funds + wall contour points per level - to see a build op land without looking."""
+    out = {}
+    try:
+        import services
+        out["funds"] = int(services.active_household().funds.money)
+    except Exception as e:
+        out["funds"] = str(e)
+    try:
+        import build_buy
+        import routing
+        lot = services.active_lot()
+        c = lot.center
+        walls = {}
+        for level in (0, 1):
+            surf = routing.SurfaceIdentifier(services.current_zone_id(), level, routing.SurfaceType.SURFACETYPE_WORLD)
+            try:
+                cs = build_buy.get_wall_contours(c.x, c.z, surf, True)
+                walls[level] = sum(len(x) for x in cs) if cs else 0
+            except Exception as e:
+                walls[level] = "err {}".format(e)
+        out["walls"] = walls
+    except Exception as e:
+        out["walls"] = str(e)
+    return out
+
+
+try:
+    import sims4.commands
+
+    @sims4.commands.Command('mp_opsdev', command_type=sims4.commands.CommandType.Live)
+    def mp_opsdev(what="list", arg=None, _connection=None):
+        """Dev: mp_ops on | off | list | replay <n>  (n = index in the last list, from 0)."""
+        out = sims4.commands.CheatOutput(_connection)
+        try:
+            if what == "on":
+                res = capture_on()
+            elif what == "off":
+                res = capture_off()
+            elif what == "state":
+                res = (True, lot_state(), probe_counts())
+            elif what == "probevt":                # mp_ops probevt <hex vtable at preferred base>:<slots>
+                vt, n = arg.split(":")
+                for i in range(int(n)):
+                    probe(int(vt, 16) + 8 * i, "{}+{}".format(vt, i))
+                res = (True, "probed {} slots".format(n))
+            elif what == "unprobe":
+                for k in list(_probes):
+                    unprobe(k)
+                res = (True, "all probes removed")
+            elif what == "hook":                   # mp_ops hook <hex va>:<n>:<hex first n bytes>
+                va, n, sig = arg.split(":")[:3]
+                res = (True, hex(hook_entry(int(va, 16), int(n), sig, va, arg.endswith(":r9")) or 0))
+            elif what == "probe":                  # mp_ops probe <hex slot address at preferred base>
+                res = (True, hex(probe(int(arg, 16), arg)))
+            elif what == "sent":                   # mp_ops sent on|off|list
+                if arg == "on":
+                    res = sent_on()
+                elif arg == "off":
+                    res = sent_off()
+                else:
+                    ops = sent_ops()
+                    if ops:
+                        _st["slast"] = ops
+                    for i, o in enumerate(ops):
+                        network._log("build_ops: sent {} len {} key {:x} | {}".format(
+                            i, o["len"], o["event"], o["op"][:200].hex()))
+                    res = (True, "{} sent ops".format(len(ops)))
+            elif what == "loopgrab":               # production ring -> kept here (as a peer would get them)
+                from multimod import build_ops as _bo
+                ops, over = _bo.read_ring()
+                _st["loop"] = _st.get("loop", []) + [(k, b) for c, k, b in ops if c]
+                res = (True, "{} kept ({} total), overrun {}".format(len(ops), len(_st["loop"]), over))
+            elif what == "loopapply":              # feed kept op <i> through build_ops.on_message
+                from multimod import build_ops as _bo
+                k, b = _st["loop"][int(arg or 0)]
+                before = _bo._st["applied"], _bo._st["failed"]
+                _bo.on_message({"type": "build_op", "op": b[8:], "zone": k, "seq": 1, "pid": 7}, 7)
+                res = (True, "applied/failed {} -> {}".format(before, (_bo._st["applied"], _bo._st["failed"])),
+                       lot_state())
+            elif what == "unhookold":              # restore the dev sent-hook left in multimod.build_ops._st
+                import sys as _sys
+                old = getattr(_sys.modules.get("multimod.build_ops"), "_st", {})
+                if old.get("sobj") and old.get("svt"):
+                    _ct().c_void_p.from_address(old["sobj"]).value = old["svt"]
+                    res = (True, "restored {:x}".format(old["sobj"]))
+                else:
+                    res = (False, "nothing to restore")
+            elif what == "sess":
+                s, why = zone_session()
+                res = (bool(s), why, hex(s or 0),
+                       hex(_ct().c_void_p.from_address(s).value - sim_base() + SIM_PREFERRED) if s else "")
+            elif what == "veh":                    # mp_ops veh on | veh
+                res = (True, hex(veh_on())) if arg == "on" else (True, veh_last())
+            elif what == "xsent":                  # mp_ops xsent <n>: run a sent op like redo does
+                ops = _st.get("slast") or []
+                i = int(arg or 0)
+                res = exec_op(ops[i]["op"]) if i < len(ops) else (False, "no op {}".format(i))
+            elif what == "rsent":                  # mp_ops rsent <n>: replay a sent op as a request
+                ops = _st.get("slast") or []
+                i = int(arg or 0)
+                res = replay(ops[i]["op"][8:], 0) if i < len(ops) else (False, "no op {}".format(i))
+            elif what == "replay":
+                ops = _st.get("last") or []
+                i = int(arg or 0)
+                res = replay(ops[i]["op"], ops[i]["int"]) if i < len(ops) else (False, "no op {}".format(i))
+            else:
+                ops = captured()
+                if ops:
+                    _st["last"] = ops
+                for i, o in enumerate(ops):
+                    network._log("build_ops: op {} len {} begin {} int {} session {:x} | {}".format(
+                        i, o["len"], o["begin"], o["int"], o["session"], o["op"][:160].hex()))
+                res = (True, "{} new ops".format(len(ops)))
+            network._log("build_ops: {} -> {}".format(what, res))
+            out(str(res))
+        except Exception as e:
+            network._log("build_ops: {} failed: {}".format(what, e))
+            out("failed: {}".format(e))
+except Exception:
+    pass
