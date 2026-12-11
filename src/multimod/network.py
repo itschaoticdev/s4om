@@ -121,7 +121,7 @@ ZONE_STREAM_TYPES = frozenset(("sim_pos", "sim_state", "mood", "activity", "inte
                                "money_sync", "stats_sync", "state_check"))
 ZONE_EVENT_TYPES = frozenset(("object_state", "sim_look", "inventory", "relationship", "world_state",
                               "event_start", "event_end", "object_pos", "object_new", "object_del", "object_look", "npc_data",
-                              "build_op"))
+                              "build_op", "lot_dust"))
 MAX_LOT_HELD = 3000
 _lot_held = []             # (msg, sender_pid) waiting for the lot
 _lot_held_stats = [0, 0]   # held, skipped - this loading
@@ -154,7 +154,7 @@ HOST_ONLY_TYPES = frozenset([
 PEER_RELAY_TYPES = frozenset([
     "sim_pos", "mood", "interaction", "inventory", "relationship", "object_pos",
     "stats_sync", "money_sync", "object_new", "object_del", "object_look", "sim_state", "event_start", "event_end", "sim_look", "object_state", "activity",
-    "build_lock", "player_left_lot", "build_op", "build_op_fail",
+    "build_lock", "player_left_lot", "build_op", "build_op_fail", "lot_dust",
 ])
 
 # v9.12: 协议版本协商（研究: MCP handshake / QUIC RFC 9368 兼容协商）
@@ -838,6 +838,12 @@ def _process_incoming():
                     sim_state_sync.process_message(data)
                 except Exception as e:
                     _log("sim_state err: {}".format(e))
+            elif mtype == "lot_dust":
+                try:
+                    from multimod import object_state_sync
+                    object_state_sync.on_dust(data)
+                except Exception as e:
+                    _log("lot_dust err: {}".format(e))
             elif mtype in ("build_op", "build_op_fail"):
                 # 12-11: wall-by-wall building - each build op as it happens (build_ops.py)
                 try:

@@ -36,9 +36,95 @@ def read_states(obj):
     return out
 
 
+# 12-11 (S4MP parity) floor dust (Bust the Dust): one commodity per floor of the lot (DustService).
+# It builds up slowly the same way on every PC; cleaning (or anything else) makes it jump. Whoever
+# sees a jump sends the new value, everyone sets it - any player, not just the host.
+DUST_EVERY = 3.0
+DUST_JUMP = 3.0
+_dust_seen = {}     # floor -> value last seen / applied
+_dust_last = 0.0
+
+
+def dust_jumps(prev, cur, jump=DUST_JUMP):
+    """Pure (tested): floors whose dust moved by at least `jump` since the last look."""
+    return {lvl: v for lvl, v in cur.items() if lvl in prev and abs(prev[lvl] - v) >= jump}
+
+
+def _dust_commodity():
+    try:
+        from dust.dust_service import DustService
+        return DustService.DUST_STATE_COMMODITY
+    except Exception:
+        return None
+
+
+def _floors():
+    import services
+    lot = services.active_lot()
+    return list(lot.lot_levels.values()) if lot is not None else []
+
+
+def read_dust():
+    com = _dust_commodity()
+    out = {}
+    if com is None:
+        return out
+    for lvl in _floors():
+        tr = lvl.commodity_tracker
+        if tr is not None and tr.has_statistic(com):
+            out[int(lvl.level_index)] = float(tr.get_value(com))
+    return out
+
+
+def dust_tick(now=None):
+    global _dust_last, _dust_seen
+    now = now or time.time()
+    if now - _dust_last < DUST_EVERY:
+        return
+    _dust_last = now
+    if not ((network._is_host and network._clients) or network._client_socket is not None):
+        _dust_seen = {}
+        return
+    try:
+        cur = read_dust()
+        jumps = dust_jumps(_dust_seen, cur)
+        _dust_seen = cur
+        if jumps:
+            import services
+            msg = {"type": "lot_dust", "levels": jumps, "zone": int(services.current_zone_id() or 0)}
+            if network._is_host:
+                network._broadcast(msg)
+            else:
+                network._send_json(network._client_socket, msg)
+            network._log("lot_dust: sent {}".format(jumps))
+    except Exception as e:
+        network._log("lot_dust tick error: {}".format(e))
+
+
+def on_dust(data):
+    try:
+        import services
+        if data.get("zone") and int(data["zone"]) != int(services.current_zone_id() or 0):
+            return
+        com = _dust_commodity()
+        if com is None:
+            return
+        levels = {int(k): float(v) for k, v in (data.get("levels") or {}).items()}
+        for lvl in _floors():
+            i = int(lvl.level_index)
+            tr = lvl.commodity_tracker
+            if i in levels and tr is not None and tr.has_statistic(com):
+                tr.set_value(com, levels[i])
+                _dust_seen[i] = levels[i]          # ours now - not a jump to send back
+        network._log("lot_dust: applied {}".format(levels))
+    except Exception as e:
+        network._log("lot_dust apply error: {}".format(e))
+
+
 def tick(now=None):
     global _last
     now = now or time.time()
+    dust_tick(now)
     if not network._is_host or not network._clients or now - _last < CHECK_EVERY:
         return
     _last = now

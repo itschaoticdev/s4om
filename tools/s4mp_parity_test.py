@@ -200,12 +200,22 @@ def fav_tests():
     check("favs: none sent (old peer) -> everything unstarred", inv.fav_plan({a}, items, []) == [(a, False)])
 
 
+def dust_tests():
+    from multimod import object_state_sync as oss, network as nw
+    check("dust: cleaning jump found", oss.dust_jumps({0: 80.0, 1: 50.0}, {0: 10.0, 1: 50.5}) == {0: 10.0})
+    check("dust: slow build-up is not sent", oss.dust_jumps({0: 10.0}, {0: 11.0}) == {})
+    check("dust: first look sends nothing", oss.dust_jumps({}, {0: 10.0}) == {})
+    check("network: lot_dust relayed + waits for the lot",
+          "lot_dust" in nw.PEER_RELAY_TYPES and "lot_dust" in nw.ZONE_EVENT_TYPES)
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
     buy_tests()
     clock_tests()
     fav_tests()
+    dust_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

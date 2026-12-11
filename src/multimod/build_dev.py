@@ -671,6 +671,9 @@ try:
                         network._log("build_ops: sent {} len {} key {:x} | {}".format(
                             i, o["len"], o["event"], o["op"][:200].hex()))
                     res = (True, "{} sent ops".format(len(ops)))
+            elif what == "dust":
+                from multimod import object_state_sync as _o
+                res = (True, _o._dust_commodity(), _o.read_dust())
             elif what == "favs":                   # inventory favourites read/apply on the active Sim
                 from multimod import inventory_sync as _inv
                 sims = _inv._iter_sims()
