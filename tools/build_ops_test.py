@@ -60,5 +60,12 @@ check("dirty session -> whole lot", not b.session_clean())
 b._st.update(dirty=False, streamed=0)
 check("nothing streamed -> whole lot", not b.session_clean())
 
+from multimod import buy_sync  # noqa: E402
+made = {11: (500, 1.0, 0.0, 2.0, 0), 12: (500, 9.0, 0.0, 9.0, 0), 13: (777, 1.1, 0.0, 2.0, 0)}
+check("op-made door matched by def + spot", buy_sync.match_op_made(made, 500, 1.2, 0.0, 2.1) == 11)
+check("other def never matched", buy_sync.match_op_made(made, 777, 9.0, 0.0, 9.0) is None)
+check("too far -> no match (create it)", buy_sync.match_op_made(made, 500, 3.0, 0.0, 2.0) is None)
+check("already mapped object skipped", buy_sync.match_op_made(made, 500, 1.0, 0.0, 2.0, taken={11: 1}) is None)
+
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)

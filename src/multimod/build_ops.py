@@ -52,7 +52,7 @@ _st = globals().get("_st") if "base" in (globals().get("_st") or {}) else {
     "addr": None, "why": "not looked up", "base": 0,
     "sent": False, "read": 0,
     "building": False, "dirty": False, "streamed": 0, "peer_fail": False, "last_stream": 0.0,
-    "applied": 0, "failed": 0, "seq": 0, "last_fallback": 0.0,
+    "applied": 0, "failed": 0, "seq": 0, "last_fallback": 0.0, "last_applied": 0.0,
 }
 FALLBACK_GAP = 60.0
 PEER_FAIL_WINDOW = 120.0   # a player's "couldn't run your op" counts this long after we last sent one
@@ -425,6 +425,12 @@ def session_clean():
 
 
 def tick():
+    try:
+        from multimod import buy_sync
+        if buy_sync._deferred:
+            buy_sync.flush_deferred()
+    except Exception as e:
+        _log("build_ops: deferred objects: {}".format(e))
     if not _st["sent"]:
         return
     if not _connected():
@@ -477,6 +483,12 @@ def on_message(data, sender_pid=None):
         read_ring()                                    # the 0x2C2 that run produced = their op, not ours
     if ok:
         _st["applied"] += 1
+        _st["last_applied"] = time.time()
+        try:
+            from multimod import buy_sync
+            buy_sync.absorb_build_op()             # doors/windows it made are the builder's
+        except Exception as e:
+            _log("build_ops: absorb: {}".format(e))
         return
     _st["failed"] += 1
     _log("build_ops: op {} from player {} not run: {}".format(data.get("seq"), data.get("pid"), why))

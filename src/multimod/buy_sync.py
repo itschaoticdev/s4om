@@ -50,6 +50,66 @@ def hold(on):
     _hold = bool(on)
 
 
+# 12-11 wall-by-wall building (build_ops.py): another player's build op run here can add objects
+# (doors, windows) or remove them. Those are the builder's, not ours: they are taken into the
+# baseline (never sent back), and the builder's own object_new for the same thing - it comes
+# from their buy_sync too - is matched to the object the op made instead of creating a second.
+_op_made = {}              # our obj_id -> (def_id, x, y, z, when) made here by another player's op
+_deferred = []             # (due, object_new) held a moment while build ops are arriving
+OP_MATCH_DIST = 0.5        # metres
+OP_DEFER = 2.0             # seconds an object_new waits for the op that may make the same object
+OP_RECENT = 10.0           # ops applied this recently = build ops are flowing
+OP_MADE_KEEP = 60.0
+
+
+def match_op_made(op_made, def_id, x, y, z, taken=(), max_dist=OP_MATCH_DIST):
+    """Pure (tested). The object an op made here that is this def at (about) this spot, or None."""
+    best, best_d = None, max_dist * max_dist
+    for oid, (d, ox, oy, oz, _when) in op_made.items():
+        if d != def_id or oid in taken:
+            continue
+        dist = (ox - x) ** 2 + (oy - y) ** 2 + (oz - z) ** 2
+        if dist <= best_d:
+            best, best_d = oid, dist
+    return best
+
+
+def absorb_build_op(now=None):
+    """build_ops ran another player's op here (main thread): what it added/removed is theirs."""
+    now = time.time() if now is None else now
+    current = {}
+    for obj in _iter_lot_objects():
+        st = _obj_state(obj)
+        if st is not None:
+            current[int(getattr(obj, "id", 0))] = st
+    with _lock:
+        for oid, st in current.items():
+            if oid not in _last_objs and oid not in _local_to_remote:
+                _op_made[oid] = (st[5], st[0], st[1], st[2], now)
+        _last_objs.clear()
+        _last_objs.update(current)
+        for oid in [k for k, v in _op_made.items() if now - v[4] > OP_MADE_KEEP or k not in current]:
+            _op_made.pop(oid, None)
+
+
+def _ops_flowing(now):
+    try:
+        from multimod import build_ops
+        return now - build_ops._st.get("last_applied", 0.0) < OP_RECENT
+    except Exception:
+        return False
+
+
+def flush_deferred(now=None):
+    """Main thread (build_ops.tick): object_new messages whose wait is over."""
+    now = time.time() if now is None else now
+    due = [d for t, d in _deferred if t <= now]
+    _deferred[:] = [(t, d) for t, d in _deferred if t > now]
+    for d in due:
+        d = dict(d, _waited=True)
+        process_message(d)
+
+
 # fork 2026-11-15 (ticket #4): a lot unloading (loading the host's save, travel, resync) made
 # every object "sold" and the next lot's objects "bought" - the other PC deleted its whole lot
 # and rebuilt it with new ids, so ids never matched again (object repair "moved 0", Sims
@@ -383,6 +443,17 @@ def process_message(data):
         rot, level = float(data.get("rot", 0)), int(data.get("level", 0) or 0)
         obj = _local_obj(rid)
         if t == "object_new" and obj is None:
+            hit = match_op_made(_op_made, int(data["def_id"]), x, y, z, taken=_local_to_remote)
+            if hit is not None:                    # a build op already made it here (12-11)
+                _op_made.pop(hit, None)
+                _remote_ids[rid] = hit
+                _local_to_remote[hit] = rid
+                network._log("buy_sync: def {} from {} = {}, already made by their build op".format(
+                    data.get("def_id"), rid, hit))
+                return
+            if not data.get("_waited") and _ops_flowing(time.time()):
+                _deferred.append((time.time() + OP_DEFER, data))
+                return
             from objects.system import create_object
             obj = create_object(int(data["def_id"]))
             if obj is None:
