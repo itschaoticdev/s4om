@@ -780,6 +780,38 @@ try:
                 if hh is not None and after is not None and before is not None and after > before:
                     hh.funds.try_remove(after - before, 0, None)
                 res = {"hooked": n, "modes": modes, "money": [before, after], "off_gate": g_off}
+            elif what == "branch":                 # career branch set straight (no picker), then undone
+                import services as _sv
+                import sims4.resources as _sr
+                from multimod import sim_state_sync as _ss
+                si = _sv.active_sim_info()
+                mgr = _sv.get_instance_manager(_sr.Types.CAREER)
+                had = set(si.career_tracker.careers)
+                pick = None
+                cands = []
+                for ct in mgr.types.values():
+                    st = getattr(ct, "start_track", None)
+                    if st is not None and getattr(st, "branches", None) and ct.guid64 not in had:
+                        cands.append(ct)
+                cands.sort(key=lambda ct: (0 if "Adult" in ct.__name__ else 1, ct.__name__))
+                pick = cands[0] if cands else None
+                network._log("opsdev branch: {} careers with branches, e.g. {}".format(len(cands), [c.__name__ for c in cands[:6]]))
+                info = {"career": None}
+                if pick is not None:
+                    si.career_tracker.add_career(pick(si), show_confirmation_dialog=False, give_skipped_rewards=False,
+                                                 show_join_msg=False, show_icon_override_picker=False)
+                    c = si.career_tracker.careers.get(pick.guid64)
+                    br = pick.start_track.branches[-1]
+                    user = len(pick.start_track.career_levels) + 2
+                    before = (int(c.current_track_tuning.guid64), c.level, c.user_level)
+                    ok = _ss.set_track(c, br, 1, user)
+                    after = (int(c.current_track_tuning.guid64), c.level, c.user_level, bool(c._pending_promotion))
+                    st = _ss.read_state(si)["tracks"].get(str(int(pick.guid64)))
+                    si.career_tracker.remove_career(pick.guid64, post_quit_msg=False)
+                    info = {"career": pick.__name__, "branch": br.__name__, "branch_id": int(br.guid64), "before": before,
+                            "after": after, "ok": ok, "read": st, "removed": pick.guid64 not in si.career_tracker.careers}
+                res = info
+                network._log("opsdev branch: {}".format(info))
             elif what == "savecheck2":
                 import os as _os
                 path, before = _st.get("savecheck", (None, 0))

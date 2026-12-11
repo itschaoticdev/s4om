@@ -321,6 +321,27 @@ def cheat_tests():
           {"motherlode", "rosebud", "kaching", "money", "stats.set_skill_level", "careers.promote", "testingcheats"} <= set(cg.CHEATS))
 
 
+def career_tests():
+    from multimod import sim_state_sync as ss
+    base = {"traits": [], "careers": [], "at_work": []}
+    loc = dict(base, careers=[[7, 5]], tracks={"7": [100, 4, 5]})
+    rem = dict(base, careers=[[7, 6]], tracks={"7": [201, 0, 6]})
+    p = ss.plan(loc, rem)
+    check("careers: branch picked over there -> set to their branch, no promote (no picker here)",
+          p["tracks"] == [(7, 201, 0, 6)] and p["level"] == [])
+    same = dict(base, careers=[[7, 6]], tracks={"7": [100, 5, 6]})
+    p = ss.plan(loc, same)
+    check("careers: same branch -> normal promote", p["tracks"] == [] and p["level"] == [(7, 1)])
+    p = ss.plan(dict(base), rem)
+    check("careers: joining past a branch point -> their branch, not a random one",
+          p["join"] == [(7, 6)] and p["tracks"] == [(7, 201, 0, 6)])
+    old = dict(base, careers=[[7, 6]])
+    p = ss.plan(loc, old)
+    check("careers: old peer (no tracks) -> plain level sync as before", p["tracks"] == [] and p["level"] == [(7, 1)])
+    check("careers: track for a career they quit ignored",
+          ss.plan_tracks(loc, dict(base, careers=[], tracks={"7": [201, 0, 6]})) == [])
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -333,6 +354,7 @@ def main():
     getaway_tests()
     dig_tests()
     cheat_tests()
+    career_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

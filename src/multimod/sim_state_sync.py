@@ -53,10 +53,14 @@ def read_state(si):
                 traits.append(int(t.guid64))
     except Exception:
         pass
-    careers, at_work = [], []
+    careers, at_work, tracks = [], [], {}
     try:
         for c in si.career_tracker.careers.values():
             careers.append([int(c.guid64), int(c.user_level)])
+            try:                   # 12-11: which branch (Painter -> Realism / Patron) - see plan_tracks
+                tracks[str(int(c.guid64))] = [int(c.current_track_tuning.guid64), int(c.level), int(c.user_level)]
+            except Exception:
+                pass
             if c.currently_at_work:
                 at_work.append(int(c.guid64))
     except Exception:
@@ -91,7 +95,7 @@ def read_state(si):
         age = int(si.age)
     except Exception:
         age = None
-    return {"traits": sorted(traits), "careers": sorted(careers), "sat": sat, "stats": stats, "motives": motives,
+    return {"traits": sorted(traits), "careers": sorted(careers), "tracks": tracks, "sat": sat, "stats": stats, "motives": motives,
             "buffs": sorted(buffs), "age": age,
             "at_work": sorted(at_work)}
 
@@ -143,6 +147,27 @@ def _manager(kind):
     return services.get_instance_manager(getattr(sims4.resources.Types, kind))
 
 
+def plan_tracks(local, remote):
+    """Pure (tested). 12-11: careers whose branch differs here, as (career, track, level, user_level).
+    A plain promote() across a branch point shows the "pick a branch" picker on THIS player's
+    screen (or picks at random for a Sim they don't play), so those are set straight to the
+    other player's branch instead. Old peers send no "tracks" -> nothing changes."""
+    rt, lt = remote.get("tracks") or {}, local.get("tracks") or {}
+    have = {int(g) for g, _ in (remote.get("careers") or [])}
+    out = []
+    for g, v in rt.items():
+        try:
+            g, track, level, user = int(g), int(v[0]), int(v[1]), int(v[2])
+        except Exception:
+            continue
+        if g not in have:
+            continue
+        cur = lt.get(str(g))
+        if cur is None or int(cur[0]) != track:
+            out.append((g, track, level, user))
+    return sorted(out)
+
+
 def plan(local, remote):
     """What to change locally to match `remote`. Pure - tested without the game."""
     lt, rt = set(local["traits"]), set(remote.get("traits") or [])
@@ -151,7 +176,9 @@ def plan(local, remote):
     out = {"add_traits": sorted(rt - lt), "remove_traits": sorted(lt - rt),
            "join": sorted((g, l) for g, l in rc.items() if g not in lc),
            "quit": sorted(g for g in lc if g not in rc),
-           "level": sorted((g, rc[g] - lc[g]) for g in rc if g in lc and rc[g] != lc[g]),
+           "tracks": plan_tracks(local, remote),
+           "level": sorted((g, rc[g] - lc[g]) for g in rc if g in lc and rc[g] != lc[g]
+                           and g not in {t[0] for t in plan_tracks(local, remote)}),
            "sat_delta": 0,
            "go_to_work": sorted(set(remote.get("at_work") or []) - set(local.get("at_work") or [])),
            "back_from_work": sorted(set(local.get("at_work") or []) - set(remote.get("at_work") or []))
@@ -170,6 +197,25 @@ def plan(local, remote):
     if isinstance(remote.get("sat"), int) and isinstance(local.get("sat"), int):
         out["sat_delta"] = remote["sat"] - local["sat"]
     return out
+
+
+def set_track(c, track, level, user_level):
+    """Put a career on another player's branch and level without the branch picker
+    (the same steps as the game's own set_new_career_track, minus the promotion pop-ups)."""
+    if c is None or track is None:
+        return False
+    level = max(0, min(int(level), len(track.career_levels) - 1))
+    c.career_stop()
+    c._current_track = track
+    c._level = level
+    c._user_level = max(1, int(user_level))
+    c._pending_promotion = False
+    c._reset_career_objectives(track, level)
+    c._sim_info.career_tracker.update_history(c)
+    c.career_start()
+    c.resend_career_data()
+    c.resend_at_work_info()
+    return True
 
 
 def process_message(data):
@@ -217,6 +263,8 @@ def process_message(data):
                                              show_icon_override_picker=False)
         for g in p["quit"]:
             si.career_tracker.remove_career(g, post_quit_msg=False)
+        for g, track, level, user in p.get("tracks") or ():
+            set_track(si.career_tracker.careers.get(g), _manager("CAREER_TRACK").get(track), level, user)
         for g, diff in p["level"]:
             c = si.career_tracker.careers.get(g)
             if c is not None:
