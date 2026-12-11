@@ -224,6 +224,24 @@ def club_tests():
           and "club_up" not in nw.PEER_RELAY_TYPES)
 
 
+def mirror_tests():
+    from multimod import cmd_mirror as cm, network as nw
+    sp = {"sim": [0], "dyn": [1]}
+    check("mirror: empty Sim + dynasty filled with the sender's", cm.fill_args([], sp, [None, 0, False], 11, 22) == ["11", "22"])
+    check("mirror: given ids kept", cm.fill_args(["5", "6"], sp, [None, 0, False], 11, 22) == ["5", "6"])
+    check("mirror: 0 means mine", cm.fill_args(["0", "0", "True"], sp, [None, 0, False], 11, 22) == ["11", "22", "True"])
+    check("mirror: later Sim arg padded with defaults", cm.fill_args(["2"], {"sim": [1]}, [0, None], 11, 0) == ["2", "11"]
+          and cm.fill_args([], {"sim": [2]}, [False, None, None], 11, 0) == ["False", "0", "11"])
+    check("mirror: no dynasty -> left alone", cm.fill_args([], {"dyn": [0]}, [0], 11, 0) == [])
+    check("mirror: new dynasty id found", cm.new_ids([1, 2], [2, 1, 9]) == [9])
+    check("mirror: proto text args kept whole", cm.fill_args(['name: "A B"'], {}, [None], 11, 0) == ['name: "A B"'])
+    check("network: cmd_mirror relayed + waits for the lot",
+          "cmd_mirror" in nw.PEER_RELAY_TYPES and "cmd_mirror" in nw.ZONE_EVENT_TYPES)
+    check("mirror: no panel-only / interaction / money commands",
+          not any(n.split(".")[1].startswith(("show_", "request_", "employee_", "order_", "transfer"))
+                  or n.endswith(("set_open", "set_markup", "sell_small_business")) for n in cm.SPECS))
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -232,6 +250,7 @@ def main():
     fav_tests()
     dust_tests()
     club_tests()
+    mirror_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

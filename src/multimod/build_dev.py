@@ -686,6 +686,14 @@ try:
                 a2 = _sy._autonomy_state_name(sim)
                 svc.set_autonomy_for_active_sim(was)
                 res = (True, me, a1, a2, me in _sy._disabled_autonomy_sims, _sy._autonomy_state_name(sim))
+            elif what == "mirror":                 # cmd_mirror: our wrapper is what the console runs now
+                from multimod import cmd_mirror as _m
+                n = _m.install(force=True)
+                before = dict(_m.calls)
+                sims4.commands.execute("dynasty.remove_heir 0", _connection)
+                sims4.commands.execute("business.set_quality 1", _connection)
+                _m.on_message({"name": "kingdom.set_default_pronouns", "args": []}, 9)
+                res = (True, n, len(_m._funcs), sorted(_m._funcs)[:3], before, dict(_m.calls))
             elif what == "clubs":                  # club_sync round trip: edit, members, create+delete, gathering
                 from multimod import club_sync as _c
                 svc = _c._svc()
