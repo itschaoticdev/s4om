@@ -287,6 +287,11 @@ def dig_tests():
     check("holiday: forced id once, then the real generator", (f(), f(), f()) == (99, 5, 5))
     check("holiday: add is a create with its own id kind", cm.SPECS["holiday.add_holiday"][2].get("create") == "holiday"
           and cm.CREATE["holiday"][1] == "generate_object_id" and cm.CREATE["dynasty"][1] == "id_generator")
+    from multimod import network as nw
+    check("save: joiner Save asks the host, once a minute", cm.save_allowed(100.0, 0.0) and not cm.save_allowed(100.0, 70.0)
+          and all(cm.SPECS[k][2].get("save") for k in ("persistence.override_save_slot", "persistence.save_to_new_slot",
+                                                       "persistence.save_game_with_autosave")))
+    check("save: request goes to the host only (not relayed)", "save_req" not in nw.PEER_RELAY_TYPES)
     check("stairs: only the missing-stair-data error is skipped",
           bo.stair_error_skippable(RuntimeError("Unable to acquire stair data for objID 5"))
           and not bo.stair_error_skippable(RuntimeError("other")) and not bo.stair_error_skippable(ValueError(bo.STAIR_ERR)))

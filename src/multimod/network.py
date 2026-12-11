@@ -844,6 +844,13 @@ def _process_incoming():
                     object_state_sync.on_dust(data)
                 except Exception as e:
                     _log("lot_dust err: {}".format(e))
+            elif mtype == "save_req":
+                # 12-11: a joiner pressed Save -> the host saves the shared world (cmd_mirror.py)
+                try:
+                    from multimod import cmd_mirror
+                    cmd_mirror.on_save_req(data, sender_pid)
+                except Exception as e:
+                    _log("save_req err: {}".format(e))
             elif mtype == "cmd_mirror":
                 # 12-11: dynasties / kingdom / small business panels (cmd_mirror.py)
                 try:

@@ -88,6 +88,12 @@ SPECS = {
     "holiday.add_holiday": ("holidays.holiday_commands", "add_holiday", {"create": "holiday"}),
     "holiday.update_holiday": ("holidays.holiday_commands", "update_holiday", {}),
     "holiday.remove_holiday": ("holidays.holiday_commands", "remove_holiday", {}),
+    # a joiner's Save (ESC menu) saved only their own copy - the host's world is the real one, so the host
+    # saves too (S4MP does the same). Not mirrored: "save" = ask the host.
+    "persistence.override_save_slot": ("server_commands.persistence_commands", "override_save_slot", {"save": True}),
+    "persistence.save_to_new_slot": ("server_commands.persistence_commands", "save_to_new_slot", {"save": True}),
+    "persistence.save_game_with_autosave": ("server_commands.persistence_commands", "save_game_with_autosave",
+                                            {"save": True}),
     # club outfits: club_sync moves the club itself, but the game's update_club_from_data skips these three
     "clubs.set_club_outfit_style": ("clubs.club_commands", "set_club_outfit_style", {}),
     "clubs.set_club_outfit_color": ("clubs.club_commands", "set_club_outfit_color", {}),
@@ -102,6 +108,8 @@ SPECS = {
                                        {"sim": [0], "tg": [1]}),
 }
 EMPTY = ("", "0", "none", "None")
+SAVE_COOLDOWN = 60.0
+_last_save_req = 0.0
 RECHECK = 120.0            # a pack module imported late would put the game's own handler back
 
 _funcs = {}                # name -> game function (wrapped by us)
@@ -357,6 +365,12 @@ def _make_handler(name, func, spec):
         calls[name] = calls.get(name, 0) + 1
         if _mirroring or not in_session() or not enabled():
             return _safe(func, raw, _session_id, name)
+        if spec.get("save"):
+            result = _safe(func, raw, _session_id, name)
+            if not network._is_host:
+                _send({"type": "save_req", "by": network._my_player_id, "ts": time.time()})
+                network._log("cmd_mirror: my Save -> asking the host to save the shared game too")
+            return result
         sim = _my_sim()
         args = fill_args(raw, spec, defaults, sim, _my_dynasty(sim) if spec.get("dyn") else 0,
                          {"zone": _zone() if spec.get("zone") else 0, "now": _now() if spec.get("now") else 0})
@@ -375,6 +389,38 @@ def _make_handler(name, func, spec):
         return result
     handler.__name__ = "invoke_command ({}) s4om".format(name)
     return handler
+
+
+def save_allowed(now, last, cooldown=SAVE_COOLDOWN):
+    """Pure (tested). One host save per minute however many joiners press Save."""
+    return now - last >= cooldown
+
+
+def on_save_req(data, sender_pid=None):
+    """Host: a joiner pressed Save - save the host's game (the shared world) into its current slot."""
+    global _last_save_req
+    if not network._is_host or not enabled():
+        return
+    now = time.time()
+    if not save_allowed(now, _last_save_req):
+        network._log("cmd_mirror: save request from player {} skipped (saved {:.0f} s ago)".format(
+            sender_pid, now - _last_save_req))
+        return
+    try:
+        from multimod import resync
+        slot_id, slot_name = resync._current_slot()
+        if slot_id is None:
+            return
+        _last_save_req = now
+        resync._start_save(slot_id, slot_name)
+        try:
+            name = network._member_name(sender_pid)
+        except Exception:
+            name = "A player"
+        network._notify("S4OM: {} saved - your game (the shared world) was saved too.".format(name))
+        network._log("cmd_mirror: player {} pressed Save -> host saved slot {}".format(sender_pid, slot_id))
+    except Exception as e:
+        network._log("cmd_mirror: host save failed: {}".format(e))
 
 
 def _on_extend(data, sender_pid):

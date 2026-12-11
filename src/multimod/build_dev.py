@@ -748,6 +748,20 @@ try:
                         _m.on_message({"name": "holiday.remove_holiday", "args": [str(want)]}, 9)
                 res = (True, svc is not None, len(before), made, len(_m._holiday_ids()) == len(before),
                        mod.generate_object_id.__name__, sorted(k for k in _m._funcs if k.startswith("holiday")))
+            elif what == "savecheck":              # the game's ESC Save through cmd_mirror's wrapper still saves
+                import os as _os
+                from multimod import resync as _r, cmd_mirror as _m
+                sid, sname = _r._current_slot()
+                path = _os.path.join(_r._saves_dir(), "Slot_{:08x}.save".format(sid))
+                before = _os.path.getmtime(path) if _os.path.exists(path) else 0
+                n0 = _m.calls.get("persistence.override_save_slot", 0)
+                sims4.commands.execute('persistence.override_save_slot {} "{}"'.format(sid, sname), _connection)
+                _st["savecheck"] = (path, before)
+                res = (True, sid, sname, path, before, _m.calls.get("persistence.override_save_slot", 0) - n0)
+            elif what == "savecheck2":
+                import os as _os
+                path, before = _st.get("savecheck", (None, 0))
+                res = (True, path, _os.path.getmtime(path) > before if path and _os.path.exists(path) else None)
             elif what == "clubs":                  # club_sync round trip: edit, members, create+delete, gathering
                 from multimod import club_sync as _c
                 svc = _c._svc()
