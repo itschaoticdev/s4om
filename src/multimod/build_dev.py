@@ -758,6 +758,28 @@ try:
                 sims4.commands.execute('persistence.override_save_slot {} "{}"'.format(sid, sname), _connection)
                 _st["savecheck"] = (path, before)
                 res = (True, sid, sname, path, before, _m.calls.get("persistence.override_save_slot", 0) - n0)
+            elif what == "cheats":                 # cheat guard: hooks, modes, gate, and motherlode through the wrapper
+                import services as _sv
+                import sims4.commands as _sc
+                from multimod import cheat_guard as _cg
+                n = _cg.install(force=True)
+                modes = []
+                for m in ("off", "ask", "allow", ""):
+                    _cg.set_mode(m or None)
+                    modes.append(_cg.host_mode_now())
+                hh = _sv.active_household()
+                before = int(hh.funds.money) if hh is not None else None
+                _cg._make_handler("motherlode")(_session_id=_connection)
+                after = int(hh.funds.money) if hh is not None else None
+                saved = (_cg._host_mode, _cg._pending.copy())
+                _cg._host_mode = "off"
+                g_off = _cg.gate(False, _cg._host_mode)
+                _cg._host_mode = saved[0]
+                network._log("opsdev cheats: hooked {} of {}, modes {}, in_session {}, motherlode {} -> {}, joiner-off gate {}".format(
+                    n, len(_cg.CHEATS), modes, _cg.in_session(), before, after, g_off))
+                if hh is not None and after is not None and before is not None and after > before:
+                    hh.funds.try_remove(after - before, 0, None)
+                res = {"hooked": n, "modes": modes, "money": [before, after], "off_gate": g_off}
             elif what == "savecheck2":
                 import os as _os
                 path, before = _st.get("savecheck", (None, 0))

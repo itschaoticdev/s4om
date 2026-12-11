@@ -146,7 +146,7 @@ HOST_ONLY_TYPES = frozenset([
     "challenge_start", "challenge_update", "challenge_end",
     "resync_start", "resync_ready", "resync_failed", "sim_owners", "world_state",
     "host_left", "host_back", "start_hold", "control_rules", "world_move", "byos_import", "object_state", "npc_data",
-    "lot_live", "lot_rebase", "lot_live_refused", "club_state",
+    "lot_live", "lot_rebase", "lot_live_refused", "club_state", "cheat_rules", "cheat_answer",
 ])
 
 # fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
@@ -851,6 +851,16 @@ def _process_incoming():
                     cmd_mirror.on_save_req(data, sender_pid)
                 except Exception as e:
                     _log("save_req err: {}".format(e))
+            elif mtype in ("cheat_rules", "cheat_req", "cheat_answer"):
+                # 12-11: host setting for joiners' cheats - allow / ask / off (cheat_guard.py)
+                try:
+                    from multimod import cheat_guard
+                    if mtype == "cheat_req":
+                        cheat_guard.on_request(data, sender_pid)
+                    elif sender_pid in (None, 0):
+                        (cheat_guard.on_rules if mtype == "cheat_rules" else cheat_guard.on_answer)(data)
+                except Exception as e:
+                    _log("cheat_guard err: {}".format(e))
             elif mtype == "cmd_mirror":
                 # 12-11: dynasties / kingdom / small business panels (cmd_mirror.py)
                 try:
@@ -1311,6 +1321,11 @@ def _desync_tick():
         cmd_mirror.tick()
     except Exception as e:
         _log("cmd_mirror tick error: {}".format(e))
+    try:
+        from multimod import cheat_guard
+        cheat_guard.tick()
+    except Exception as e:
+        _log("cheat_guard tick error: {}".format(e))
     try:
         from multimod import activity_sync
         activity_sync.tick()

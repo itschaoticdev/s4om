@@ -297,6 +297,30 @@ def dig_tests():
           and not bo.stair_error_skippable(RuntimeError("other")) and not bo.stair_error_skippable(ValueError(bo.STAIR_ERR)))
 
 
+def cheat_tests():
+    from multimod import cheat_guard as cg, network as nw
+    check("cheats: modes cleaned (deny/no -> off, on -> allow, junk -> None)",
+          (cg.clean_mode("Deny"), cg.clean_mode("on"), cg.clean_mode(" ASK "), cg.clean_mode("x")) == ("off", "allow", "ask", None))
+    check("cheats: mp_cheats beats config, default ask in public / allow in private",
+          (cg.pick_mode("off", "allow", True), cg.pick_mode(None, "off", True), cg.pick_mode(None, None, True),
+           cg.pick_mode(None, "junk", False)) == ("off", "off", "ask", "allow"))
+    check("cheats: host answers allow/off/ask, trusted player skips the pop-up",
+          (cg.decide("allow", "A", set()), cg.decide("off", "A", {"A"}), cg.decide("ask", "A", set()),
+           cg.decide("ask", "A", {"A"})) == ("ok", "no", "ask", "ok"))
+    check("cheats: host and old hosts (no mode sent) never gated",
+          cg.gate(True, "off") == "run" and cg.gate(False, None) == "run")
+    check("cheats: joiner run / refuse / ask by mode",
+          (cg.gate(False, "allow"), cg.gate(False, "off"), cg.gate(False, "ask")) == ("run", "refuse", "ask"))
+    check("cheats: pop-up text short, empty args dropped",
+          cg.describe("stats.set_skill_level", ("Major_Painting", "10", "None", "")) == "stats.set_skill_level Major_Painting 10")
+    check("cheats: unanswered asks expire after a minute",
+          cg.expired({"a": ("m", (), 0, 0.0), "b": ("m", (), 0, 100.0)}, 120.0) == ["a"])
+    check("cheats: rules + answers host-only, requests not relayed to other joiners",
+          {"cheat_rules", "cheat_answer"} <= nw.HOST_ONLY_TYPES and "cheat_req" not in nw.PEER_RELAY_TYPES)
+    check("cheats: money, skills, careers, testingcheats all guarded",
+          {"motherlode", "rosebud", "kaching", "money", "stats.set_skill_level", "careers.promote", "testingcheats"} <= set(cg.CHEATS))
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -308,6 +332,7 @@ def main():
     mirror_tests()
     getaway_tests()
     dig_tests()
+    cheat_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 
