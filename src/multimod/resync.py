@@ -336,8 +336,37 @@ def _on_build_buy_enter(*args, **kwargs):
         _build_snapshot = None
 
 
+def _joiner_build_exit():
+    """2026-12-11: a joiner's walls/floors/paint go to everyone like the host's (lot_live.py)."""
+    if network._client_socket is None or not _cfg_on("live_build"):
+        return
+    from multimod import lot_share, lot_live
+    if lot_share.uses_library():
+        return
+    what = lot_changed(_build_snapshot, _lot_snapshot())
+    if what != "structure":
+        network._log("resync: my build exit - {}".format("only furniture (already live)" if what else "nothing changed"))
+        return
+    network._log("resync: my build exit - structure changed, sending it to the host")
+    if not lot_live.send():
+        lot_live._fallback("it couldn't be saved")
+
+
 def _on_build_buy_exit(*args, **kwargs):
-    if not network._is_host or not network._clients or not _cfg_on("resync_after_build"):
+    try:
+        from multimod import lot_live
+        if lot_live.placing():
+            network._log("resync: build exit - S4OM was placing a lot, not the player")
+            return
+    except Exception:
+        pass
+    if not network._is_host:
+        try:
+            _joiner_build_exit()
+        except Exception as e:
+            network._log("resync: joiner build exit error: {}".format(e))
+        return
+    if not network._clients or not _cfg_on("resync_after_build"):
         network._log("resync: build exit - not hosting with players / option off")
         return
     from multimod import lot_share
@@ -351,6 +380,13 @@ def _on_build_buy_exit(*args, **kwargs):
     # selling furniture already reached everyone live (buy_sync, money_sync) - no reload for it.
     after = _lot_snapshot()
     what = lot_changed(_build_snapshot, after)
+    try:
+        from multimod import lot_live
+        if not lot_live.on_host_build_exit(what == "structure"):
+            network._log("resync: build exit - placing a player's build that waited for me")
+            return
+    except Exception as e:
+        network._log("resync: pending build check failed: {}".format(e))
     if what is None:
         network._log("resync: build exit - nothing changed")
         return

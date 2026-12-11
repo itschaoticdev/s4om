@@ -278,7 +278,11 @@ def part_a():
     network._is_host = True
     check("lot: auto - host re-syncs instead of the Library", not ls.uses_library())
     network._is_host = False
-    check("lot: auto - joiner uses the Library", ls.uses_library())
+    check("lot: auto - joiner builds live too (12-11)", not ls.uses_library())
+    cfg_was = network._load_launcher_config
+    network._load_launcher_config = lambda: {"live_build": False}
+    check("lot: auto + live_build off - joiner uses the Library", ls.uses_library())
+    network._load_launcher_config = cfg_was
     network._is_host = was_host
     network._load_launcher_config = lambda: {"build_share": "save"}
     check("lot: build_share save -> old resync way", ls.share_mode() == "save")

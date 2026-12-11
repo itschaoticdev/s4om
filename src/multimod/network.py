@@ -145,7 +145,7 @@ HOST_ONLY_TYPES = frozenset([
     "challenge_start", "challenge_update", "challenge_end",
     "resync_start", "resync_ready", "resync_failed", "sim_owners", "world_state",
     "host_left", "host_back", "start_hold", "control_rules", "world_move", "byos_import", "object_state", "npc_data",
-    "lot_live",
+    "lot_live", "lot_rebase", "lot_live_refused",
 ])
 
 # fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
@@ -749,11 +749,21 @@ def _process_incoming():
                     mood_sync.process_message(data)
                 except Exception as e:
                     _log("mood process error: {}".format(e))
-            elif mtype in ("lot_live", "lot_live_failed"):
+            elif mtype in ("lot_live", "lot_live_failed", "lot_live_up", "lot_rebase", "lot_live_refused"):
                 # fork 2026-10-26: the host's build placed live, no reload (lot_live.py)
+                # 2026-12-11: joiners' builds too (lot_live_up -> host -> everyone)
                 try:
                     from multimod import lot_live
-                    (lot_live.on_lot(data) if mtype == "lot_live" else lot_live.on_failed(data, sender_pid))
+                    if mtype == "lot_live":
+                        lot_live.on_lot(data)
+                    elif mtype == "lot_live_failed":
+                        lot_live.on_failed(data, sender_pid)
+                    elif mtype == "lot_live_up":
+                        lot_live.on_up(data, sender_pid)
+                    elif mtype == "lot_rebase":
+                        lot_live.on_rebase(data)
+                    else:
+                        lot_live.on_refused(data)
                 except Exception as e:
                     _log("lot_live err: {}".format(e))
             elif mtype in ("npc_req", "npc_data"):

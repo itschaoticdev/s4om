@@ -75,9 +75,17 @@ def share_mode():
 
 
 def uses_library():
-    """Whether THIS player's build changes go through the Library."""
+    """Whether THIS player's build changes go through the Library. 2026-12-11: in "auto" a joiner's
+    build goes out live like the host's (lot_live.py); "live_build": false brings back the Library."""
     mode = share_mode()
-    return mode == "library" or (mode == "auto" and not network._is_host)
+    if mode == "library":
+        return True
+    if mode == "auto" and not network._is_host:
+        try:
+            return (network._load_launcher_config() or {}).get("live_build", True) is False
+        except Exception:
+            return True
+    return False
 
 
 def library_saved_since(since, tray=None):
@@ -114,7 +122,7 @@ def _live_placing():
     building: no reminders, no 'is building' notice to the room."""
     try:
         from multimod import lot_live
-        return bool(lot_live._busy)
+        return bool(lot_live.placing())
     except Exception:
         return False
 
@@ -126,8 +134,9 @@ def _on_enter(*args, **kwargs):
         return
     if not _in_session() or share_mode() == "save":
         return
-    if not uses_library():          # host in auto: re-sync on exit, nothing to remember
-        network._notify("S4OM: build away - when you leave build mode your changes go to everyone automatically.")
+    if not uses_library():          # live building: sent on exit, nothing to remember
+        text = lock_text(_lock if _lock and _lock.get("zone") in (0, _zone_id()) else None)
+        network._notify(text or "S4OM: build away - when you leave build mode your changes go to everyone automatically.")
         _send({"type": "build_lock", "on": True, "name": _my_name(), "zone": _zone_id()})
         return
     text = lock_text(_lock if _lock and _lock.get("zone") in (0, _zone_id()) else None)

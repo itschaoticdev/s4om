@@ -12,6 +12,17 @@ done here without clicks (engine.py):
     -> funds as on the host -> buy_sync learns the new object ids (it is held while the lot
     is replaced, or it would send every cleared object to the host as deleted)
 Anything failing -> the old way: a full re-sync (host) / "lot_live_failed" to the host.
+
+2026-12-11 every player builds (S4MP parity, step 1 - whole-lot, after leaving build mode):
+  joiner, leaving build mode after changing the structure:
+    save_lot -> "lot_live_up" (files + funds) to the host
+  host:
+    places it exactly like a joiner places the host's lot (same _place), then send(): its own
+    copy goes to every OTHER player as "lot_live", and the builder gets "lot_rebase" (the host's
+    object ids, so buy_sync keeps matching) - the host's game stays the one truth.
+  One builder at a time: if the host is in build mode when a joiner's lot arrives it waits; when
+  the host leaves build mode having changed the structure too, the host's lot wins and the joiner
+  is told ("lot_live_refused"); if the host only looked, the joiner's lot is placed then.
 """
 import base64
 import os
@@ -24,8 +35,18 @@ from multimod import network
 MAX_BYTES = 4 * 1024 * 1024
 _TRAY_NAME = re.compile(r"^0x[0-9a-fA-F]{8}!0x([0-9a-fA-F]{16})\.(blueprint|bpi|trayitem)$")
 _busy = False
+_placed_at = 0.0               # when we last put another player's lot onto ours
+PLACED_QUIET = 15.0            # build-mode exits this soon after are ours, not the player's
+_pending_up = None             # host: (data, sender pid) - a joiner's build waiting for the host to leave build mode
 FALLBACK_GAP = 60.0            # a player's "couldn't place it" can force a re-sync at most this often
 _last_fallback = 0.0
+
+
+def placing(now=None):
+    """S4OM itself is (or just was) in build mode placing a lot - that build-mode exit isn't the
+    player building, so it must not be sent anywhere."""
+    now = time.time() if now is None else now
+    return _busy or now - _placed_at < PLACED_QUIET
 
 
 def may_fallback(last, now, gap=FALLBACK_GAP):
@@ -91,8 +112,29 @@ def _objs():
     return out
 
 
-def send():
-    """Host: save the lot and send it. Returns False if it can't start (-> caller re-syncs)."""
+def _send_to(pid, msg):
+    """Host: one message to one player."""
+    try:
+        with network._clients_lock:
+            ent = network._clients.get(pid)
+        if ent is not None:
+            network._send_json(ent[0], msg)
+            return True
+    except Exception as e:
+        network._log("lot_live: send to {} failed: {}".format(pid, e))
+    return False
+
+
+def _my_name():
+    try:
+        return str((network._load_launcher_config() or {}).get("name") or "A player")[:16]
+    except Exception:
+        return "A player"
+
+
+def send(exclude=None, rebase_pid=None):
+    """Save the lot and send it. Host: "lot_live" to everyone (but `exclude`), "lot_rebase" to
+    `rebase_pid`. Joiner: "lot_live_up" to the host. Returns False if it can't start."""
     global _busy
     from multimod import engine
     if _busy:
@@ -148,9 +190,20 @@ def send():
                 funds = int(services.active_household().funds.money)
             except Exception:
                 pass
-            network._broadcast({"type": "lot_live", "tray_id": tid, "files": files, "funds": funds,
-                                "objs": _objs(), "ts": time.time()})
-            network._log("lot_live: sent lot {} ({} files, {} B) to everyone".format(tid, len(files), total))
+            if network._is_host:
+                objs = _objs()
+                network._broadcast({"type": "lot_live", "tray_id": tid, "files": files, "funds": funds,
+                                    "objs": objs, "ts": time.time()}, exclude=exclude)
+                if rebase_pid is not None:
+                    _send_to(rebase_pid, {"type": "lot_rebase", "objs": objs, "funds": funds, "ts": time.time()})
+                network._log("lot_live: sent lot {} ({} files, {} B) to everyone{}".format(
+                    tid, len(files), total, "" if exclude is None else " but player {}".format(exclude)))
+            else:
+                network._send_json(network._client_socket, {
+                    "type": "lot_live_up", "tray_id": tid, "files": files, "funds": funds,
+                    "name": _my_name(), "ts": time.time()})
+                network._log("lot_live: sent my build {} ({} files, {} B) to the host".format(tid, len(files), total))
+                network._notify("S4OM: your build is on its way to everyone.")
             _cleanup(tray, names)
         except Exception as e:
             network._log("lot_live: send failed: {} - full re-sync".format(e))
@@ -175,6 +228,11 @@ def _cleanup(tray, names, delay=20.0):
 
 def _fallback(reason):
     global _last_fallback
+    if not network._is_host:            # only the host can re-sync everyone
+        network._log("lot_live: my build couldn't go out live ({})".format(reason))
+        network._notify("S4OM: your build couldn't be sent automatically ({}). Ask the host to press "
+                        "Re-sync in the S4OM app.".format(reason))
+        return
     if not may_fallback(_last_fallback, time.time()):
         network._log("lot_live: a re-sync was just started - not another ({})".format(reason))
         return
@@ -185,6 +243,105 @@ def _fallback(reason):
         network._log("lot_live: fallback re-sync -> {}".format(msg))
     except Exception as e:
         network._log("lot_live: fallback failed: {}".format(e))
+
+
+def lot_files_ok(data):
+    """Pure (tested). A lot message's id + file names are safe to write into the Tray."""
+    tid = str(data.get("tray_id") or "").lower()
+    files = data.get("files") or {}
+    return bool(re.match(r"^[0-9a-f]{16}$", tid)) and bool(files) and all(safe_name(n) for n in files)
+
+
+def _write_files(files, tray):
+    for n in write_order(files):
+        tmp = os.path.join(tray, n + ".tmp")
+        with open(tmp, "wb") as f:
+            f.write(base64.b64decode(files[n]))
+        os.replace(tmp, os.path.join(tray, n))       # appears complete or not at all
+
+
+def _refuse(pid, why):
+    network._log("lot_live: player {}'s build not placed: {}".format(pid, why))
+    _send_to(pid, {"type": "lot_live_refused", "why": why[:160]})
+
+
+def _host_building():
+    try:
+        from multimod import engine
+        return bool(engine.in_build_mode())
+    except Exception:
+        return False
+
+
+def on_up(data, sender_pid):
+    """Host: a joiner's build arrived."""
+    global _busy, _pending_up
+    if not network._is_host:
+        return
+    if not lot_files_ok(data):
+        network._log("lot_live: bad build message from player {}".format(sender_pid))
+        return
+    name = str(data.get("name") or "A player")[:16]
+    if _busy:
+        _refuse(sender_pid, "another build was being placed at that moment - leave build mode again to resend it")
+        return
+    if _host_building():
+        if _pending_up is not None and _pending_up[1] != sender_pid:
+            _refuse(_pending_up[1], "{} sent a build after yours while the host was building".format(name))
+        _pending_up = (data, sender_pid)
+        network._notify("S4OM: {} finished building. Their build goes in when you leave build mode - "
+                        "if you change walls/floors too, yours is kept instead.".format(name))
+        return
+    _start_up(data, sender_pid)
+
+
+def _start_up(data, sender_pid):
+    global _busy
+    tray = _tray_dir()
+    files = data.get("files") or {}
+    try:
+        _write_files(files, tray)
+    except Exception as e:
+        _refuse(sender_pid, "the host couldn't write it: {}".format(e))
+        return
+    _busy = True
+    tid = str(data.get("tray_id")).lower()
+    threading.Thread(target=_place, args=(int(tid, 16), data, tray, sorted(files)),
+                     kwargs={"origin": sender_pid}, daemon=True).start()
+
+
+def on_host_build_exit(host_changed_structure):
+    """Host left build mode (resync.py). True -> the caller may send the host's lot as usual."""
+    global _pending_up
+    pend, _pending_up = _pending_up, None
+    if pend is None:
+        return True
+    data, pid = pend
+    if host_changed_structure:
+        _refuse(pid, "the host was building at the same time and their lot was kept - please redo your change")
+        return True
+    _start_up(data, pid)
+    return False
+
+
+def on_rebase(data):
+    """Builder: the host placed our build; learn the host's ids for our objects."""
+    if network._is_host:
+        return
+    try:
+        from multimod import buy_sync
+        n = buy_sync.rebaseline(data.get("objs") or [])
+        network._log("lot_live: my build is placed at the host ({} objects matched)".format(n))
+        network._notify("S4OM: your build is in everyone's game.")
+    except Exception as e:
+        network._log("lot_live: rebase failed: {}".format(e))
+
+
+def on_refused(data):
+    if not network._is_host:
+        why = str(data.get("why") or "")[:160]
+        network._log("lot_live: host refused my build: {}".format(why))
+        network._notify("S4OM: your build didn't go out - {}.".format(why))
 
 
 def on_failed(data, sender_pid=None):
@@ -199,18 +356,14 @@ def on_lot(data):
     global _busy
     if network._is_host or _busy:
         return
-    tid = str(data.get("tray_id") or "").lower()
-    files = data.get("files") or {}
-    if not re.match(r"^[0-9a-f]{16}$", tid) or not files or not all(safe_name(n) for n in files):
+    if not lot_files_ok(data):
         network._log("lot_live: bad lot message")
         return
+    tid = str(data.get("tray_id")).lower()
+    files = data.get("files") or {}
     tray = _tray_dir()
     try:
-        for n in write_order(files):
-            tmp = os.path.join(tray, n + ".tmp")
-            with open(tmp, "wb") as f:
-                f.write(base64.b64decode(files[n]))
-            os.replace(tmp, os.path.join(tray, n))       # appears complete or not at all
+        _write_files(files, tray)
     except Exception as e:
         _report_fail("couldn't write the lot: {}".format(e))
         return
@@ -286,10 +439,19 @@ def _swap_in(files, tray):
     return int(tid, 16), own
 
 
-def _place(tray_id, data, tray, names):
-    global _busy
+def _place(tray_id, data, tray, names, origin=None):
+    """Put a lot from another player onto ours. origin=None: joiner placing the host's lot;
+    origin=pid: host placing that joiner's build (then passes it on, see module doc)."""
+    global _busy, _placed_at
     from multimod import engine, buy_sync
     t0 = time.time()
+    passed_on = False
+    if origin is not None:
+        def _report_fail(why):                              # noqa: F811 - host: tell the builder
+            network._notify("S4OM: a player's build couldn't be placed here ({}).".format(why))
+            _refuse(origin, "the host's game couldn't place it ({})".format(why))
+    else:
+        _report_fail = globals()["_report_fail"]
     try:
         buy_sync.hold(True)
         time.sleep(2.0)                       # the game notices the new Library item
@@ -343,6 +505,17 @@ def _place(tray_id, data, tray, names):
                 money_sync.process_message({"type": "money_sync", "funds": data["funds"]})
             except Exception as e:
                 network._log("lot_live: funds failed: {}".format(e))
+        if origin is not None:
+            buy_sync.rebaseline([])                 # the host's ids are the reference: take the lot as it is
+            name = str(data.get("name") or "A player")[:16]
+            network._log("lot_live: placed player {}'s build in {:.1f}s - passing it on".format(origin, time.time() - t0))
+            network._notify("S4OM: {}'s build is here.".format(name))
+            buy_sync.hold(False)
+            _busy = False
+            passed_on = send(exclude=origin, rebase_pid=origin)     # sets _busy again while it saves
+            if not passed_on:
+                _refuse(origin, "the host couldn't pass it on")
+            return
         mapped = buy_sync.rebaseline(data.get("objs") or [])
         network._log("lot_live: placed the host's lot in {:.1f}s ({} objects matched)".format(
             time.time() - t0, mapped))
@@ -350,8 +523,10 @@ def _place(tray_id, data, tray, names):
     except Exception as e:
         _report_fail("placing failed: {}".format(e))
     finally:
-        buy_sync.hold(False)
-        _busy = False
+        _placed_at = time.time()
+        if not passed_on:
+            buy_sync.hold(False)
+            _busy = False
         _cleanup(tray, names, delay=5.0)
 
 
