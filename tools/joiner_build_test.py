@@ -12,6 +12,13 @@ import threading
 import time
 import types
 
+# Own Documents folder: never touch the real game's Mods (log, config) - same as fake_peer.py
+import tempfile as _tf
+_HOME = _tf.mkdtemp(prefix="s4om_test_")
+os.makedirs(os.path.join(_HOME, "Documents", "Electronic Arts", "The Sims 4", "Mods", ), exist_ok=True)
+os.environ["USERPROFILE"] = _HOME
+os.environ["HOME"] = _HOME
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import two_process_test as t  # noqa: E402
