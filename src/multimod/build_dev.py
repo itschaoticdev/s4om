@@ -671,6 +671,13 @@ try:
                         network._log("build_ops: sent {} len {} key {:x} | {}".format(
                             i, o["len"], o["event"], o["op"][:200].hex()))
                     res = (True, "{} sent ops".format(len(ops)))
+            elif what == "lamp":                   # read/set a real lamp's colour + intensity via buy_sync
+                from multimod import buy_sync as _bs
+                lamp = next((o for o in _bs._iter_lot_objects() if getattr(o, "lighting_component", None)), None)
+                before = _bs._light(lamp) if lamp else None
+                got = _bs._apply_look(lamp, None, None, (0xFF2040C0, 0.35)) if lamp else None
+                res = (bool(lamp), getattr(lamp, "id", None), before, got, _bs._light(lamp) if lamp else None,
+                       _bs._obj_state(lamp)[7:] if lamp else None)
             elif what == "loopgrab":               # production ring -> kept here (as a peer would get them)
                 from multimod import build_ops as _bo
                 ops, over = _bo.read_ring()

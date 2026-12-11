@@ -45,6 +45,30 @@ def buy_tests():
     check("diff: old 6-field states still work", buy_sync.diff(old, {1: (0, 0, 0, 0, 0, 10)}) == [])
     check("diff: unknown def (0) is not a colour change",
           buy_sync.diff({1: (0, 0, 0, 0, 0, 0, 1.0)}, {1: (0, 0, 0, 0, 0, 10, 1.0)}) == [])
+    lit = {1: (0, 0, 0, 0, 0, 10, 1.0, (0xFFAA00, 0.5))}
+    ev = buy_sync.diff(lit, {1: (0, 0, 0, 0, 0, 10, 1.0, (0x0000FF, 0.5))})
+    check("diff: light colour -> look event", [(k, o) for k, o, _ in ev] == [("look", 1)])
+    ev = buy_sync.diff(lit, {1: (0, 0, 0, 0, 0, 10, 1.0, (0xFFAA00, 0.2))})
+    check("diff: light intensity -> look event", [(k, o) for k, o, _ in ev] == [("look", 1)])
+    check("diff: same light -> nothing", buy_sync.diff(lit, dict(lit)) == [])
+    check("diff: light unreadable now (None) -> nothing",
+          buy_sync.diff(lit, {1: (0, 0, 0, 0, 0, 10, 1.0, None)}) == [])
+
+    class _Lamp:
+        def __init__(self):
+            self.lighting_component = types.SimpleNamespace(_color=None, _user_intensity_overrides=None)
+            self.definition = types.SimpleNamespace(id=10)
+            self.scale = 1.0
+
+        def set_light_color(self, c):
+            self.lighting_component._color = c
+
+        def set_user_intensity_override(self, v):
+            self.lighting_component._user_intensity_overrides = v
+    lamp = _Lamp()
+    got = buy_sync._apply_look(lamp, None, None, (0x112233, 0.4))
+    check("apply: light colour + intensity set", got == ["light"] and buy_sync._light(lamp) == (0x112233, 0.4))
+    check("apply: same light again -> no change", buy_sync._apply_look(lamp, None, None, (0x112233, 0.4)) == [])
 
     # --- poll sends object_look with def + scale
     sent = []

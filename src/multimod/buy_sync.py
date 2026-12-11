@@ -247,7 +247,22 @@ def _obj_state(obj):
             scale = round(float(obj.scale), 3)
         except Exception:
             scale = 1.0
-        return (float(pos.x), float(pos.y), float(pos.z), rot, level, def_id, scale)
+        return (float(pos.x), float(pos.y), float(pos.z), rot, level, def_id, scale, _light(obj))
+    except Exception:
+        return None
+
+
+def _light(obj):
+    """(colour, intensity) a player picked with "Change Light" (S4MP parity 12-11), or None."""
+    comp = getattr(obj, "lighting_component", None)
+    if comp is None:
+        return None
+    try:
+        color = getattr(comp, "_color", None)
+        inten = getattr(comp, "_user_intensity_overrides", None)
+        if color is None and inten is None:
+            return None
+        return (int(color) if color is not None else None, round(float(inten), 3) if inten is not None else None)
     except Exception:
         return None
 
@@ -267,6 +282,8 @@ def _restyled(prev, cur):
     was on everyone else's screen."""
     if len(prev) > 5 and len(cur) > 5 and prev[5] and cur[5] and prev[5] != cur[5]:
         return True
+    if len(prev) > 7 and len(cur) > 7 and cur[7] is not None and prev[7] != cur[7]:
+        return True                    # light colour / intensity
     if len(prev) > 6 and len(cur) > 6:
         try:
             return abs(float(prev[6]) - float(cur[6])) >= SCALE_THRESHOLD
@@ -343,10 +360,12 @@ def poll_once():
                    "level": st[4], "ts": time.time()})
         elif kind == "look":
             _send({"type": "object_look", "obj_id": wid, "def_id": st[5],
-                   "scale": st[6] if len(st) > 6 else 1.0, "ts": time.time()})
+                   "scale": st[6] if len(st) > 6 else 1.0, "light": st[7] if len(st) > 7 else None,
+                   "ts": time.time()})
         elif kind == "new" and st[5]:
             _send({"type": "object_new", "obj_id": wid, "def_id": st[5], "x": st[0], "y": st[1], "z": st[2],
-                   "rot": st[3], "level": st[4], "scale": st[6] if len(st) > 6 else 1.0, "ts": time.time()})
+                   "rot": st[3], "level": st[4], "scale": st[6] if len(st) > 6 else 1.0,
+                   "light": st[7] if len(st) > 7 else None, "ts": time.time()})
         elif kind == "del":
             _send({"type": "object_del", "obj_id": wid, "ts": time.time()})
             _local_to_remote.pop(oid, None)
@@ -392,9 +411,20 @@ def _remember(obj):
             _last_objs[int(obj.id)] = st      # so our poll doesn't send it straight back
 
 
-def _apply_look(obj, def_id, scale):
-    """Another player's colour (definition) / size for this object. Returns what changed."""
+def _apply_look(obj, def_id, scale, light=None):
+    """Another player's colour (definition) / size / light for this object. Returns what changed."""
     changed = []
+    if light:
+        try:
+            color, inten = light[0], light[1]
+            if (color, inten) != (_light(obj) or (None, None)):
+                if inten is not None:
+                    obj.set_user_intensity_override(float(inten))
+                if color is not None:
+                    obj.set_light_color(int(color))
+                changed.append("light")
+        except Exception as e:
+            network._log("buy_sync: light change failed: {}".format(e))
     try:
         def_id = int(def_id or 0)
         if def_id and int(obj.definition.id) != def_id:
@@ -434,7 +464,7 @@ def process_message(data):
             obj = _local_obj(rid)
             if obj is None:
                 return
-            changed = _apply_look(obj, data.get("def_id"), data.get("scale"))
+            changed = _apply_look(obj, data.get("def_id"), data.get("scale"), data.get("light"))
             _remember(obj)
             if changed:
                 network._log("buy_sync: {} of {} changed ({})".format(" + ".join(changed), int(obj.id), data.get("def_id")))
@@ -466,8 +496,8 @@ def process_message(data):
                 build_buy.add_object_to_buildbuy_system(obj.id)
             except Exception as e:
                 network._log("buy_sync place error: {}".format(e))
-            if data.get("scale") not in (None, 1, 1.0):
-                _apply_look(obj, None, data.get("scale"))
+            if data.get("scale") not in (None, 1, 1.0) or data.get("light"):
+                _apply_look(obj, None, data.get("scale"), data.get("light"))
             _remember(obj)
             network._log("buy_sync: placed def {} as {} at {:.1f},{:.1f}".format(data.get("def_id"), int(obj.id), x, z))
             return
