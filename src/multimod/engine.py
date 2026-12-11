@@ -61,6 +61,134 @@ KNOWN = {
 
 _cache = {}
 
+# ---------- patch-proof: find the functions in the running game's code ----------
+# 12-11: Sims 4 1.130.84.1020 (12-10 hotfix) wasn't in KNOWN, so live building fell back to a full
+# re-sync for everyone. The exe is encrypted on disk (EA .ooa) - the running game isn't. Each function
+# is found by its bytes with every RIP displacement / call target as a wildcard (None), and the ones
+# whose bytes aren't unique are pinned by how they sit relative to the others in every known build.
+def _pat(hexs):
+    """'48 8b 05 ?? ?? ?? ?? c3' -> compiled regex (bytes, ?? = any byte)."""
+    import re as _re
+    parts = []
+    for tok in hexs.split():
+        parts.append(b"." if tok == "??" else _re.escape(bytes.fromhex(tok)))
+    return _re.compile(b"".join(parts), _re.S)
+
+
+PATTERNS = {
+    "load_slot": "40 53 55 56 57 41 56 48 83 ec 40 48 c7 44 24 30 fe ff ff ff 44 8b f1 33 ff 89 3d",
+    "apply_blueprint": "4c 8b d1 48 8b 0d ?? ?? ?? ?? 48 85 c9 74 11 48 8b 01 44 0f b6 c2 45 33",
+    "bb_prepare": "40 57 41 56 41 57 48 83 ec 50 48 c7 44 24 40 fe ff ff ff 48 89 5c 24 78",
+    "bb_ctx": "48 8b 05 ?? ?? ?? ?? c3 cc cc cc cc cc cc cc cc",
+    "bp_save_ui": "e8 ?? ?? ?? ?? 48 85 c0 74 1b 48 8b 08 4c 8b 51 30 45 33 c9 4c 8d 44 24",
+    "msg_service": "48 8b 05 ?? ?? ?? ?? c3",
+    "lot_confirm_ui": "48 83 ec 28 e8 ?? ?? ?? ?? 48 85 c0 74 15",
+    "bp_msg_init": "48 89 4c 24 08 53 56 57 48 83 ec 30 48 c7 44 24 20 fe ff ff ff 48 8b f9",
+}
+BB_CTX_BEFORE_PREPARE = 0x40           # bb_ctx = bb_prepare - 0x40 in 1.128 .. 1.130.84
+CONFIRM_BEFORE_SAVE_UI = 0x29E         # both inside the BB UI command block, same distance every build
+
+
+def _call_target(text, text_va, at):
+    import struct
+    o = at - text_va
+    if o < 0 or o + 5 > len(text) or text[o] != 0xE8:
+        return None
+    return at + 5 + struct.unpack_from("<i", text, o + 1)[0]
+
+
+def _is(text, text_va, name, at):
+    o = at - text_va
+    return 0 <= o < len(text) and PATTERNS_RE[name].match(text, o) is not None
+
+
+PATTERNS_RE = {k: _pat(v) for k, v in PATTERNS.items()}
+
+
+def scan_functions(text, text_va):
+    """Pure (tested). {name: address} for every function in PATTERNS, or (None, why)."""
+    def unique(name):
+        hits = [m.start() for m in PATTERNS_RE[name].finditer(text)]
+        if len(hits) != 1:
+            raise LookupError("{} found {} times".format(name, len(hits)))
+        return text_va + hits[0]
+    try:
+        out = {"load_slot": unique("load_slot"), "apply_blueprint": unique("apply_blueprint"),
+               "bb_prepare": unique("bb_prepare")}
+        # bp_save_ui's bytes (a call + checks) are common; the right one calls the message service and
+        # has the lot-confirm handler 0x29E before it calling the same service.
+        cands = []
+        for m in PATTERNS_RE["bp_save_ui"].finditer(text):
+            at = text_va + m.start()
+            svc = _call_target(text, text_va, at)
+            conf = at - CONFIRM_BEFORE_SAVE_UI
+            if svc is not None and _is(text, text_va, "msg_service", svc) and \
+                    _is(text, text_va, "lot_confirm_ui", conf) and _call_target(text, text_va, conf + 4) == svc:
+                cands.append(at)
+        if len(cands) != 1:
+            raise LookupError("bp_save_ui found {} times".format(len(cands)))
+        out["bp_save_ui"] = cands[0]
+        out["bb_ctx"] = out["bb_prepare"] - BB_CTX_BEFORE_PREPARE
+        if not _is(text, text_va, "bb_ctx", out["bb_ctx"]):
+            raise LookupError("bb_ctx not right before bb_prepare")
+        out["msg_service"] = _call_target(text, text_va, out["bp_save_ui"])
+        if out["msg_service"] is None or not _is(text, text_va, "msg_service", out["msg_service"]):
+            raise LookupError("msg_service not what bp_save_ui calls")
+        out["lot_confirm_ui"] = out["bp_save_ui"] - CONFIRM_BEFORE_SAVE_UI
+        if not _is(text, text_va, "lot_confirm_ui", out["lot_confirm_ui"]) or \
+                _call_target(text, text_va, out["lot_confirm_ui"] + 4) != out["msg_service"]:
+            raise LookupError("lot_confirm_ui not where expected")
+        found = set()
+        for at in range(out["lot_confirm_ui"], out["bp_save_ui"]):     # BBCreateBlueprint's own calls
+            tgt = _call_target(text, text_va, at)
+            if tgt is not None and _is(text, text_va, "bp_msg_init", tgt):
+                found.add(tgt)
+        if len(found) != 1:
+            raise LookupError("bp_msg_init called {} ways".format(len(found)))
+        out["bp_msg_init"] = found.pop()
+        return out
+    except LookupError as e:
+        return None, str(e)
+
+
+def _scan_game():
+    """The running game's code section -> scan_functions(). Same reading as autoload._scan_game."""
+    from multimod import native
+    ctypes, _how = native.load_ctypes()
+    import struct
+    base = ctypes.windll.kernel32.GetModuleHandleW(None)
+    if not base:
+        return None, "no game module"
+    pe = struct.unpack_from("<I", ctypes.string_at(base + 0x3C, 4))[0]
+    hdr = ctypes.string_at(base + pe, 0x18 + 0xF0)
+    nsec = struct.unpack_from("<H", hdr, 6)[0]
+    opt = struct.unpack_from("<H", hdr, 0x14)[0]
+    secs = ctypes.string_at(base + pe + 0x18 + opt, 40 * nsec)
+    for i in range(nsec):
+        name = secs[40 * i:40 * i + 8].rstrip(b"\x00")
+        vsize, va = struct.unpack_from("<II", secs, 40 * i + 8)
+        if name == b".text":
+            return scan_functions(ctypes.string_at(base + va, vsize), base + va)
+    return None, "no .text section"
+
+
+_scanned = {}
+
+
+def _scanned_table(version):
+    if version not in _scanned:
+        try:
+            got = _scan_game()
+        except Exception as e:
+            got = (None, "scan failed: {}".format(e))
+        _scanned[version] = got
+        if isinstance(got, dict):
+            network._log("engine: game {} not in the table - found all {} functions in its code ({})".format(
+                version or "?", len(got), ", ".join("{} 0x{:X}".format(k, v) for k, v in sorted(got.items()))))
+        else:
+            network._log("engine: game {} not in the table and the code search failed: {}".format(version or "?", got[1]))
+    return _scanned[version]
+
 
 def game_version():
     try:
@@ -79,7 +207,16 @@ def fn(name, restype, *argtypes):
         return _cache[key]
     version = game_version()
     table = KNOWN.get(version)
-    if not table or name not in table:
+    if not table:
+        found = _scanned_table(version)
+        if isinstance(found, dict) and name in found:
+            from multimod import native
+            ctypes, _how = native.load_ctypes()
+            res = (ctypes.CFUNCTYPE(restype, *argtypes)(found[name]), "ok (found in the game's code)")
+        else:
+            res = (None, "game version {} not supported yet ({})".format(
+                version or "?", found[1] if isinstance(found, tuple) else "no " + name))
+    elif name not in table:
         res = (None, "game version {} not supported yet".format(version or "?"))
     else:
         addr, sig = table[name]
