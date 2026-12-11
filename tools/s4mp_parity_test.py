@@ -340,6 +340,9 @@ def career_tests():
     check("careers: old peer (no tracks) -> plain level sync as before", p["tracks"] == [] and p["level"] == [(7, 1)])
     check("careers: track for a career they quit ignored",
           ss.plan_tracks(loc, dict(base, careers=[], tracks={"7": [201, 0, 6]})) == [])
+    check("careers: only the Sim's own player branches it (host owns unplayed Sims)",
+          (ss.owns(True, 0, None, False), ss.owns(False, 3, None, False), ss.owns(False, 3, 3, False),
+           ss.owns(True, 0, 3, False), ss.owns(False, 3, 0, True)) == (True, False, True, False, True))
     check("aspiration: theirs differs -> set here; same / old peer / none -> left alone",
           (ss.plan(dict(base, asp=5), dict(base, asp=9))["aspiration"], ss.plan(dict(base, asp=9), dict(base, asp=9))["aspiration"],
            ss.plan(dict(base, asp=5), dict(base))["aspiration"], ss.plan(dict(base, asp=5), dict(base, asp=0))["aspiration"])

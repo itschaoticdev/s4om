@@ -108,6 +108,11 @@ def tick(now=None):
     """Main thread: send our Sim's state when it changed; host: auto-solve needs."""
     global _last_sent, _last_read
     now = now or time.time()
+    if not _branch_guard:
+        try:
+            _install_branch_guard()
+        except Exception as e:
+            network._log("sim_state: branch guard not installed: {}".format(e))
     if now - _last_read >= SEND_EVERY and _session():
         _last_read = now
         for si in _sims_to_send():
@@ -203,6 +208,46 @@ def plan(local, remote):
     if isinstance(remote.get("sat"), int) and isinstance(local.get("sat"), int):
         out["sat_delta"] = remote["sat"] - local["sat"]
     return out
+
+
+def owns(is_host, my_pid, owner, is_my_sim):
+    """Pure (tested). Whose game decides about this Sim: the player who plays it; Sims nobody
+    plays belong to the host."""
+    if is_my_sim:
+        return True
+    if owner in (None, 0):
+        return bool(is_host)
+    return owner == my_pid
+
+
+_branch_guard = False
+
+
+def _install_branch_guard():
+    """12-11: every PC runs end-of-work promotions for every household Sim, so a Sim reaching a
+    branch point showed its "pick a branch" picker on EVERY player's screen. Only the game that
+    owns the Sim branches it; the others get the branch from its sim_state (set_track)."""
+    global _branch_guard
+    if _branch_guard:
+        return
+    from careers.career_base import CareerBase
+    real = CareerBase._promote_to_new_branch
+
+    def _promote_to_new_branch(self, *a, **kw):
+        try:
+            if _session() and not _applying:
+                from multimod import dialog_router
+                si = self._sim_info
+                mine = _my_sim_info()
+                if not owns(network._is_host, network._my_player_id, dialog_router._owners.get(int(si.id)),
+                            mine is not None and int(mine.id) == int(si.id)):
+                    network._log("sim_state: {}'s branch is picked on their player's PC".format(si.id))
+                    return None
+        except Exception as e:
+            network._log("sim_state: branch guard check failed: {}".format(e))
+        return real(self, *a, **kw)
+    CareerBase._promote_to_new_branch = _promote_to_new_branch
+    _branch_guard = True
 
 
 def set_track(c, track, level, user_level):

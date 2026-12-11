@@ -833,6 +833,38 @@ try:
                             "restored": other.primary_aspiration is was}
                 res = info
                 network._log("opsdev asp: {}".format(info))
+            elif what == "branchguard":            # promotion at a branch: passes through alone, blocked for others' Sims in a session
+                import services as _sv
+                import sims4.resources as _sr
+                from multimod import sim_state_sync as _ss
+                _ss.tick()
+                me = _sv.active_sim_info()
+                other = next((x for x in _sv.active_household().sim_info_gen() if x is not me and x.is_young_adult_or_older), None)
+                ct = _sv.get_instance_manager(_sr.Types.CAREER).get(next(
+                    t.guid64 for t in _sv.get_instance_manager(_sr.Types.CAREER).types.values() if t.__name__ == "career_Adult_Athletic"))
+                out_ = {}
+                for label, si, fake in (("alone", me, False), ("their Sim in a session", other, True)):
+                    if si is None or ct.guid64 in si.career_tracker.careers:
+                        out_[label] = "skipped"
+                        continue
+                    si.career_tracker.add_career(ct(si), show_confirmation_dialog=False, give_skipped_rewards=False,
+                                                 show_join_msg=False, show_icon_override_picker=False)
+                    c = si.career_tracker.careers.get(ct.guid64)
+                    n = len(ct.start_track.career_levels)
+                    _ss.set_track(c, ct.start_track, n - 1, n)
+                    real_session, real_host = _ss._session, network._is_host
+                    try:
+                        if fake:
+                            _ss._session = lambda: True
+                            network._is_host = False
+                        c._promote(1)
+                    finally:
+                        _ss._session, network._is_host = real_session, real_host
+                    out_[label] = {"pending_picker": bool(c._pending_promotion), "track": c.current_track_tuning.__name__,
+                                   "user_level": c.user_level}
+                    si.career_tracker.remove_career(ct.guid64, post_quit_msg=False)
+                res = {"guard": _ss._branch_guard, **out_}
+                network._log("opsdev branchguard: {}".format(res))
             elif what == "savecheck2":
                 import os as _os
                 path, before = _st.get("savecheck", (None, 0))
