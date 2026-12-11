@@ -156,7 +156,25 @@ def autonomy_tick(now=None):
         live = dialog_router.in_session()
     except Exception:
         owners, live = {}, True
-    for sid in autonomy_to_restore(_disabled_autonomy_sims, _get_my_sim_id(), live, network._is_host, owners):
+    my_id = _get_my_sim_id()
+    restore = autonomy_to_restore(_disabled_autonomy_sims, my_id, live, network._is_host, owners)
+    # 12-11 (S4MP 0.53 parity): the game's own "selected Sim autonomy" off is the player's choice -
+    # its LIMITED_ONLY on their Sim stays. And switching Sims with it off makes the game set the
+    # old Sim back to normal autonomy; if another player drives that Sim, it's put back off here.
+    if live:
+        for sid in sorted(_disabled_autonomy_sims, key=str):
+            if sid in restore or str(sid) in [str(r) for r in restore]:
+                continue
+            sim = _get_sim_by_id(sid)
+            if sim is not None and _autonomy_state_name(sim) == "UNDEFINED":
+                _disable_sim_autonomy(sim)
+                network._log("autonomy off again for sim {} (another player drives it)".format(sid))
+    for sid in restore:
+        if my_id is not None and int(sid) == int(my_id) and selected_autonomy_off():
+            _disabled_autonomy_sims.discard(sid)
+            _disabled_autonomy_sims.discard(str(sid))
+            network._log("sim {} is mine again - its autonomy stays off (selected Sim autonomy is off)".format(sid))
+            continue
         sim = _get_sim_by_id(sid)
         if sim is None:
             if not live:
@@ -167,6 +185,25 @@ def autonomy_tick(now=None):
             _disabled_autonomy_sims.discard(sid)
             _disabled_autonomy_sims.discard(str(sid))
             network._log("autonomy back on for sim {}".format(sid))
+
+
+def selected_autonomy_off():
+    """The game's option "selected Sim autonomy" is off on this PC."""
+    try:
+        import services
+        return not services.autonomy_service()._selected_sim_autonomy_enabled
+    except Exception:
+        return False
+
+
+def _autonomy_state_name(sim):
+    try:
+        st = sim.autonomy_settings.get_setting(
+            __import__("autonomy.settings", fromlist=["AutonomyState"]).AutonomyState,
+            sim.get_autonomy_settings_group())
+        return getattr(st, "name", str(st))
+    except Exception:
+        return None
 
 
 def _enable_sim_autonomy(sim):

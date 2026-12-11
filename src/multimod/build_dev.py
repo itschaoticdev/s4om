@@ -671,6 +671,21 @@ try:
                         network._log("build_ops: sent {} len {} key {:x} | {}".format(
                             i, o["len"], o["event"], o["op"][:200].hex()))
                     res = (True, "{} sent ops".format(len(ops)))
+            elif what == "autonomy":               # selected-Sim autonomy off must survive sync's restore
+                import services as _sv
+                from multimod import sync as _sy
+                svc = _sv.autonomy_service()
+                was = svc._selected_sim_autonomy_enabled
+                svc.set_autonomy_for_active_sim(False)
+                me = _sy._get_my_sim_id()
+                sim = _sy._get_sim_by_id(me)
+                a1 = _sy._autonomy_state_name(sim)
+                _sy._disabled_autonomy_sims.add(me)
+                _sy._last_autonomy_check = 0.0
+                _sy.autonomy_tick(time.time() + 10)
+                a2 = _sy._autonomy_state_name(sim)
+                svc.set_autonomy_for_active_sim(was)
+                res = (True, me, a1, a2, me in _sy._disabled_autonomy_sims, _sy._autonomy_state_name(sim))
             elif what == "dust":
                 from multimod import object_state_sync as _o
                 res = (True, _o._dust_commodity(), _o.read_dust())
