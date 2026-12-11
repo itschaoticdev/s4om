@@ -242,6 +242,29 @@ def mirror_tests():
                   or n.endswith(("set_open", "set_markup", "sell_small_business")) for n in cm.SPECS))
 
 
+def getaway_tests():
+    import types
+    from multimod import cmd_mirror as cm, world_sync as ws
+    sp = cm.SPECS["custom_schedule.create_getaway_situation"][2]
+    d = [None, None, 0, 0, None, 0, None, 0, False]
+    got = cm.fill_args(["0", "3", "0", "0", "PROTO"], sp, d, 11, 0, {"zone": 77, "now": 900})
+    check("getaway: here/now made the sender's lot + time", got == ["77", "3", "900", "0", "PROTO"])
+    check("getaway: a chosen lot/time is kept", cm.fill_args(["5", "3", "123"], sp, d, 11, 0, {"zone": 77, "now": 900})
+          == ["5", "3", "123"])
+    check("getaway: travel group id sent as its lot", cm.tg_zones(["0", "3", "0", "41"], [3], {99}, {41: 500}) == {3: 500})
+    check("getaway: a plan uid is not translated", cm.tg_zones(["0", "3", "0", "99"], [3], {99}, {99: 500}) == {})
+    check("getaway: -1 / bad ids ignored", cm.tg_zones(["x", "-1"], [0, 1], set(), {}) == {})
+    check("getaway: receiver puts its own travel group id back",
+          cm.apply_tg(["0", "3", "0", "41"], {"3": 500}, {500: 64}) == ["0", "3", "0", "64"])
+    check("getaway: unknown lot -> arg kept", cm.apply_tg(["7", "41"], {"1": 501}, {500: 64}) == ["7", "41"])
+    check("getaway: plan is a create with the sender as planner", sp.get("create") == "drama" and sp.get("active_sim")
+          and "drama" in cm.CREATE)
+    check("getaway: world_sync leaves getaway nodes to cmd_mirror",
+          ws.is_cmd_mirrored_node(types.SimpleNamespace(drama_node_type=types.SimpleNamespace(name="GETAWAY")))
+          and not ws.is_cmd_mirrored_node(types.SimpleNamespace(drama_node_type=types.SimpleNamespace(name="HOLIDAY")))
+          and not ws.is_cmd_mirrored_node(object()))
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -251,6 +274,7 @@ def main():
     dust_tests()
     club_tests()
     mirror_tests()
+    getaway_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

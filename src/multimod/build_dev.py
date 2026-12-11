@@ -694,6 +694,27 @@ try:
                 sims4.commands.execute("business.set_quality 1", _connection)
                 _m.on_message({"name": "kingdom.set_default_pronouns", "args": []}, 9)
                 res = (True, n, len(_m._funcs), sorted(_m._funcs)[:3], before, dict(_m.calls))
+            elif what == "getaway":                # cmd_mirror getaway pieces against the real game
+                import importlib, services as _sv
+                from multimod import cmd_mirror as _m
+                _m._methods_done = False
+                _m.install_methods()
+                from travel_group.travel_group import TravelGroup as _TG
+                import custom_schedules.player_planned_getaway_drama_node as _g
+                ids = {k: hasattr(importlib.import_module(v[0]), "id_generator") for k, v in _m.CREATE.items()}
+                me = _sv.active_sim_info()
+                real = _sv.active_sim_info
+                _sv.active_sim_info = lambda: "THEM"
+                swapped = _sv.active_sim_info()
+                _sv.active_sim_info = real
+                mod = importlib.import_module("drama_scheduler.drama_scheduler")
+                r = mod.id_generator
+                mod.id_generator = _m._ForcedId(r, 4242)
+                a, b = mod.id_generator.generate_object_id(), mod.id_generator.generate_object_id()
+                mod.id_generator = r
+                res = (True, ids, swapped, _sv.active_sim_info() is me, bool(_TG.__dict__.get("_s4om_extend")),
+                       getattr(_g, "_s4om_travel", False), a, b != 4242, _m._node_ids()[:3], _m._travel_groups(),
+                       _m._zone(), _m._now() > 0, sorted(n for n in _m._funcs if "getaway" in n))
             elif what == "clubs":                  # club_sync round trip: edit, members, create+delete, gathering
                 from multimod import club_sync as _c
                 svc = _c._svc()

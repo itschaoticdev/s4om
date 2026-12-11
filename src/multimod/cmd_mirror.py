@@ -59,29 +59,40 @@ SPECS = {
     "business.set_advertising": ("business.business_commands", "set_advertising_type", {}),
     "business.set_quality": ("business.business_commands", "set_quality", {}),
     "restaurant.set_ingredient_quality": ("restaurants.restaurant_commands", "set_ingredient_quality", {}),
+    # getaways (Adventure Awaits, EP20). Plan + edit = create_getaway_situation (drama_node_uid = the plan being
+    # edited, or the running getaway's travel group); the plan's drama node gets the sender's uid everywhere.
+    # zone 0 = "here", time 0 = "now", and the planner = "the active Sim": all made the sender's.
+    "custom_schedule.create_getaway_situation": ("custom_schedules.custom_schedule_commands", "create_getaway_situation",
+                                                 {"create": "drama", "active_sim": True, "zone": [0], "now": [2],
+                                                  "tg": [3]}),
+    "custom_schedule.cancel_getaway": ("custom_schedules.custom_schedule_commands", "cancel_getaway",
+                                       {"sim": [0], "tg": [1]}),
 }
 EMPTY = ("", "0", "none", "None")
 RECHECK = 120.0            # a pack module imported late would put the game's own handler back
 
 _funcs = {}                # name -> game function (wrapped by us)
+_methods_done = False
+_in_extend = False
 calls = {}                 # name -> times our wrapper ran (mp_opsdev mirror)
 _mirroring = False
 _last_install = 0.0
 
 
 # ---------- pure (tested) ----------
-def fill_args(raw, spec, defaults, my_sim, my_dynasty):
-    """raw: the command's string arguments as typed. Positions listed in spec["sim"] / ["dyn"] that are
-    missing / empty / 0 get the sender's Sim / dynasty; missing positions before them are padded with the
-    function's defaults so the filled one lands in the right place. -> list of strings."""
+def fill_args(raw, spec, defaults, my_sim, my_dynasty, extra=None):
+    """raw: the command's string arguments as typed. Positions listed in spec["sim"] / ["dyn"] / ["zone"] /
+    ["now"] that are missing / empty / 0 get the sender's Sim / dynasty / lot / game time (extra = {"zone": ..,
+    "now": ..}); missing positions before them are padded with the function's defaults so the filled one lands
+    in the right place. -> list of strings."""
     out = [str(a) for a in raw]
+    vals = dict(extra or {})
+    vals["sim"], vals["dyn"] = my_sim, my_dynasty
     want = {}
-    for p in spec.get("sim", ()):
-        if my_sim:
-            want[p] = str(my_sim)
-    for p in spec.get("dyn", ()):
-        if my_dynasty:
-            want[p] = str(my_dynasty)
+    for key in ("sim", "dyn", "zone", "now"):
+        for p in spec.get(key, ()):
+            if vals.get(key):
+                want[p] = str(vals[key])
     for p, val in sorted(want.items()):
         while len(out) < p:
             d = defaults[len(out)] if len(out) < len(defaults) else None
@@ -95,6 +106,30 @@ def fill_args(raw, spec, defaults, my_sim, my_dynasty):
 
 def new_ids(before, after):
     return sorted(set(after) - set(before))
+
+
+def tg_zones(args, positions, node_uids, tg_zone_by_uid):
+    """Sender: an id argument that is a travel group (a running getaway) - those ids differ per PC - is sent as
+    its lot instead. Plan (drama node) uids are the same everywhere and stay. -> {position: zone}"""
+    out = {}
+    for p in positions:
+        try:
+            v = int(args[p], 0)
+        except (IndexError, ValueError, TypeError):
+            continue
+        if v > 0 and v not in node_uids and v in tg_zone_by_uid:
+            out[p] = tg_zone_by_uid[v]
+    return out
+
+
+def apply_tg(args, tgz, tg_uid_by_zone):
+    """Receiver: put this PC's travel group id for that lot back in. -> new list"""
+    out = list(args)
+    for p, zone in tgz.items():
+        p = int(p)
+        if p < len(out) and int(zone) in tg_uid_by_zone:
+            out[p] = str(tg_uid_by_zone[int(zone)])
+    return out
 
 
 # ---------- the game ----------
@@ -175,6 +210,44 @@ def _dynasty_ids():
         return []
 
 
+def _node_ids():
+    try:
+        import services
+        return [int(n.uid) for n in services.drama_scheduler_service().scheduled_nodes_gen()]
+    except Exception:
+        return []
+
+
+def _travel_groups():
+    """{travel group uid: zone id}"""
+    try:
+        import services
+        return {int(g.uid): int(g.zone_id) for g in services.travel_group_manager().values()}
+    except Exception:
+        return {}
+
+
+def _zone():
+    try:
+        import services
+        return int(services.current_zone_id() or 0)
+    except Exception:
+        return 0
+
+
+def _now():
+    try:
+        import services
+        return int(services.time_service().sim_now.absolute_ticks())
+    except Exception:
+        return 0
+
+
+# create kind -> (module whose id_generator makes the new thing's id, reader of the ids that exist)
+CREATE = {"dynasty": ("dynasty.dynasty", _dynasty_ids),
+          "drama": ("drama_scheduler.drama_scheduler", _node_ids)}
+
+
 class _ForcedId:
     """Stands in for the id_generator module inside dynasty.dynasty for one Dynasty(): the first id asked
     for is the sender's."""
@@ -218,12 +291,16 @@ def _make_handler(name, func, spec):
         if _mirroring or not in_session() or not enabled():
             return _safe(func, raw, _session_id, name)
         sim = _my_sim()
-        args = fill_args(raw, spec, defaults, sim, _my_dynasty(sim) if spec.get("dyn") else 0)
-        before = _dynasty_ids() if spec.get("create") == "dynasty" else None
+        args = fill_args(raw, spec, defaults, sim, _my_dynasty(sim) if spec.get("dyn") else 0,
+                         {"zone": _zone() if spec.get("zone") else 0, "now": _now() if spec.get("now") else 0})
+        tgz = tg_zones(args, spec.get("tg", ()), set(_node_ids()), _travel_groups()) if spec.get("tg") else {}
+        kind = CREATE.get(spec.get("create"))
+        before = kind[1]() if kind else None
         result = _safe(func, args, _session_id, name)
         try:
-            made = new_ids(before, _dynasty_ids()) if before is not None else []
+            made = new_ids(before, kind[1]()) if kind else []
             _send({"type": "cmd_mirror", "name": name, "args": args, "new_id": made[0] if made else 0,
+                   "sim": sim, "tgz": {str(k): v for k, v in tgz.items()},
                    "by": network._my_player_id, "ts": time.time()})
             network._log("cmd_mirror: {} -> everyone".format(name))
         except Exception as e:
@@ -233,12 +310,32 @@ def _make_handler(name, func, spec):
     return handler
 
 
+def _on_extend(data, sender_pid):
+    """Someone extended a getaway / vacation (the extend dialog or travel_groups.extend_vacation)."""
+    global _mirroring
+    uid = {z: u for u, z in _travel_groups().items()}.get(int(data.get("zone") or 0))
+    if uid is None:
+        network._log("cmd_mirror: no travel group on lot {} to extend".format(data.get("zone")))
+        return
+    import services
+    _mirroring = True
+    try:
+        services.travel_group_manager().get(uid).extend_vacation(int(data.get("days") or 0), int(data.get("cost") or 0))
+        network._log("cmd_mirror: player {} extended the stay by {} day(s)".format(sender_pid, data.get("days")))
+    except Exception as e:
+        network._log("cmd_mirror: extend failed here: {}".format(e))
+    finally:
+        _mirroring = False
+
+
 def on_message(data, sender_pid=None):
     """Any peer: run a command another player ran."""
     global _mirroring
     if not enabled():
         return
     name = data.get("name")
+    if name == "@extend":
+        return _on_extend(data, sender_pid)
     func = _funcs.get(name)
     if func is None:
         install()
@@ -247,23 +344,35 @@ def on_message(data, sender_pid=None):
         network._log("cmd_mirror: {} not available here (pack missing?)".format(name))
         return
     spec = SPECS[name][2]
-    real = None
-    mod = None
+    real = mod = real_active = None
+    import importlib
+    import services
     _mirroring = True
     try:
-        if spec.get("create") == "dynasty" and data.get("new_id"):
-            if int(data["new_id"]) in _dynasty_ids():
+        kind = CREATE.get(spec.get("create"))
+        if kind and data.get("new_id"):
+            if int(data["new_id"]) in kind[1]():
                 return                                     # already have it
-            import dynasty.dynasty as mod
+            mod = importlib.import_module(kind[0])
             real = mod.id_generator
             mod.id_generator = _ForcedId(real, int(data["new_id"]))
-        _run(func, data.get("args") or [], _session())
+        if spec.get("active_sim") and data.get("sim"):
+            them = services.sim_info_manager().get(int(data["sim"]))
+            if them is not None:                           # the command asks for "the active Sim" = the sender's
+                real_active = services.active_sim_info
+                services.active_sim_info = lambda: them
+        args = data.get("args") or []
+        if data.get("tgz"):
+            args = apply_tg(args, data["tgz"], {z: u for u, z in _travel_groups().items()})
+        _run(func, args, _session())
         network._log("cmd_mirror: ran {} from player {}".format(name, sender_pid))
     except Exception as e:
         network._log("cmd_mirror: {} failed here: {}".format(name, e))
     finally:
         if real is not None:
             mod.id_generator = real
+        if real_active is not None:
+            services.active_sim_info = real_active
         _mirroring = False
 
 
@@ -297,8 +406,62 @@ def install(force=False):
     return done
 
 
+def _patch_extend(cls):
+    if cls.__dict__.get("_s4om_extend") or "extend_vacation" not in cls.__dict__:
+        return
+    orig = cls.__dict__["extend_vacation"]
+
+    def extend_vacation(self, duration_days, cost=0, *a, **kw):
+        global _in_extend
+        if not _in_extend and not _mirroring and in_session() and enabled():
+            try:
+                _send({"type": "cmd_mirror", "name": "@extend", "zone": int(self.zone_id), "days": int(duration_days),
+                       "cost": int(cost or 0), "by": network._my_player_id, "ts": time.time()})
+            except Exception as e:
+                network._log("cmd_mirror: extend not sent: {}".format(e))
+        was, _in_extend = _in_extend, True               # the getaway class calls the base one: send once
+        try:
+            return orig(self, duration_days, cost, *a, **kw)
+        finally:
+            _in_extend = was
+    cls.extend_vacation = extend_vacation
+    cls._s4om_extend = True
+
+
+def install_methods():
+    """Getaway extend + who travels when a getaway starts. Safe to call again."""
+    global _methods_done
+    if _methods_done:
+        return
+    _methods_done = True
+    try:
+        from travel_group.travel_group import TravelGroup
+        _patch_extend(TravelGroup)
+        from travel_group.travel_group_getaway import TravelGroupGetaway
+        _patch_extend(TravelGroupGetaway)
+    except Exception as e:
+        network._log("cmd_mirror: extend hook skipped: {}".format(e))
+    try:
+        # A getaway starting runs on every PC (same plan, same time); its "OK" is answered once (dialog_router
+        # links the copies). Only the host moves Sims - joiners follow the host as with any travel.
+        import custom_schedules.player_planned_getaway_drama_node as g
+        if not getattr(g, "_s4om_travel", False):
+            real = g.travel_sims_to_zone
+
+            def travel_sims_to_zone(*a, **kw):
+                if not network._is_host and in_session() and enabled():
+                    network._log("cmd_mirror: getaway travel left to the host (this PC follows)")
+                    return None
+                return real(*a, **kw)
+            g.travel_sims_to_zone = travel_sims_to_zone
+            g._s4om_travel = True
+    except Exception as e:
+        network._log("cmd_mirror: getaway travel hook skipped: {}".format(e))
+
+
 def tick(now=None):
     now = now or time.time()
     if now - _last_install < RECHECK or not in_session() or not enabled():
         return
     install(force=True)
+    install_methods()

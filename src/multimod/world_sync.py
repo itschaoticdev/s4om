@@ -231,6 +231,15 @@ def is_holiday_node(node_type):
     return any("holiday" in n.lower() for n in names)
 
 
+def is_cmd_mirrored_node(node_type):
+    """Pure (tested). Planned getaways come over through cmd_mirror (same uid + their schedule); scheduling
+    one without its schedule here only fails ("CustomSchedule not available")."""
+    try:
+        return getattr(getattr(node_type, "drama_node_type", None), "name", "") == "GETAWAY"
+    except Exception:
+        return False
+
+
 def _apply_drama(nodes):
     import services
     from date_and_time import DateAndTime
@@ -254,6 +263,9 @@ def _apply_drama(nodes):
             continue
         if is_holiday_node(node_type):
             _drama_failed.add(n["uid"])        # not mirrored (see is_holiday_node); not looked at again
+            continue
+        if is_cmd_mirrored_node(node_type):
+            _drama_failed.add(n["uid"])        # a planned getaway: cmd_mirror made it here with the same uid
             continue
         if receiver is None:
             hh = services.active_household()
