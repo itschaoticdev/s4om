@@ -84,6 +84,10 @@ SPECS = {
     "whims.toggle_lock": ("server_commands.whim_commands", "toggle_lock", {"sim": [1]}),
     "bills.sell_excess_utility": ("sims.bills_commands", "sell_excess_utility", {"active_sim": True}),
     "bills.set_utility_end_bill_action": ("sims.bills_commands", "set_utility_end_bill_action", {"active_sim": True}),
+    # custom holidays (Seasons calendar): add gets a random id -> forced to the sender's
+    "holiday.add_holiday": ("holidays.holiday_commands", "add_holiday", {"create": "holiday"}),
+    "holiday.update_holiday": ("holidays.holiday_commands", "update_holiday", {}),
+    "holiday.remove_holiday": ("holidays.holiday_commands", "remove_holiday", {}),
     # club outfits: club_sync moves the club itself, but the game's update_club_from_data skips these three
     "clubs.set_club_outfit_style": ("clubs.club_commands", "set_club_outfit_style", {}),
     "clubs.set_club_outfit_color": ("clubs.club_commands", "set_club_outfit_color", {}),
@@ -285,9 +289,30 @@ def _now():
         return 0
 
 
-# create kind -> (module whose id_generator makes the new thing's id, reader of the ids that exist)
-CREATE = {"dynasty": ("dynasty.dynasty", _dynasty_ids),
-          "drama": ("drama_scheduler.drama_scheduler", _node_ids)}
+def _holiday_ids():
+    try:
+        import services
+        svc = services.holiday_service()
+        return [int(h) for h in getattr(svc, "_holidays", {})] if svc is not None else []
+    except Exception:
+        return []
+
+
+# create kind -> (module, the name in it that makes the new thing's id, reader of the ids that exist)
+CREATE = {"dynasty": ("dynasty.dynasty", "id_generator", _dynasty_ids),
+          "drama": ("drama_scheduler.drama_scheduler", "id_generator", _node_ids),
+          "holiday": ("holidays.holiday_service", "generate_object_id", _holiday_ids)}
+
+
+def forced_fn(real, forced):
+    """Pure (tested). A generate_object_id stand-in whose first answer is the sender's id."""
+    left = [forced]
+
+    def generate_object_id(*a, **kw):
+        if left:
+            return left.pop()
+        return real(*a, **kw)
+    return generate_object_id
 
 
 class _ForcedId:
@@ -337,10 +362,10 @@ def _make_handler(name, func, spec):
                          {"zone": _zone() if spec.get("zone") else 0, "now": _now() if spec.get("now") else 0})
         tgz = tg_zones(args, spec.get("tg", ()), set(_node_ids()), _travel_groups()) if spec.get("tg") else {}
         kind = CREATE.get(spec.get("create"))
-        before = kind[1]() if kind else None
+        before = kind[2]() if kind else None
         result = _safe(func, args, _session_id, name)
         try:
-            made = new_ids(before, kind[1]()) if kind else []
+            made = new_ids(before, kind[2]()) if kind else []
             _send({"type": "cmd_mirror", "name": name, "args": args, "new_id": made[0] if made else 0,
                    "sim": sim, "tgz": {str(k): v for k, v in tgz.items()},
                    "by": network._my_player_id, "ts": time.time()})
@@ -393,11 +418,12 @@ def on_message(data, sender_pid=None):
     try:
         kind = CREATE.get(spec.get("create"))
         if kind and data.get("new_id"):
-            if int(data["new_id"]) in kind[1]():
+            if int(data["new_id"]) in kind[2]():
                 return                                     # already have it
             mod = importlib.import_module(kind[0])
-            real = mod.id_generator
-            mod.id_generator = _ForcedId(real, int(data["new_id"]))
+            real = getattr(mod, kind[1])
+            setattr(mod, kind[1], _ForcedId(real, int(data["new_id"])) if kind[1] == "id_generator"
+                    else forced_fn(real, int(data["new_id"])))
         if spec.get("active_sim") and data.get("sim"):
             them = services.sim_info_manager().get(int(data["sim"]))
             if them is not None:                           # "the active Sim / household" = the sender's
@@ -413,7 +439,7 @@ def on_message(data, sender_pid=None):
         network._log("cmd_mirror: {} failed here: {}".format(name, e))
     finally:
         if real is not None:
-            mod.id_generator = real
+            setattr(mod, kind[1], real)
         if real_active is not None:
             services.active_sim_info, services.active_household = real_active
         _mirroring = False

@@ -725,6 +725,29 @@ try:
                 n = _m.install(force=True)
                 res = (True, ok, bool(getattr(_P, "_s4om_stair_guard", False)), _CS.on_gathering_ended.__name__,
                        n, sorted(k for k in _m._funcs if k.startswith("bucks.")), _c._zone_closing())
+            elif what == "holiday":                # custom holiday add through the mirror's remote path
+                import importlib, services as _sv
+                from multimod import cmd_mirror as _m
+                _m.install(force=True)
+                svc = _sv.holiday_service()
+                mod = importlib.import_module("holidays.holiday_service")
+                before = _m._holiday_ids()
+                made = None
+                if svc is not None and before:
+                    from protocolbuffers import GameplaySaveData_pb2 as _g
+                    from google.protobuf import text_format as _tf
+                    src = svc._holidays[before[0]]
+                    p = _g.Holiday()
+                    src.save_holiday(p)
+                    p.name = "S4OM test"
+                    want = 0x5A0000000001
+                    _m.on_message({"name": "holiday.add_holiday", "args": [_tf.MessageToString(p, as_one_line=True), "SPRING", "1"],
+                                   "new_id": want}, 9)
+                    made = want in _m._holiday_ids()
+                    if made:
+                        _m.on_message({"name": "holiday.remove_holiday", "args": [str(want)]}, 9)
+                res = (True, svc is not None, len(before), made, len(_m._holiday_ids()) == len(before),
+                       mod.generate_object_id.__name__, sorted(k for k in _m._funcs if k.startswith("holiday")))
             elif what == "clubs":                  # club_sync round trip: edit, members, create+delete, gathering
                 from multimod import club_sync as _c
                 svc = _c._svc()

@@ -283,6 +283,10 @@ def dig_tests():
           cm.fill_args(["123"], sp, [None, False, BT.INVALID, None], 11, 0) == ["123", "False", "INVALID", "11"])
     check("perks: given owner (club id) kept", cm.fill_args(["123", "False", "CLUB", "777"], sp, [None, False, BT.INVALID, None],
                                                            11, 0) == ["123", "False", "CLUB", "777"])
+    f = cm.forced_fn(lambda: 5, 99)
+    check("holiday: forced id once, then the real generator", (f(), f(), f()) == (99, 5, 5))
+    check("holiday: add is a create with its own id kind", cm.SPECS["holiday.add_holiday"][2].get("create") == "holiday"
+          and cm.CREATE["holiday"][1] == "generate_object_id" and cm.CREATE["dynasty"][1] == "id_generator")
     check("stairs: only the missing-stair-data error is skipped",
           bo.stair_error_skippable(RuntimeError("Unable to acquire stair data for objID 5"))
           and not bo.stair_error_skippable(RuntimeError("other")) and not bo.stair_error_skippable(ValueError(bo.STAIR_ERR)))
