@@ -812,6 +812,27 @@ try:
                             "after": after, "ok": ok, "read": st, "removed": pick.guid64 not in si.career_tracker.careers}
                 res = info
                 network._log("opsdev branch: {}".format(info))
+            elif what == "asp":                    # aspiration from another player's state applied here, then put back
+                import services as _sv
+                import sims4.resources as _sr
+                from multimod import sim_state_sync as _ss
+                me = _sv.active_sim_info()
+                other = next((x for x in _sv.active_household().sim_info_gen() if x is not me and x.primary_aspiration), None)
+                info = {"sim": None}
+                if other is not None:
+                    was = other.primary_aspiration
+                    mgr = _sv.get_instance_manager(_sr.Types.ASPIRATION_TRACK)
+                    new = next((t for t in mgr.types.values() if t is not was and not t.is_hidden_unlockable
+                                and t.is_valid_for_sim(other)), None)
+                    data = dict(_ss.read_state(other), type="sim_state", sim_id=int(other.id), asp=int(new.guid64))
+                    _ss.process_message(data)
+                    got = other.primary_aspiration
+                    other.primary_aspiration = was
+                    info = {"sim": other.full_name if hasattr(other, "full_name") else other.id, "was": was.__name__,
+                            "sent": new.__name__, "now": got.__name__ if got else None, "ok": got is new,
+                            "restored": other.primary_aspiration is was}
+                res = info
+                network._log("opsdev asp: {}".format(info))
             elif what == "savecheck2":
                 import os as _os
                 path, before = _st.get("savecheck", (None, 0))

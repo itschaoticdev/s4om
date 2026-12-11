@@ -95,7 +95,11 @@ def read_state(si):
         age = int(si.age)
     except Exception:
         age = None
-    return {"traits": sorted(traits), "careers": sorted(careers), "tracks": tracks, "sat": sat, "stats": stats, "motives": motives,
+    try:                           # 12-11: chosen aspiration (age-up on another PC rolled a random one)
+        asp = int(si.primary_aspiration.guid64) if si.primary_aspiration is not None else 0
+    except Exception:
+        asp = None
+    return {"traits": sorted(traits), "careers": sorted(careers), "tracks": tracks, "asp": asp, "sat": sat, "stats": stats, "motives": motives,
             "buffs": sorted(buffs), "age": age,
             "at_work": sorted(at_work)}
 
@@ -177,6 +181,8 @@ def plan(local, remote):
            "join": sorted((g, l) for g, l in rc.items() if g not in lc),
            "quit": sorted(g for g in lc if g not in rc),
            "tracks": plan_tracks(local, remote),
+           "aspiration": int(remote["asp"]) if isinstance(remote.get("asp"), int) and remote["asp"]
+           and remote["asp"] != local.get("asp") else 0,
            "level": sorted((g, rc[g] - lc[g]) for g in rc if g in lc and rc[g] != lc[g]
                            and g not in {t[0] for t in plan_tracks(local, remote)}),
            "sat_delta": 0,
@@ -310,8 +316,14 @@ def process_message(data):
                 break
             si.advance_age()
 
+    def do_aspiration():
+        if p.get("aspiration"):
+            track = _manager("ASPIRATION_TRACK").get(p["aspiration"])
+            if track is not None:
+                si.primary_aspiration = track
+
     try:
-        for name, fn in (("age", do_age), ("traits", do_traits), ("careers", do_careers),
+        for name, fn in (("age", do_age), ("aspiration", do_aspiration), ("traits", do_traits), ("careers", do_careers),
                          ("reward points", do_sat), ("skills/needs", do_stats), ("moodlets", do_buffs)):
             step(name, fn)
         changed = [k for k, v in p.items() if v]
