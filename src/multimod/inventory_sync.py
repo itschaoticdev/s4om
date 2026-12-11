@@ -99,6 +99,54 @@ def collect_inventory(sim):
     return items
 
 
+def collect_favs(sim):
+    """12-11 (S4MP parity): the inventory's favourite stars, as the definition ids of the starred
+    items (the game's own key can be an object id, which differs on every PC)."""
+    favs = set()
+    try:
+        tracker = sim.sim_info.favorites_tracker
+        if tracker is None:
+            return []
+        for obj in sim.inventory_component:
+            try:
+                if obj is not None and tracker.is_favorite_stack(obj):
+                    favs.add(int(obj.definition.id))
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return sorted(favs)
+
+
+def fav_plan(starred_now, local_items, remote_favs):
+    """Pure (tested): [(item, star?)] to change here. local_items = [(item, def_id)]."""
+    want = set(int(d) for d in (remote_favs or ()))
+    out = []
+    for item, def_id in local_items:
+        on = def_id in want
+        if on != (item in starred_now):
+            out.append((item, on))
+    return out
+
+
+def _apply_favs(sim, remote_favs):
+    try:
+        tracker = sim.sim_info.favorites_tracker
+        if tracker is None or remote_favs is None:
+            return
+        inv = sim.inventory_component
+        items = [(o, int(o.definition.id)) for o in inv if o is not None and getattr(o, "definition", None)]
+        starred = set(o for o, _ in items if tracker.is_favorite_stack(o))
+        changes = fav_plan(starred, items, remote_favs)
+        for obj, on in changes:
+            (tracker.set_favorite_stack if on else tracker.unset_favorite_stack)(obj)
+            inv.push_inventory_item_stack_update_msg(obj)
+        if changes:
+            network._log("inventory_sync: sim {} favourites {}".format(sim.sim_info.id, sorted(remote_favs)))
+    except Exception as e:
+        network._log("inventory_sync favourites error: {}".format(e))
+
+
 def _broadcast_loop():
     global _running
     while _running:
@@ -116,10 +164,11 @@ def _broadcast_loop():
                 if not interaction_sync.owns(sim_id, network._is_host, owners, my_id):
                     continue
                 items = collect_inventory(sim)
-                prev = _last_items.get(sim_id, {})
-                if items != prev:
-                    _last_items[sim_id] = items
-                    _broadcast(sim_id, items)
+                favs = collect_favs(sim)
+                prev = _last_items.get(sim_id)
+                if (items, favs) != prev:
+                    _last_items[sim_id] = (items, favs)
+                    _broadcast(sim_id, items, favs)
         except Exception as e:
             # fork 2026-10-26: was a bare pass - this loop failing silently is how several sync
             # features stayed broken unnoticed. Log each new error once.
@@ -132,11 +181,11 @@ def _broadcast_loop():
             time.sleep(0.05)
 
 
-def _broadcast(sim_id, items):
+def _broadcast(sim_id, items, favs=None):
     if network is None:
         return
     try:
-        msg = {"type": "inventory", "sim_id": sim_id, "items": items, "ts": time.time()}
+        msg = {"type": "inventory", "sim_id": sim_id, "items": items, "favs": favs, "ts": time.time()}
         if network._is_host:
             network._broadcast(msg)
         elif network._client_socket is not None:
@@ -213,6 +262,7 @@ def process_message(data):
         except Exception:
             pass
         _apply_inventory(sim, items)
+        _apply_favs(sim, data.get("favs"))
     except Exception as e:
         if network is not None:
             network._log("inventory_sync error: {}".format(e))

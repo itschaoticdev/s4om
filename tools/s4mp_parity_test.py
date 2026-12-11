@@ -188,11 +188,24 @@ def clock_tests():
         multimod.start_hold = real_sh
 
 
+def fav_tests():
+    from multimod import inventory_sync as inv
+    a, b, c = object(), object(), object()
+    items = [(a, 100), (b, 200), (c, 100)]
+    got = inv.fav_plan({b}, items, [100])
+    check("favs: starred def stars every stack of it, unstarred def cleared",
+          sorted((items.index((o, d)), on) for o, on in got for d in (100, 200) if (o, d) in items)
+          == [(0, True), (1, False), (2, True)])
+    check("favs: already matching -> nothing", inv.fav_plan({a, c}, items, [100]) == [])
+    check("favs: none sent (old peer) -> everything unstarred", inv.fav_plan({a}, items, []) == [(a, False)])
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
     buy_tests()
     clock_tests()
+    fav_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

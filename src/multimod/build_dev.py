@@ -671,6 +671,19 @@ try:
                         network._log("build_ops: sent {} len {} key {:x} | {}".format(
                             i, o["len"], o["event"], o["op"][:200].hex()))
                     res = (True, "{} sent ops".format(len(ops)))
+            elif what == "favs":                   # inventory favourites read/apply on the active Sim
+                from multimod import inventory_sync as _inv
+                sims = _inv._iter_sims()
+                sim = next((s for s in sims if len(s.inventory_component)), None)
+                if sim is None:
+                    res = (False, "no Sim with items", len(sims))
+                else:
+                    first = next(iter(sim.inventory_component))
+                    before = _inv.collect_favs(sim)
+                    _inv._apply_favs(sim, before + [int(first.definition.id)])
+                    mid = _inv.collect_favs(sim)
+                    _inv._apply_favs(sim, before)
+                    res = (True, sim.sim_info.id, before, mid, _inv.collect_favs(sim))
             elif what == "lamp":                   # read/set a real lamp's colour + intensity via buy_sync
                 from multimod import buy_sync as _bs
                 lamp = next((o for o in _bs._iter_lot_objects() if getattr(o, "lighting_component", None)), None)
