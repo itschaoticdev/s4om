@@ -424,7 +424,45 @@ def session_clean():
     return enabled() and _st["streamed"] > 0 and not _st["dirty"] and not _st["peer_fail"]
 
 
+STAIR_ERR = "Unable to acquire stair data"
+_stair_warned = set()
+
+
+def stair_error_skippable(exc):
+    """Pure (tested). Stairs that reached this PC as a build op (or a lot hand-off) can be routed on before the
+    engine has built their stair data; the game then raises for every route that looks at them. Only that
+    error is swallowed - the stairs simply aren't used for routing until the data exists."""
+    return isinstance(exc, RuntimeError) and STAIR_ERR in str(exc)
+
+
+def install_stair_guard():
+    try:
+        from routing.portals.portal_data_stairs import _PortalTypeDataStairs as P
+    except Exception:
+        return False
+    if getattr(P, "_s4om_stair_guard", False):
+        return True
+    orig = P.get_portal_locations
+
+    def get_portal_locations(self, obj, *a, **kw):
+        try:
+            return orig(self, obj, *a, **kw)
+        except RuntimeError as e:
+            if not stair_error_skippable(e):
+                raise
+            oid = getattr(obj, "id", None)
+            if oid not in _stair_warned:
+                _stair_warned.add(oid)
+                _log("build_ops: stairs {} have no stair data here yet - skipped for routing".format(oid))
+            return ()
+    P.get_portal_locations = get_portal_locations
+    P._s4om_stair_guard = True
+    return True
+
+
 def tick():
+    if not _st.get("stair_guard"):
+        _st["stair_guard"] = install_stair_guard()
     try:
         from multimod import buy_sync
         if buy_sync._deferred:

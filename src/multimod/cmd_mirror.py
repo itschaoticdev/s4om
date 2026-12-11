@@ -59,6 +59,12 @@ SPECS = {
     "business.set_advertising": ("business.business_commands", "set_advertising_type", {}),
     "business.set_quality": ("business.business_commands", "set_quality", {}),
     "restaurant.set_ingredient_quality": ("restaurants.restaurant_commands", "set_ingredient_quality", {}),
+    # perks bought with Club Bucks / business perk points / fame, spells, etc. (bucks trackers aren't synced
+    # otherwise). No owner = "my household" -> the sender's Sim (its household).
+    "bucks.unlock_perk": ("bucks.bucks_commands", "unlock_perk_by_name_or_id", {"sim": [3]}),
+    "bucks.unlock_multiple_perks": ("bucks.bucks_commands", "unlock_multiple_perks_with_buck_type", {}),
+    "bucks.lock_perk": ("bucks.bucks_commands", "lock_perk_by_name_or_id", {"sim": [2]}),
+    "bucks.lock_all_perks_for_bucks_type": ("bucks.bucks_commands", "lock_all_perks_for_bucks_type", {"sim": [1]}),
     # club outfits: club_sync moves the club itself, but the game's update_club_from_data skips these three
     "clubs.set_club_outfit_style": ("clubs.club_commands", "set_club_outfit_style", {}),
     "clubs.set_club_outfit_color": ("clubs.club_commands", "set_club_outfit_color", {}),
@@ -100,12 +106,25 @@ def fill_args(raw, spec, defaults, my_sim, my_dynasty, extra=None):
     for p, val in sorted(want.items()):
         while len(out) < p:
             d = defaults[len(out)] if len(out) < len(defaults) else None
-            out.append("0" if d is None else str(d))
+            out.append(pad_value(d))
         if len(out) == p:
             out.append(val)
         elif out[p] in EMPTY:
             out[p] = val
     return out
+
+
+def pad_value(d):
+    """A missing argument before one we fill, typed the way the console parser reads it back
+    (enum default -> its name, e.g. BucksType.INVALID -> "INVALID")."""
+    if d is None:
+        return "0"
+    if isinstance(d, bool):
+        return str(d)
+    name = getattr(d, "name", None)
+    if isinstance(name, str) and type(d) not in (int, float, str):
+        return name
+    return str(d)
 
 
 def new_ids(before, after):

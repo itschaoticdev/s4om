@@ -715,6 +715,16 @@ try:
                 res = (True, ids, swapped, _sv.active_sim_info() is me, bool(_TG.__dict__.get("_s4om_extend")),
                        getattr(_g, "_s4om_travel", False), a, b != 4242, _m._node_ids()[:3], _m._travel_groups(),
                        _m._zone(), _m._now() > 0, sorted(n for n in _m._funcs if "getaway" in n))
+            elif what == "dig":                    # stair guard + club end hook + perk mirror in the real game
+                from multimod import build_ops as _b, club_sync as _c, cmd_mirror as _m
+                from routing.portals.portal_data_stairs import _PortalTypeDataStairs as _P
+                from clubs.club_service import ClubService as _CS
+                ok = _b.install_stair_guard()
+                _c._installed = False
+                _c.install()
+                n = _m.install(force=True)
+                res = (True, ok, bool(getattr(_P, "_s4om_stair_guard", False)), _CS.on_gathering_ended.__name__,
+                       n, sorted(k for k in _m._funcs if k.startswith("bucks.")), _c._zone_closing())
             elif what == "clubs":                  # club_sync round trip: edit, members, create+delete, gathering
                 from multimod import club_sync as _c
                 svc = _c._svc()

@@ -265,6 +265,29 @@ def getaway_tests():
           and not ws.is_cmd_mirrored_node(object()))
 
 
+def dig_tests():
+    import enum as _e
+    from multimod import club_sync as cs, cmd_mirror as cm, build_ops as bo
+    check("gathering end: joiner on the host's lot -> host told", cs.should_send_end(False, False, True, 5, 5, False))
+    check("gathering end: leaving/loading, other lot, host, mirrored -> not sent",
+          not any([cs.should_send_end(False, False, True, 5, 5, True), cs.should_send_end(False, False, True, 5, 6, False),
+                   cs.should_send_end(True, False, True, 5, 5, False), cs.should_send_end(False, True, True, 5, 5, False),
+                   cs.should_send_end(False, False, True, 0, 0, False)]))
+
+    class BT(_e.IntEnum):
+        INVALID = 0
+    check("pad: enum default typed as its name", cm.pad_value(BT.INVALID) == "INVALID")
+    check("pad: bool / int / None", cm.pad_value(False) == "False" and cm.pad_value(3) == "3" and cm.pad_value(None) == "0")
+    sp = cm.SPECS["bucks.unlock_perk"][2]
+    check("perks: no owner -> sender's Sim after padded defaults",
+          cm.fill_args(["123"], sp, [None, False, BT.INVALID, None], 11, 0) == ["123", "False", "INVALID", "11"])
+    check("perks: given owner (club id) kept", cm.fill_args(["123", "False", "CLUB", "777"], sp, [None, False, BT.INVALID, None],
+                                                           11, 0) == ["123", "False", "CLUB", "777"])
+    check("stairs: only the missing-stair-data error is skipped",
+          bo.stair_error_skippable(RuntimeError("Unable to acquire stair data for objID 5"))
+          and not bo.stair_error_skippable(RuntimeError("other")) and not bo.stair_error_skippable(ValueError(bo.STAIR_ERR)))
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -275,6 +298,7 @@ def main():
     club_tests()
     mirror_tests()
     getaway_tests()
+    dig_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

@@ -30,6 +30,7 @@ _last = 0.0
 _last_full = 0.0
 _mirroring = False
 _installed = False
+_host_zone = 0             # joiner: the lot the host's last club_state came from
 
 
 # ---------- pure (tested) ----------
@@ -45,6 +46,12 @@ def plan_clubs(host, local, full):
 def plan_gatherings(host, local):
     """Club ids gathering on the host's lot vs here -> (start, end)."""
     return sorted(set(host) - set(local)), sorted(set(local) - set(host))
+
+
+def should_send_end(is_host, mirroring, live, my_zone, host_zone, closing):
+    """A joiner's gathering ended: tell the host only if it was the host's gathering (same lot) and the
+    player ended it - not because they are leaving the lot / loading (closing) or because we mirrored it."""
+    return (not is_host) and (not mirroring) and live and bool(my_zone) and my_zone == host_zone and not closing
 
 
 def changed(prev, cur):
@@ -129,6 +136,15 @@ def _zone():
         return int(services.current_zone_id() or 0)
     except Exception:
         return 0
+
+
+def _zone_closing():
+    try:
+        import services
+        z = services.current_zone()
+        return z is None or bool(getattr(z, "is_zone_shutting_down", False)) or not z.is_zone_running
+    except Exception:
+        return True
 
 
 def _send(msg):
@@ -252,11 +268,13 @@ def _mirror(fn):
 
 def on_state(data):
     """Joiner: the host's clubs."""
+    global _host_zone
     if network._is_host or not enabled():
         return
     svc = _svc()
     if svc is None:
         return
+    _host_zone = int(data.get("zone") or 0)
 
     def run():
         made = _apply_sets(data.get("set"), svc)
@@ -297,6 +315,12 @@ def on_up(data, sender_pid=None):
     try:
         _apply_sets(data.get("set"), svc)
         _apply_dels(data.get("del"), svc)
+        end = data.get("end")
+        if end:
+            club = svc.get_club_by_id(int(end))
+            g = svc.clubs_to_gatherings_map.get(club) if club is not None else None
+            if g is not None:
+                g._self_destruct()
         cid = data.get("gather")
         if cid:
             club = svc.get_club_by_id(int(cid))
@@ -331,5 +355,18 @@ def install():
             network._log("club_sync: gathering request failed: {}".format(e))
         return orig(self, club, *args, **kwargs)
     ClubService.start_gathering = start_gathering
+
+    orig_end = ClubService.on_gathering_ended
+
+    def on_gathering_ended(self, gathering, *args, **kwargs):
+        try:
+            club = getattr(gathering, "associated_club", None)
+            if club is not None and should_send_end(network._is_host, _mirroring, in_session() and enabled(),
+                                                    _zone(), _host_zone, _zone_closing()):
+                _send({"type": "club_up", "end": int(club.club_id)})
+        except Exception as e:
+            network._log("club_sync: gathering end not sent: {}".format(e))
+        return orig_end(self, gathering, *args, **kwargs)
+    ClubService.on_gathering_ended = on_gathering_ended
     _installed = True
     return True
