@@ -768,7 +768,8 @@ def schedule_reconnect_with_backoff(broken_sock=None):
             try:
                 delay = 1.5
                 attempts = 0
-                while attempts < 20:
+                limit = 20
+                while attempts < limit:
                     time.sleep(delay)
                     if my_gen != _reconnect_gen or not getattr(net, "_want_session", True):
                         network._log("reconnect: cancelled (joined another game / left)")
@@ -807,7 +808,7 @@ def schedule_reconnect_with_backoff(broken_sock=None):
                     attempts += 1
                     try:
                         network._log("reconnect attempt {}/{} to {}:{} (delay {:.1f}s)".format(
-                            attempts, 20, host_ip, net.DEFAULT_PORT, delay))
+                            attempts, limit, host_ip, net.DEFAULT_PORT, delay))
                         # fork: reuse the normal connect path. The old inline reconnect
                         # sent a hello with no client_nonce/password, so no session key
                         # was derived and every signed frame afterwards was dropped; it
@@ -830,7 +831,11 @@ def schedule_reconnect_with_backoff(broken_sock=None):
                     # v9.4: 指数退避 + jitter（研究: AWS 防 thundering herd——
                     # 多客户端同步重试会同时冲击主机，随机 ±20% 打散）
                     # 1.5 → 3 → 6 → 12 → 24 → 48 → 60 cap
-                    delay = min(delay * 2, 60.0) * random.uniform(0.8, 1.2)
+                    try:
+                        nxt, limit = net.reconnect_plan(delay, getattr(net, "_last_refusal", ""))
+                    except Exception:
+                        nxt, limit = min(delay * 2, 60.0), 20
+                    delay = nxt * random.uniform(0.8, 1.2)
                 # 重连失败 → 触发主机迁移竞选
                 network._log("reconnect exhausted, triggering host migration")
                 on_host_disconnect()

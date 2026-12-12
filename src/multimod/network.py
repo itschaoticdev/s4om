@@ -264,12 +264,25 @@ RELAY_ERRORS = {
     "ERR TOKEN_IN_USE": "S4OM: this token is already being used by someone else. Each player needs their own "
                         "token - Duo and Household Party members can hand out friend tokens.",
     "ERR NOT_ALLOWED": "S4OM: you can't join this game - it has already started, or the host didn't let you in",
-    "ERR NO_ROOM": "S4OM: that room isn't open - check the code, and make sure the host is in the game",
+    "ERR NO_ROOM": "S4OM: that room isn't open yet - S4OM keeps checking for 10 minutes and joins as soon as "
+                   "the host opens it. If it never does, check the code with the host.",
     "ERR ROOM_FULL": "S4OM: that room is full (12 players)",
     "ERR ROOM_TAKEN": "S4OM: that room code is already in use - pick a new code in the launcher",
     "ERR HOST_TIMEOUT": "S4OM: the host didn't answer - they may be loading; trying again",
 }
 _relay_error_seen = {}
+_last_refusal = ""   # 12-12: the relay's last refusal on a join ("" after a good connect)
+NO_ROOM_TRIES = 120  # ~10 min at ~5 s: join a room that is not open yet as soon as it opens
+
+
+def reconnect_plan(delay, refusal):
+    """Pure (tested): (next delay before jitter, try limit) for the reconnect loop. A joiner whose room
+    is not open yet (the host still loading) checks every ~5 s for 10 minutes and joins the moment it
+    opens (idea from ts4-together's join-when-open); before, the backoff grew to 60 s, so a joiner sat up
+    to a minute after the host opened, and the notice told them to check the code."""
+    if str(refusal or "").startswith("ERR NO_ROOM"):
+        return 5.0, NO_ROOM_TRIES
+    return min(delay * 2, 60.0), 20
 
 
 def _relay_error_notice(reply):
@@ -278,7 +291,8 @@ def _relay_error_notice(reply):
     if key is None:
         return
     now = time.time()
-    if now - _relay_error_seen.get(key, 0) > 60:
+    # the room-not-open one would repeat every minute of the 10-minute wait
+    if now - _relay_error_seen.get(key, 0) > (600 if key == "ERR NO_ROOM" else 60):
         _relay_error_seen[key] = now
         _notify(RELAY_ERRORS[key])
 
@@ -292,6 +306,8 @@ def _relay_connect(host, port, line):
         pass
     sock.sendall((line + "\n").encode("ascii"))
     reply = _relay_readline(sock)
+    global _last_refusal
+    _last_refusal = "" if reply.startswith("OK") else (reply or "")
     if not reply.startswith("OK"):
         sock.close()
         _relay_error_notice(reply or "")

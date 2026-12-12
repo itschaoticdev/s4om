@@ -688,6 +688,11 @@ def hint_tests():
           net.should_stop_dialling(_s.gaierror(11001, "getaddrinfo failed"), False, net.UNREACHED_MAX_TRIES))
     check("stop dialling: relay refusal never stops it",
           not net.should_stop_dialling(ValueError("ERR AUTH"), False, 99))
+    check("room not open: checks every ~5 s", net.reconnect_plan(12.0, "ERR NO_ROOM")[0] == 5.0)
+    check("room not open: waits ~10 min", net.reconnect_plan(1.5, "ERR NO_ROOM")[1] * 5 >= 590)
+    check("other failures keep the 20-try backoff", net.reconnect_plan(1.5, "")[1] == 20 and net.reconnect_plan(1.5, "")[0] == 3.0)
+    check("backoff still caps at 60 s", net.reconnect_plan(48.0, "ERR AUTH")[0] == 60.0)
+    check("room not open notice says it keeps trying", "keeps checking" in net.RELAY_ERRORS["ERR NO_ROOM"])
     check("join hint: anything else keeps the error", net.connect_hint(ValueError("ERR X"), "h") == "Connection failed: ERR X")
 
 
