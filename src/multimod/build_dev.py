@@ -1627,6 +1627,46 @@ try:
                     res["final_same"] = _rs._read_relationship(a, b)[1] == bits
                 network._log("opsdev relbit: {}".format(res))
                 res = None
+            elif what == "srfcheck":               # 12-12 floors in positions: the game calls work (nothing moved)
+                import services as _sv
+                from multimod import walk as _w
+                me = _sv.client_manager().get_first_client().active_sim
+                cur = me.routing_surface
+                k = _w.surface_key(cur)
+                up = _w.surface_from_key([k[0] + 1, k[1]], cur)
+                same = _w.surface_from_key(list(k), cur)
+                loc = me.location.clone(translation=me.position, routing_surface=up)
+                _log("srfcheck: mine {} | up {} -> {} ({}) | same is current {} | clone on up {}".format(
+                    k, [k[0] + 1, k[1]], _w.surface_key(up), type(up).__name__, same is cur,
+                    _w.surface_key(loc.routing_surface)))
+                res = None
+            elif what == "sittest":                # why a mirrored seating_Sit is refused (game test only, nothing runs)
+                import services as _sv, sims4.resources as _r
+                from interactions.context import InteractionContext, QueueInsertStrategy
+                from interactions.priority import Priority
+                mgr = _sv.get_instance_manager(_r.Types.INTERACTION)
+                sit = next((a for a in mgr.types.values() if a.__name__ == "seating_Sit"), None)
+                me = _sv.client_manager().get_first_client().active_sim
+                others = [s for s in _sv.active_household().instanced_sims_gen() if s is not me]
+                res = {"aff": str(sit), "sims": [str(s.first_name) for s in others]}
+                seats = []
+                for o in _sv.object_manager().get_all():
+                    if getattr(o, "is_sim", False):
+                        continue
+                    try:
+                        if sit is not None and sit in tuple(o.super_affordances()):
+                            seats.append(o)
+                    except Exception:
+                        continue
+                res["seats"] = len(seats)
+                for s_ in others[:2]:
+                    ctx = InteractionContext(s_, InteractionContext.SOURCE_SCRIPT, Priority.High, insert_strategy=QueueInsertStrategy.NEXT)
+                    for o in seats[:6]:
+                        r = sit.test(target=o, context=ctx)
+                        res["{}@{}".format(s_.first_name, str(o)[:28])] = str(r)[:160]
+                for k, v in res.items():
+                    network._log("opsdev sittest: {} {}".format(k, v))
+                res = None
             elif what == "clockcheck":
                 import services as _sv
                 ts = _sv.time_service()

@@ -191,7 +191,7 @@ class _Sim(object):
 
 
 pushes = []
-walk.push_go_here = lambda sim, pos: pushes.append(pos) or False
+walk.push_go_here = lambda sim, pos, srf=None: pushes.append(pos) or False
 walk._fails.clear(); walk._routes.clear(); walk._pushed.clear()
 r = walk.handle(_Sim(), 42, (5.0, 0.0, 5.0), dest=(9.0, 0.0, 9.0), has_dest=True)
 check("refused route walk isn't asked twice in the same update", r is False and len(pushes) == 1)

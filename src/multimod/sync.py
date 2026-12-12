@@ -73,11 +73,11 @@ def _interp_loop():
                     dist = (dx * dx + dy * dy + dz * dz) ** 0.5
                     if dist < 0.05:
                         # 已到达（小容差），直接贴合
-                        _set_location_lerp(sim, target, None)
+                        _set_location_lerp(sim, target, None, sim_id)
                         _remote_targets.pop(sim_id, None)
                         continue
                     step = min(1.0, INTERP_SPEED * INTERP_STEP / dist)
-                    _set_location_lerp(sim, target, step)
+                    _set_location_lerp(sim, target, step, sim_id)
                 except Exception:
                     pass
         except Exception as e:
@@ -85,18 +85,34 @@ def _interp_loop():
         time.sleep(INTERP_STEP)
 
 
-def _set_location_lerp(sim, target, step):
+_remote_srf = {}        # sim id -> [level, surface type] the owner's game last reported (12-12)
+
+
+def _clone_to(sim, vec, sim_id=None):
+    """sim.location moved to vec, on the owner's floor when it reported one (else the floor it's on)."""
+    key = _remote_srf.get(int(sim_id)) if sim_id is not None else None
+    try:
+        from multimod import walk
+        cur = sim.routing_surface
+        if key and not walk.same_surface(walk.surface_key(cur), key):
+            return sim.location.clone(translation=vec, routing_surface=walk.surface_from_key(key, cur))
+    except Exception:
+        pass
+    return sim.location.clone(translation=vec)
+
+
+def _set_location_lerp(sim, target, step, sim_id=None):
     """按比例移动 sim 到目标（step=None 直接到位）"""
     try:
         from sims4.math import Vector3
         if step is None:
-            sim.location = sim.location.clone(translation=target)
+            sim.location = _clone_to(sim, target, sim_id)
         else:
             cur = sim.position
             new_x = cur.x + (target.x - cur.x) * step
             new_y = cur.y + (target.y - cur.y) * step
             new_z = cur.z + (target.z - cur.z) * step
-            sim.location = sim.location.clone(translation=Vector3(new_x, new_y, new_z))
+            sim.location = _clone_to(sim, Vector3(new_x, new_y, new_z), sim_id)
     except Exception as e:
         network._log("lerp error: {}".format(e))
 
@@ -256,6 +272,25 @@ def _route_dest(sim):
             return None
         p = getattr(loc, "position", None) or loc.transform.translation
         return [p.x, p.y, p.z]
+    except Exception:
+        return None
+
+
+def _surface(sim):
+    try:
+        from multimod import walk
+        return walk.surface_key(sim.routing_surface)
+    except Exception:
+        return None
+
+
+def _route_dest_surface(sim):
+    """[level, surface type] where this Sim's current walk ends, or None."""
+    try:
+        path = sim.routing_component.current_path
+        loc = path.final_location if path is not None else None
+        from multimod import walk
+        return walk.surface_key(loc.routing_surface) if loc is not None else None
     except Exception:
         return None
 
@@ -447,17 +482,25 @@ def _send_others(my_id):
         for sim in services.sim_info_manager().instanced_sims_gen():
             try:
                 p = sim.position
-                sims.append((int(sim.sim_info.id), [p.x, p.y, p.z], _route_dest(sim), _seated(sim)))
+                sims.append((int(sim.sim_info.id), [p.x, p.y, p.z], _route_dest(sim), _seated(sim),
+                             _surface(sim), _route_dest_surface(sim)))
             except Exception:
                 continue
     except Exception:
         return
     now = time.time()
     seated = {s[0]: s[3] for s in sims}
+    srfs = {s[0]: (s[4], s[5]) for s in sims}
     for sid, pos, dest in others_to_send([s[:3] for s in sims], owners, my_id, _others, now):
         _others[sid] = (pos, dest, now)
-        network._broadcast({"type": "sim_pos", "sim_id": sid, "position": pos, "dest": dest,
-                            "still": seated.get(sid, False), "ts": now, "seq": 0})
+        msg = {"type": "sim_pos", "sim_id": sid, "position": pos, "dest": dest,
+               "still": seated.get(sid, False), "ts": now, "seq": 0}
+        srf, dsrf = srfs.get(sid, (None, None))
+        if srf:
+            msg["srf"] = srf
+        if dsrf:
+            msg["dsrf"] = dsrf
+        network._broadcast(msg)
 
 
 def _sync_loop():
@@ -537,6 +580,9 @@ def _sync_loop():
                                 "seq": _pos_seq,
                                 "still": _seated(sim),
                             }
+                            _srf = _surface(sim)
+                            if _srf:
+                                payload["srf"] = _srf
                         else:
                             # 首包/重连后: 发绝对值（接收端建立基准）
                             _last_keyframe = time.time()
@@ -549,6 +595,12 @@ def _sync_loop():
                                 "seq": _pos_seq,
                                 "still": _seated(sim),
                             }
+                            _srf = _surface(sim)
+                            if _srf:
+                                payload["srf"] = _srf
+                            _dsrf = _route_dest_surface(sim)
+                            if _dsrf:
+                                payload["dsrf"] = _dsrf
                             _z = _current_zone()
                             if _z:
                                 payload["zone"] = _z    # 2026-11-28: host only spawns a joiner's missing Sim on the same lot
@@ -624,6 +676,8 @@ def process_message(data):
         else:
             return
         # 收到的是别人控制的 sim 的位置 → 查找并移动它（快照插值缓存目标）
+        if data.get("srf"):
+            _remote_srf[int(sim_id)] = data["srf"]
         sim = _get_sim_by_id(sim_id)
         try:
             from multimod import npc_sync
@@ -650,7 +704,8 @@ def process_message(data):
         # fork: more than a step away -> the Sim WALKS there (game's own Go Here, walk.py)
         try:
             from multimod import walk
-            if walk.handle(sim, int(sim_id), pos, data.get("dest"), "dest" in data):
+            if walk.handle(sim, int(sim_id), pos, data.get("dest"), "dest" in data,
+                           _remote_srf.get(int(sim_id)), data.get("dsrf")):
                 _remote_targets.pop(int(sim_id), None)
                 return
         except Exception as e:

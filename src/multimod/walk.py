@@ -102,7 +102,40 @@ def _affordance():
     return _go_here
 
 
-def push_go_here(sim, pos):
+# 12-12: positions carried no floor. Go Here and slides used the copy's OWN routing surface, so when the
+# owner went upstairs (or into the pool) the copy was sent to that x,z on its old floor: 8 of the reasoned
+# refusals in the logs were "Cannot GoHere! Unroutable area". Positions now carry [level, surface type].
+def surface_key(rs):
+    """[level, surface type] of a routing surface, or None."""
+    try:
+        return [int(rs.secondary_id), int(rs.type)]
+    except Exception:
+        return None
+
+
+def same_surface(cur_key, key):
+    """Pure (tested): True when key names the surface we're on already (or says nothing usable)."""
+    try:
+        if not key or len(key) != 2:
+            return True
+        return cur_key is not None and [int(key[0]), int(key[1])] == [int(cur_key[0]), int(cur_key[1])]
+    except Exception:
+        return True
+
+
+def surface_from_key(key, current):
+    """The routing surface key names on this lot; current when it's the same one or can't be made."""
+    if same_surface(surface_key(current), key):
+        return current
+    try:
+        import routing
+        import services
+        return routing.SurfaceIdentifier(services.current_zone_id() or 0, int(key[0]), routing.SurfaceType(int(key[1])))
+    except Exception:
+        return current
+
+
+def push_go_here(sim, pos, srf=None):
     """Make this Sim walk to pos with the game's own Go Here. Returns True if it was queued."""
     aff = _affordance()
     if aff is None:
@@ -114,7 +147,7 @@ def push_go_here(sim, pos):
         from interactions.priority import Priority
         from server.pick_info import PickInfo, PickType
         v = Vector3(float(pos[0]), float(pos[1]), float(pos[2]))
-        surface = sim.routing_surface
+        surface = surface_from_key(srf, sim.routing_surface)
         target = TerrainPoint.create_for_position_and_orientation(position=v, routing_surface=surface)
         pick = PickInfo(pick_type=PickType.PICK_TERRAIN, target=target, location=v, routing_surface=surface)
         ctx = InteractionContext(sim, InteractionContext.SOURCE_SCRIPT, Priority.High,
@@ -150,7 +183,7 @@ def route_action(current, dest, has_dest, now, cur_pos, pos):
     return None
 
 
-def handle(sim, sim_id, pos, dest=None, has_dest=False):
+def handle(sim, sim_id, pos, dest=None, has_dest=False, srf=None, dsrf=None):
     """Called for each remote position. Returns True if the Sim is walking (caller must NOT also
     slide it), False to let the caller slide/jump as before."""
     try:
@@ -167,7 +200,7 @@ def handle(sim, sim_id, pos, dest=None, has_dest=False):
     r = route_action(_routes.get(sim_id), dest, has_dest, now, cur, target)
     if r == "go":
         d = (float(dest[0]), float(dest[1]), float(dest[2]))
-        ok = push_go_here(sim, d)
+        ok = push_go_here(sim, d, dsrf or srf)
         if note_push(_fails, sim_id, ok, now):
             network._log("walk: sim {} refused Go Here {} times - sliding it for {:.0f}s ({})".format(
                 sim_id, FAILS_BEFORE_PAUSE, PAUSE_AFTER_FAILS, _last_refusal.pop(int(sim_id), "no reason")))
@@ -193,7 +226,7 @@ def handle(sim, sim_id, pos, dest=None, has_dest=False):
     if what == "walking":
         return True
     if what == "walk":
-        ok = push_go_here(sim, target)
+        ok = push_go_here(sim, target, srf)
         note_push(_fails, sim_id, ok, now)
         if ok:
             _pushed[sim_id] = (target, now)

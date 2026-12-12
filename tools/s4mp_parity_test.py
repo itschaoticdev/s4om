@@ -683,6 +683,21 @@ def relstuck_tests():
           and not rs.held_stuck(st, (1, 2, "16650"), 10.0, 1500.0))
 
 
+def floor_tests():
+    from multimod import walk
+    RS = type("RS", (), {})
+    up = RS(); up.secondary_id = 1; up.type = 1
+    check("floor: surface key is [level, type]", walk.surface_key(up) == [1, 1])
+    check("floor: no surface -> None", walk.surface_key(None) is None)
+    check("floor: same level + type = same surface", walk.same_surface([0, 1], [0, 1]))
+    check("floor: upstairs is another surface", not walk.same_surface([0, 1], [1, 1]))
+    check("floor: pool (type 2) on level 0 is another surface", not walk.same_surface([0, 1], [0, 2]))
+    check("floor: nothing reported (old build) -> keep the copy's floor", walk.same_surface([0, 1], None)
+          and walk.same_surface([0, 1], []) and walk.same_surface([0, 1], ["x", 1]))
+    check("floor: surface_from_key keeps the current one when it's the same", walk.surface_from_key([1, 1], up) is up)
+    check("floor: no game (can't make one) -> current", walk.surface_from_key([2, 1], up) is up)
+
+
 def clocktell_tests():
     from multimod import clock_sync as cs
     check("clock: speed buttons/keys count as the player's", cs.player_pressed((2, "From Command"), {"immediate": True})
@@ -814,6 +829,7 @@ def main():
     cont_tests()
     hint_tests()
     relstuck_tests()
+    floor_tests()
     refusal_tests()
     work_tests()
     picks_tests()
