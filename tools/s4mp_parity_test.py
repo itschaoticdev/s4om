@@ -637,6 +637,15 @@ def picks_tests():
         dr._shown_remote.clear(); dr._linked.clear()
 
 
+def syncstart_tests():
+    from multimod import sync as sy
+    check("syncstart: host with a joiner starts sync", sy.should_run(True, 1, False, False) is True)
+    check("syncstart: host alone waits", sy.should_run(True, 0, False, False) is False)
+    check("syncstart: connected joiner starts sync", sy.should_run(False, 0, True, False) is True)
+    check("syncstart: not connected / already running: nothing", sy.should_run(False, 0, False, False) is False
+          and sy.should_run(True, 2, False, True) is False)
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -670,6 +679,7 @@ def main():
     plainpop_tests()
     work_tests()
     picks_tests()
+    syncstart_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

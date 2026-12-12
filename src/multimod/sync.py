@@ -695,6 +695,27 @@ def mp_sync(_connection=None):
     if not network._is_host and network._client_socket is None:
         _out('Not connected! Host or join first (mp_host / mp_join)')
         return
+    ensure_running()
+    _out('Position sync started (every {}s)'.format(SYNC_INTERVAL))
+
+
+def should_run(is_host, n_clients, has_socket, running):
+    """Pure (tested). 12-11 live logs: 56 of 110 real multiplayer sessions never started the sync loops -
+    they were only started by the launcher's auto-connect, so a room made or joined any other way (in-game
+    menu, lobby without launcher settings) had no position stream (Sims jumped into place every 10 s
+    from the desync check), joiners' money never reached the host and moods didn't sync.
+    Now: on whenever a session is live."""
+    if running:
+        return False
+    return bool(n_clients) if is_host else bool(has_socket)
+
+
+def ensure_running():
+    """Start position sync + the loops that come with it (mood, interaction, inventory, relationship,
+    buy, money). Never stops anything. True if it started now."""
+    global _sync_running
+    if _sync_running:
+        return False
     _sync_running = True
     import threading
     threading.Thread(target=_sync_loop, daemon=True).start()
@@ -714,7 +735,7 @@ def mp_sync(_connection=None):
                 mod.start()
         except Exception as e:
             network._log("{} auto start error: {}".format(_mod_name, e))
-    _out('Position sync started (every {}s)'.format(SYNC_INTERVAL))
+    return True
 
 
 @sims4.commands.Command('mp_self', command_type=sims4.commands.CommandType.Live)

@@ -1307,6 +1307,17 @@ def _process_alarm_callback(_alarm_handle):
     return True  # 持续循环
 
 
+def _ensure_sync():
+    """Position / money / mood sync run whenever a session is live (see sync.should_run)."""
+    try:
+        from multimod import sync
+        if sync.should_run(_is_host, len(_clients), _client_socket is not None, sync._sync_running):
+            if sync.ensure_running():
+                _log("sync loops started (session live)")
+    except Exception as e:
+        _log("sync start error: {}".format(e))
+
+
 def _on_tick_callback():
     """v9.19: core_services.on_tick 回调（替代 alarm——S4MP CoreServicesHooks 风格）
 
@@ -1314,6 +1325,7 @@ def _on_tick_callback():
     与 _process_alarm_callback 等效，但不依赖 TimeService。
     """
     _process_incoming()
+    _ensure_sync()
     _check_outboxes()   # fork 2026-11-15: cut off a peer that stopped receiving (no game freeze)
     _send_ping()
     _check_lot_status()
@@ -2986,7 +2998,7 @@ def _apply_launcher_config():
                 return
             try:
                 from multimod import sync
-                sync.mp_sync()
+                sync.ensure_running()       # never the mp_sync toggle: _ensure_sync may have started it
                 _log("auto sync started")
             except Exception as e:
                 _log("auto sync error: {}".format(e))

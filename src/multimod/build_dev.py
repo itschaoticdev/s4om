@@ -1406,6 +1406,33 @@ try:
                     network._is_host, network._client_socket = old
                 res = info
                 network._log("opsdev slots: {}".format(info))
+            elif what == "syncstart":              # a live session (any way it began) starts position/money/mood sync
+                from multimod import money_sync as _m, sync as _sy, mood_sync as _mo
+                import threading as _th, time as _t
+                old = (network._is_host, network._clients, network._client_socket)
+                before = (_sy._sync_running, _m._running, _mo._mood_sync_running)
+                try:
+                    network._is_host, network._clients = True, {}
+                    network._ensure_sync()
+                    alone = _sy._sync_running
+                    network._clients = {99: None}
+                    network._ensure_sync()
+                    _t.sleep(0.3)
+                    res = {"before": before, "host_alone": alone,
+                           "with_joiner": (_sy._sync_running, _m._running, _mo._mood_sync_running),
+                           "threads": len(_th.enumerate())}
+                finally:
+                    network._is_host, network._clients, network._client_socket = old
+                    _sy._sync_running = False
+                    _m._running = False
+                    _mo._mood_sync_running = False
+                network._log("opsdev syncstart: {}".format(res))
+            elif what == "moneyloop":              # is the money send loop running (and position sync)
+                from multimod import money_sync as _m, sync as _sy
+                import threading as _th
+                res = {"money_running": _m._running, "last": _m._last_funds, "sync_running": getattr(_sy, "_sync_running", None),
+                       "threads": sorted({t.name for t in _th.enumerate()})[:20]}
+                network._log("opsdev moneyloop: {}".format(res))
             elif what == "picks":                  # pick / text / multi-picker results of a forwarded pop-up go to its owner
                 import services as _sv
                 from multimod import dialog_router as _dr
