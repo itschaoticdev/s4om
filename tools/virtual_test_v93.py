@@ -75,13 +75,25 @@ for i in range(100):
         c.settimeout(3)
         c.connect(('127.0.0.1', PORT_A))
         # 手工帧发送（模拟协议）
+        _key = [None]
         def send_frame(sock, obj):
             # v9.15: 12 字节头（8长度+4CRC）
             data = pickle.dumps(obj)
             crc = binascii.crc32(data) & 0xffffffff
-            sock.sendall(struct.pack('>QI', len(data), crc) + b'\x00' * 32 + data)
+            # 12-12: + the session HMAC once there is a key (v9.16)
+            sock.sendall(struct.pack('>QI', len(data), crc) + network._sign_frame(data, _key[0]) + data)
+        _before = set(network._hmac_keys)
         send_frame(c, {"type": "hello", "name": "测试{}".format(i), "password": "",
-                       "proto_version": network.PROTO_VERSION})  # v9.15: 带协议版本
+                       "proto_version": network.PROTO_VERSION,
+                       "client_nonce": network._gen_nonce().decode()})  # v9.15: 带协议版本; 12-12: + nonce
+        # 12-12: same process - take the key the host derived for this connection (what the welcome would give)
+        _kd = time.time() + 2
+        while time.time() < _kd and _key[0] is None:
+            _new = [p for p in network._hmac_keys if p not in _before]
+            if _new:
+                _key[0] = network._hmac_keys[max(_new)]
+            else:
+                time.sleep(0.01)
         # 收 welcome
         buf = b""
         got = None

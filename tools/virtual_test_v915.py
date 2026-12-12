@@ -78,7 +78,7 @@ import binascii
 def _real_send(sock, payload, prio=1):
     data = pickle.dumps(payload)
     crc = binascii.crc32(data) & 0xffffffff
-    sock.sendall(pack('>QI', len(data), crc) + b'\x00' * 32)
+    sock.sendall(pack('>QI', len(data), crc) + network._sign_frame(data, network._hmac_keys.get(network._my_player_id)))  # 12-12: signed like network._send_json (HMAC since v9.16)
     sock.sendall(data)
     return True
 network._send_json = _real_send

@@ -62,6 +62,7 @@ class Net:
     def _notify(cls, s): cls.notified.append(s)
 lobby.network = Net
 network._broadcast = Net._broadcast
+_orig_send_json = network._send_json   # 12-12: the real one (signs frames, sends the client's hello)
 network._send_json = Net._send_json
 network._notify = Net._notify
 
@@ -194,9 +195,14 @@ net_thread = threading.Thread(target=network._server_thread, args=(TEST_PORT,), 
 net_thread.start()
 time.sleep(1.0)
 network._is_host = False
+# 12-12: hello + welcome go out for real so both sides derive the session key (HMAC since v9.16)
+network._send_json = _orig_send_json
 cli_thread = threading.Thread(target=network._client_thread, args=('127.0.0.1', TEST_PORT), daemon=True)
 cli_thread.start()
 time.sleep(1.5)
+network._is_host = True
+network._process_incoming()       # host answers the hello with its welcome
+time.sleep(0.5)
 ok_conn = network._client_socket is not None
 check('client 连接成功', ok_conn)
 
@@ -210,7 +216,7 @@ if ok_conn:
         import binascii
         data = pickle.dumps(payload)
         crc = binascii.crc32(data) & 0xffffffff
-        sock.sendall(pack('>QI', len(data), crc) + b'\x00' * 32)
+        sock.sendall(pack('>QI', len(data), crc) + network._sign_frame(data, network._hmac_keys.get(network._my_player_id)))  # 12-12: signed like network._send_json (HMAC since v9.16)
         sock.sendall(data)
         return True
     network._send_json = _real_send

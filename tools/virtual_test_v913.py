@@ -38,7 +38,7 @@ def check(name, cond, note=""):
         fc += 1
         failures.append(name + (" | " + note if note else ""))
 
-network._log = lambda msg: None
+network._log = (lambda msg: print("    LOG:", msg)) if os.environ.get("VT_LOG") else (lambda msg: None)
 network._notify = lambda msg: None
 network._ensure_alarm = lambda: None
 
@@ -61,6 +61,7 @@ class Net:
     def _notify(cls, s): cls.notified.append(s)
 lobby.network = Net
 network._broadcast = Net._broadcast
+_orig_send_json = network._send_json   # 12-12: the real one (signs frames, sends the client's hello)
 network._send_json = Net._send_json
 network._notify = Net._notify
 
@@ -75,7 +76,7 @@ def _real_send_impl(sock, payload):
     import binascii
     data = pickle.dumps(payload)
     crc = binascii.crc32(data) & 0xffffffff
-    sock.sendall(pack('>QI', len(data), crc) + b'\x00' * 32)
+    sock.sendall(pack('>QI', len(data), crc) + network._sign_frame(data, network._hmac_keys.get(network._my_player_id)))  # 12-12: signed like network._send_json (HMAC since v9.16)
     sock.sendall(data)
     return True
 network._send_json = _real_send_impl
@@ -179,6 +180,9 @@ net_thread.start()
 time.sleep(1.0)
 # client 连接
 network._is_host = False
+# 12-12: the client's hello (with its nonce -> session key) and the host's welcome go out for real; with the
+# recording mock the hello never left, so the batch below came before any handshake and was dropped as pre-auth
+network._send_json = _orig_send_json
 cli_thread = threading.Thread(target=network._client_thread, args=('127.0.0.1', TEST_PORT), daemon=True)
 cli_thread.start()
 time.sleep(1.5)

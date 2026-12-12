@@ -186,14 +186,15 @@ class RoomServer:
             if self._pid_of(conn) is not None:
                 self._send(conn, {"type": "join_rejected", "reason": "重复加入"})
                 return
-            # v9.19: 非 waiting/ready 状态拒绝加入（防中途扰乱同步）
-            if self.state not in (ROOM_WAITING, ROOM_READY):
-                self._send(conn, {"type": "join_rejected", "reason": "游戏已在同步或进行中"})
-                return
             name = str(msg.get("name", "玩家"))[:16]
             code = str(msg.get("room_code", "")).upper()
             if code and code != self.room_code:
                 self._send(conn, {"type": "join_rejected", "reason": "房间码错误"})
+                return
+            # 12-12: the code first - a wrong code learns nothing about the room's state
+            # v9.19: 非 waiting/ready 状态拒绝加入（防中途扰乱同步）
+            if self.state not in (ROOM_WAITING, ROOM_READY):
+                self._send(conn, {"type": "join_rejected", "reason": "游戏已在同步或进行中"})
                 return
             # v9.18: 密码验证（v9.19: hmac.compare_digest 恒定时间比对防时序攻击）
             if self.password and not hmac.compare_digest(
