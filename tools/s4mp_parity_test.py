@@ -595,6 +595,37 @@ def plainpop_tests():
           dr.plain_dialog(ShowMapView()) is False and dr.plain_dialog(ShowPlexView()) is False)
 
 
+def refusal_tests():
+    from multimod import interaction_sync as isy
+
+    class TR:
+        def __init__(self, ok, why):
+            self.ok, self.why = ok, why
+
+        def __bool__(self):
+            return self.ok
+
+        def __str__(self):
+            return self.why
+
+    class ER(TR):
+        def __init__(self, test_result, execute_result=None):
+            TR.__init__(self, bool(test_result) and bool(execute_result), "EnqueueResult")
+            self.test_result, self.execute_result = test_result, execute_result
+    aff = type("generic_consume_food", (), {})
+    seen = {}
+    bad = ER(TR(False, "Object failed state check:\n  plate.Consumable != Consumable_Empty"))
+    n1 = isy.refusal_note(aff, bad, seen)
+    check("refusal: the game's reason is logged, one line", n1 == " (Object failed state check: plate.Consumable != Consumable_Empty)")
+    check("refusal: only the first 3 times per interaction", isy.refusal_note(aff, bad, seen) and isy.refusal_note(aff, bad, seen)
+          and isy.refusal_note(aff, bad, seen) == "")
+    check("refusal: test passed, run refused -> the run's reason",
+          isy.refusal_note(type("x", (), {}), ER(TR(True, "ok"), TR(False, "Interaction finished during append")), {})
+          == " (Interaction finished during append)")
+    check("refusal: success / None -> nothing", isy.refusal_note(aff, ER(TR(True, "a"), TR(True, "b")), {}) == ""
+          and isy.refusal_note(aff, None, {}) == "")
+
+
 def owner_tests():
     from multimod import dialog_router as dr
     NS = type("NS", (), {})
@@ -710,6 +741,7 @@ def main():
     fold_tests()
     plainpop_tests()
     owner_tests()
+    refusal_tests()
     work_tests()
     picks_tests()
     syncstart_tests()

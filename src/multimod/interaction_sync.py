@@ -477,6 +477,28 @@ def is_local_only(aff):
     return False
 
 
+_refusals = {}
+
+
+def refusal_note(aff, res, seen=None, limit=3):
+    """Pure-ish (tested). 12-12: the game refuses most mirrored eat / read / throw-away / collect-dish /
+    flush (421 of 430 generic_consume_food) and the log only said False. Box: the other PC's plate or
+    toilet is in another state ("Consumable != Consumable_Empty", "Flushed == Flushed_Unflushed").
+    The game's reason, the first few times per interaction, so the next live logs show what to fix."""
+    if res is None or bool(res):
+        return ""
+    seen = _refusals if seen is None else seen
+    name = str(getattr(aff, "__name__", aff))
+    n = seen.get(name, 0) + 1
+    seen[name] = n
+    if n > limit:
+        return ""
+    tr = getattr(res, "test_result", None)
+    ex = getattr(res, "execute_result", None)
+    why = str(tr) if tr is not None and not tr else str(ex if ex is not None else res)
+    return " ({})".format(" ".join(why.split())[:160])
+
+
 def is_terrain_interaction(aff):
     """Pure-ish (tested): an interaction aimed at a spot on the ground (terrain_* tuning, or the game's
     terrain interaction classes) - it can't run without that spot."""
@@ -581,7 +603,8 @@ def process_message(data):
             tries = int(data.get("_tries", 0)) + 1
             if tries <= RETRIES:
                 _retry.append((time.time() + RETRY_AFTER, dict(data, _tries=tries)))
-        network._log("interaction_sync: applied {} on sim {} -> {}".format(aff, sim_id, bool(res) if res is not None else res))
+        network._log("interaction_sync: applied {} on sim {} -> {}{}".format(
+            aff, sim_id, bool(res) if res is not None else res, refusal_note(aff, res)))
     except Exception as e:
         if network is not None:
             try:

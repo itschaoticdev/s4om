@@ -1481,6 +1481,92 @@ try:
                        for si in hh.sim_info_gen()]
                 res = {"raw": raw, "order": [s[-6:] for s in _dsr._household_on_lot()]}
                 network._log("opsdev skewer: {}".format(res))
+            elif what == "affs":                   # why mirrored eat/read/throw-away/collect-dish fail (12-12)
+                import services as _sv, sims4.resources as _r
+                mgr = _sv.get_instance_manager(_r.Types.INTERACTION)
+                names = ["generic_consume_food", "book_read", "Throw_Away_Indoor_DumpInto", "Throw_Away_Outdoor",
+                         "Collect_Dish", "Collect_Dish_Continuation", "autonomous_ObjectPicker_CollectDishes",
+                         "toilet-flush", "seating_Sit", "sim_Chat", "generic_food_Grab", "toilet-use-sitting",
+                         "sink_washDish_After_Eat_Counter", "cake_Grab", "coffeeMaker_Grab"]
+                found = {}
+                for a in mgr.types.values():
+                    if a.__name__ in names:
+                        found[a.__name__] = a
+                res = {}
+                for n in names:
+                    a = found.get(n)
+                    if a is None:
+                        res[n] = "missing"
+                        continue
+                    res[n] = {"mro": [k.__name__ for k in a.__mro__[:4]],
+                              "user": getattr(a, "allow_user_directed", None), "auto": getattr(a, "allow_autonomous", None),
+                              "carry": str(getattr(a, "carry_target", None))[:40],
+                              "cont": bool(getattr(a, "_is_continuation", False)) if hasattr(a, "_is_continuation") else None,
+                              "target_type": str(getattr(a, "target_type", ""))[:40],
+                              "guid": getattr(a, "guid64", None)}
+                for n, v in res.items():
+                    network._log("opsdev affs: {} {}".format(n, v))
+            elif what == "pushtest_clear":
+                import services as _sv
+                from interactions.interaction_finisher import FinishingType
+                n = 0
+                for s_ in _sv.active_household().instanced_sims_gen():
+                    for si in list(s_.queue):
+                        if getattr(si.affordance, "__name__", "") in ("generic_food_Grab", "generic_consume_food", "book_read",
+                                                                      "Throw_Away_Indoor_DumpInto", "Collect_Dish", "toilet-flush"):
+                            si.cancel(FinishingType.USER_CANCEL, cancel_reason_msg="S4OM rig test cleanup")
+                            n += 1
+                network._log("opsdev pushtest_clear: {} cancelled".format(n))
+                res = None
+            elif what == "clockcheck":
+                import services as _sv
+                ts = _sv.time_service()
+                network._log("opsdev clockcheck: ticks {} speed {} paused {}".format(
+                    ts.sim_now.absolute_ticks(), _sv.game_clock_service().clock_speed,
+                    [str(r)[:70] for r in _sv.game_clock_service().game_speed_requests_gen()][:6]))
+                res = None
+            elif what.startswith("pushtest"):      # push a mirrored action on a non-active Sim, log the game's answer
+                import services as _sv, sims4.resources as _r
+                from interactions.context import InteractionContext, QueueInsertStrategy
+                from interactions.priority import Priority
+                mgr = _sv.get_instance_manager(_r.Types.INTERACTION)
+                me = _sv.client_manager().get_first_client().active_sim
+                _others = [s for s in _sv.active_household().instanced_sims_gen() if s is not me]
+                other = (_others[-1] if what.endswith("2") else _others[0]) if _others else None
+                what = what.rstrip("2")
+                bymame = {a.__name__: a for a in mgr.types.values()}
+                objs = list(_sv.object_manager().get_all())
+                def _find(word):
+                    return next((o for o in objs if word.lower() in str(getattr(o.definition, "name", "") or o).lower()), None)
+                tests = [("generic_food_Grab", "Food_"), ("generic_consume_food", "Food_"), ("book_read", "book"),
+                         ("Throw_Away_Indoor_DumpInto", "trash"), ("Collect_Dish", "Food_"), ("toilet-flush", "toilet")]
+                res = {"sim": str(other)[:40]}
+                for aname, word in tests:
+                    a = bymame.get(aname)
+                    tgt = _find(word)
+                    if a is None or tgt is None or other is None:
+                        res[aname] = "no aff/target ({}, {})".format(a is not None, tgt is not None)
+                        continue
+                    ctx = InteractionContext(other, InteractionContext.SOURCE_SCRIPT, Priority.High,
+                                             insert_strategy=QueueInsertStrategy.NEXT)
+                    try:
+                        if what == "pushtest_test":
+                            r = a.test(target=tgt, context=ctx)
+                        elif what == "pushtest_exec":
+                            from interactions.aop import AffordanceObjectPair
+                            r = AffordanceObjectPair(a, tgt, a, None).execute(ctx)
+                        elif what == "pushtest_state":
+                            r = [str(getattr(si, "affordance", si).__name__) + ":" + str(getattr(si, "_finisher", "")) [:0]
+                                 for si in list(other.si_state)] + ["queue:"] + [str(getattr(si, "affordance", si).__name__) for si in list(other.queue)]
+                            res["state"] = r
+                            break
+                        else:
+                            r = other.push_super_affordance(a, tgt, ctx)
+                        res[aname] = "{} -> {}".format(str(tgt)[:30], str(r)[:220])
+                    except Exception as e:
+                        res[aname] = "error {}".format(e)
+                for k, v in res.items():
+                    network._log("opsdev {}: {} {}".format(what, k, v))
             elif what == "owner":                  # who a pop-up about an object goes to (drag-to-sell, inventory)
                 import services as _sv
                 from multimod import dialog_router as _dr
