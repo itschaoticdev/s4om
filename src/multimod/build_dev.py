@@ -1541,6 +1541,38 @@ try:
                 res = {"n_states": len(before), "refused_before": str(t0)[:90], "state_refusal": _isy.state_refusal(type("E", (), {"test_result": t0, "__bool__": lambda s: False})()),
                        "set": n, "after": str(t1)[:60], "full_value": full.__name__, "restored": back}
                 network._log("opsdev tstates: {}".format(res))
+            elif what == "contcheck":              # which running actions are the game's own follow-up steps
+                import services as _sv
+                from interactions.base.interaction import Interaction as _I
+                res = {"cls": [n for n in dir(_I) if "contin" in n.lower() or "group" in n.lower()][:30]}
+                for s_ in _sv.active_household().instanced_sims_gen():
+                    for si in list(s_.si_state) + list(s_.queue):
+                        res[str(getattr(si.affordance, "__name__", si))[:40] + "@" + str(s_.first_name)] = {
+                            "id": si.id, "group": getattr(si, "group_id", None),
+                            "cont_id": getattr(si, "continuation_id", None),
+                            "is_cont": getattr(si, "is_continuation", None) if not callable(getattr(si, "is_continuation", None)) else "fn",
+                            "src": str(getattr(getattr(si, "context", None), "source", ""))[:30]}
+                for k, v in res.items():
+                    network._log("opsdev contcheck: {} {}".format(k, v))
+                res = None
+            elif what == "dupcheck":               # a mirrored action the Sim already does here is skipped
+                import services as _sv
+                from multimod import interaction_sync as _isy
+                me = _sv.client_manager().get_first_client().active_sim
+                res = {}
+                for s_ in _sv.active_household().instanced_sims_gen():
+                    for si in list(s_.si_state):
+                        res[str(si.affordance.__name__)[:30] + "@" + s_.first_name] = (
+                            _isy.already_doing(s_, si.affordance, si.target), _isy.is_continuation(si))
+                    if s_ is not me and "dup_sent" not in res:
+                        si = next((x for x in s_.si_state if getattr(x.target, "id", 0) and not getattr(x.target, "is_sim", False)), None)
+                        if si is not None:
+                            res["dup_sent"] = si.affordance.__name__
+                            _isy.process_message({"sim_id": int(s_.sim_info.id), "affordance": int(si.affordance.guid64),
+                                                  "target_id": int(si.target.id), "cont": True})
+                for k, v in res.items():
+                    network._log("opsdev dupcheck: {} {}".format(k, v))
+                res = None
             elif what == "clockcheck":
                 import services as _sv
                 ts = _sv.time_service()

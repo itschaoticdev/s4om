@@ -44,7 +44,63 @@ SUITES = [
 ]
 
 
+def _real_mods_dir():
+    try:
+        sys.path.insert(0, os.path.join(ROOT, "src"))
+        from multimod import userdir
+        return userdir.MODS_DIR
+    except Exception:
+        return os.path.join(os.path.expanduser("~"), "Documents", "Electronic Arts", "The Sims 4", "Mods")
+
+
+def _snapshot(mods):
+    """12-12: the old suites write the REAL Mods folder (v97 left '{invalid json!!!' in the box game's
+    mp_launcher_config.json, so the rig's console stopped working). Keep every mp_*.json as it was."""
+    snap = {}
+    try:
+        for n in os.listdir(mods):
+            if n.startswith("mp_") and n.endswith(".json"):
+                with open(os.path.join(mods, n), "rb") as f:
+                    snap[n] = f.read()
+    except Exception:
+        pass
+    return snap
+
+
+def _restore(mods, snap):
+    changed = []
+    try:
+        for n in os.listdir(mods):
+            if n.startswith("mp_") and n.endswith(".json") and n not in snap:
+                os.remove(os.path.join(mods, n))
+                changed.append(n)
+        for n, data in snap.items():
+            p = os.path.join(mods, n)
+            try:
+                with open(p, "rb") as f:
+                    same = f.read() == data
+            except Exception:
+                same = False
+            if not same:
+                with open(p, "wb") as f:
+                    f.write(data)
+                changed.append(n)
+    except Exception as e:
+        print("  ! could not restore the real Mods folder: {}".format(e))
+    if changed:
+        print("  (put back in the real Mods folder: {})".format(", ".join(sorted(changed))))
+
+
 def run_suite(name, label, timeout=120):
+    mods = _real_mods_dir()
+    snap = _snapshot(mods)
+    try:
+        return _run_suite(name, label, timeout)
+    finally:
+        _restore(mods, snap)
+
+
+def _run_suite(name, label, timeout=120):
     print("\n" + "=" * 60)
     print("▶ {} ({})".format(label, name))
     print("=" * 60)

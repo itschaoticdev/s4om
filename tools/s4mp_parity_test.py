@@ -632,6 +632,33 @@ def refusal_tests():
           and isy.refusal_note(aff, None, {}) == "")
 
 
+def cont_tests():
+    from multimod import interaction_sync as isy
+    SI = lambda gid, iid: type("SI", (), {"group_id": gid, "id": iid})()
+    check("cont: the game's next step (group is another action) is marked", isy.is_continuation(SI(50, 51)))
+    check("cont: an action that starts its own group is not", not isy.is_continuation(SI(47, 47)))
+    check("cont: no ids / odd values -> not", not isy.is_continuation(object()) and not isy.is_continuation(SI("x", 1)))
+    A = type("eat", (), {"guid64": 7})
+    B = type("read", (), {"guid64": 8})
+    plate = type("O", (), {"id": 5})()
+    plate2 = type("O", (), {"id": 5})()
+    other = type("O", (), {"id": 6})()
+    sa = isy.same_action
+    check("dup: same action + same target -> already doing it", sa(A, plate, False, A, plate))
+    check("dup: same guid, the copy found again (same id) -> already", sa(type("eat2", (), {"guid64": 7}), plate2, False, A, plate))
+    check("dup: other target / other action / finishing -> push", not sa(A, other, False, A, plate)
+          and not sa(B, plate, False, A, plate) and not sa(A, plate, True, A, plate))
+    check("dup: no target asked -> any target counts", sa(A, other, False, A, None))
+
+    class Sim:
+        def __init__(self, sis, q):
+            self.si_state, self.queue = sis, q
+    run = type("R", (), {"affordance": A, "target": plate, "is_finishing": False})()
+    check("dup: found in the queue too", isy.already_doing(Sim([], [run]), A, plate)
+          and isy.already_doing(Sim([run], []), A, plate) and not isy.already_doing(Sim([], []), A, plate))
+    check("dup: a broken Sim never blocks", not isy.already_doing(object(), A, plate))
+
+
 def clocktell_tests():
     from multimod import clock_sync as cs
     check("clock: speed buttons/keys count as the player's", cs.player_pressed((2, "From Command"), {"immediate": True})
@@ -760,6 +787,7 @@ def main():
     plainpop_tests()
     owner_tests()
     clocktell_tests()
+    cont_tests()
     refusal_tests()
     work_tests()
     picks_tests()

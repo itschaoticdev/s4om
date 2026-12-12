@@ -109,6 +109,8 @@ def _interaction_key(si):
 
 _crafts_sent = set()       # crafting processes already announced (id)
 _auto_of = {}              # interaction key -> chosen by autonomy (True/False/None), sent along
+_cont_of = {}              # interaction key -> the game's own next step of another action (sent along)
+_dup_logged = [0]
 _dbg_seen = set()
 
 
@@ -165,6 +167,9 @@ def collect_running_interactions(sim):
                 if len(_auto_of) > 2000:
                     _auto_of.clear()
                 _auto_of[key] = is_autonomous(si)
+                if len(_cont_of) > 2000:
+                    _cont_of.clear()
+                _cont_of[key] = is_continuation(si)
                 # 只同步非临时/非打断类交互（防止把"被推"的交互回环）
                 result.append((key, sim_id))
             except Exception:
@@ -269,6 +274,8 @@ def _broadcast_interaction(sim_id, key):
     try:
         msg = {"type": "interaction", "sim_id": sim_id, "affordance": guid, "target_id": target_id,
                "target_def": _target_defs.get(target_id, 0), "ts": time.time(), "auto": _auto_of.get(key)}
+        if _cont_of.get(key):
+            msg["cont"] = True
         ts = _target_states(target_id)
         if ts:
             msg["tstates"] = ts
@@ -525,6 +532,43 @@ def refusal_note(aff, res, seen=None, limit=3):
     return " ({})".format(" ".join(why.split())[:160])
 
 
+def is_continuation(si):
+    """Pure (tested): the game's own next step of another action (pick up the plate -> eat, carry -> throw away):
+    its group is another interaction's id. 12-12 live logs: these failed on the other PC (throw away 204/204,
+    put down 88/88, collect dish 183/185) - that PC's game makes the step itself after the first one."""
+    try:
+        gid, iid = getattr(si, "group_id", None), getattr(si, "id", None)
+        return gid is not None and iid is not None and int(gid) != int(iid)
+    except Exception:
+        return False
+
+
+def same_action(si_aff, si_target, finishing, aff, target):
+    """Pure (tested): an interaction running/queued here is the one we were asked to push."""
+    if finishing or si_aff is None or aff is None:
+        return False
+    if si_aff is not aff and getattr(si_aff, "guid64", 0) != getattr(aff, "guid64", -1):
+        return False
+    return target is None or si_target is target or getattr(si_target, "id", -1) == getattr(target, "id", -2)
+
+
+def already_doing(sim, aff, target):
+    """The Sim already runs or queued this action on this target here (its game made the next step itself,
+    or the same message came twice) -> pushing it again only stacks a copy or gets refused."""
+    try:
+        sis = list(sim.si_state) + list(sim.queue)
+    except Exception:
+        return False
+    for si in sis:
+        try:
+            if same_action(getattr(si, "affordance", None), getattr(si, "target", None),
+                           bool(getattr(si, "is_finishing", False)), aff, target):
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def is_terrain_interaction(aff):
     """Pure-ish (tested): an interaction aimed at a spot on the ground (terrain_* tuning, or the game's
     terrain interaction classes) - it can't run without that spot."""
@@ -618,6 +662,14 @@ def process_message(data):
         # played on another player's screen. Priority lives in interactions.priority.
         ctx = InteractionContext(sim, InteractionContext.SOURCE_SCRIPT, Priority.High,
                                  insert_strategy=QueueInsertStrategy.NEXT)
+        if already_doing(sim, aff, target):
+            _applied_ts[sim_id] = time.time()
+            _dup_logged[0] += 1
+            if _dup_logged[0] <= 20 or _dup_logged[0] % 50 == 0:
+                network._log("interaction_sync: {} on sim {} skipped - already doing it here{} #{}".format(
+                    getattr(aff, "__name__", aff), sim_id, " (the game's own next step)" if data.get("cont") else "",
+                    _dup_logged[0]))
+            return
         if target is not None and resolve_carer_conflict(sim, target, data.get("auto")) == "skip":
             _applied_ts[sim_id] = time.time()
             return
