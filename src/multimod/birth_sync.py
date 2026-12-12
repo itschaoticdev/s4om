@@ -1,4 +1,9 @@
-"""S4OM live births: a newborn appears on every PC without everyone reloading the save.
+"""S4OM live births, adoptions and deaths: on every PC without everyone reloading the save.
+
+Adoptions go the same way as births (the adopting player's game makes the child and sends it).
+Deaths: the dying Sim's player's game sends "sim_died" (how they died + the urn/tombstone);
+every other PC applies the same death and the same urn. The host holds its re-sync for a death
+15 s (resync.HOLD) for this message, and re-syncs as before if it never comes.
 
 Before: every PC ran the mother's "have baby" itself (each made its own random baby), and the
 host then saw a new Sim in the household and sent everyone a full re-sync (all reload).
@@ -91,9 +96,70 @@ def install():
 
     PregnancyTracker.create_sim_info = create_sim_info
     DeliverBabySuperInteraction._name_and_create_babies_gen = _name_and_create_babies_gen
+    try:
+        _install_adoption()
+    except Exception as e:
+        network._log("birth: adoption hook not installed: {}".format(e))
+    try:
+        _install_death()
+    except Exception as e:
+        network._log("birth: death hook not installed: {}".format(e))
     _installed = True
     network._log("birth: live births on")
     return True
+
+
+def _install_adoption():
+    from adoption.adoption_interactions import AdoptionSuperInteraction
+    real = AdoptionSuperInteraction._name_and_create_adoptee_gen
+
+    def _name_and_create_adoptee_gen(self, timeline, *a, **kw):
+        try:
+            if _session() and not _owns(self.sim.sim_info):
+                network._log("birth: adoption by {} happens on their player's PC".format(self.sim.sim_info.sim_id))
+                return False
+        except Exception as e:
+            network._log("birth: adoption owner check failed: {}".format(e))
+        result = yield from real(self, timeline, *a, **kw)
+        try:
+            ids = (self.interaction_parameters or {}).get("picked_item_ids") or ()
+            if result and ids and _session():
+                parent = self.sim.sim_info
+                spouse = int(parent.spouse_sim_id or 0)
+                for sid in ids:
+                    _pending[int(sid)] = (int(parent.sim_id), spouse, time.time(), True)
+                    if network._is_host:
+                        from multimod import resync
+                        resync.expect(sid)
+                network._log("birth: {} adopted {} here - sending to everyone".format(parent.sim_id, list(ids)))
+        except Exception as e:
+            network._log("birth: couldn't note adoption: {}".format(e))
+        return result
+    AdoptionSuperInteraction._name_and_create_adoptee_gen = _name_and_create_adoptee_gen
+
+
+_dying = {}               # owner: sim id -> when the death was set here
+_applying_death = False
+
+
+def _install_death():
+    from interactions.utils.death import DeathTracker
+    real = DeathTracker._set_death_type
+
+    def _set_death_type(self, death_type=None, *a, **kw):
+        r = real(self, death_type, *a, **kw)
+        try:
+            si = self._sim_info
+            if death_type and not _applying_death and _session() and _owns(si):
+                _dying[int(si.sim_id)] = time.time()
+                if network._is_host:
+                    from multimod import resync
+                    resync.expect_dead(si.sim_id)
+                network._log("birth: {} died here ({}) - sending to everyone".format(si.sim_id, death_type))
+        except Exception as e:
+            network._log("birth: couldn't note death: {}".format(e))
+        return r
+    DeathTracker._set_death_type = _set_death_type
 
 
 # ---------- owner: send ----------
@@ -113,8 +179,10 @@ def _pos_of(obj):
 
 
 def send_born(sid):
-    mother_id, partner_id, _ = _pending.pop(sid)
-    msg = born_msg(sid, mother_id, partner_id)
+    p = _pending.pop(sid)
+    msg = born_msg(sid, p[0], p[1])
+    if msg is not None and len(p) > 3 and p[3]:
+        msg["adopted"] = True
     if msg is None:
         return False
     _send(msg)
@@ -178,7 +246,7 @@ def make_born(data):
     si.assign_to_household(hh)
     hh.add_sim_info(si, reason=HouseholdChangeOrigin.BIRTH)
     partner = mgr.get(int(data.get("partner") or 0))
-    PregnancyTracker.initialize_sim_info(si, mother, partner)
+    PregnancyTracker.initialize_sim_info(si, mother, partner, is_adopted=bool(data.get("adopted")))
     si.save_sim()
     hh.save_data()
     try:
@@ -187,7 +255,7 @@ def make_born(data):
     except Exception as e:
         network._log("birth: relgraph/created event: {}".format(e))
     try:
-        tracker = mother.pregnancy_tracker
+        tracker = None if data.get("adopted") else mother.pregnancy_tracker
         if tracker is not None and tracker.is_pregnant:
             tracker.clear_pregnancy()
     except Exception as e:
@@ -216,6 +284,124 @@ def make_born(data):
     return True, "made"
 
 
+def died_msg(sid):
+    import services
+    si = services.sim_info_manager().get(sid)
+    if si is None or si.death_tracker is None or not si.death_type:
+        return None
+    urn = None
+    try:
+        u = _find_urn(sid)
+        if u is not None:
+            urn = {"id": int(u.id), "def": int(u.definition.id), "pos": _pos_of(u)}
+    except Exception as e:
+        network._log("birth: urn lookup failed: {}".format(e))
+    return {"type": "sim_died", "sim": sid, "death_type": int(si.death_type), "urn": urn,
+            "name": "{} {}".format(si.first_name, si.last_name), "by": network._my_player_id, "ts": time.time()}
+
+
+def _find_urn(sid):
+    """The urn/tombstone holding this Sim: the game's own lookup, else any object storing them
+    (the game's tag index only catches a new urn a little later)."""
+    import services
+    from sims.ghost import Ghost
+    u = Ghost.get_urnstone_for_sim_id(sid)
+    if u is not None:
+        return u
+    for o in services.object_manager().get_all():
+        try:
+            if getattr(o, "is_sim", False) or not hasattr(o, "get_stored_sim_id"):
+                continue
+            if o.get_stored_sim_id() == sid:
+                return o
+        except Exception:
+            continue
+    return None
+
+
+def death_todo(exists, already_dead):
+    """Pure (tested): 'skip' (already dead here too), 'fail' (no such Sim - re-sync) or 'apply'."""
+    if not exists:
+        return "fail"
+    return "skip" if already_dead else "apply"
+
+
+def _urn_here(urn, sid):
+    """The same urn/tombstone at the same spot, holding the dead Sim. Buy sync may already have
+    made a plain copy of it - then that copy gets the Sim."""
+    import services
+    from objects.components.types import STORED_SIM_INFO_COMPONENT
+    if _find_urn(sid) is not None:
+        return "already"
+    obj = None
+    try:
+        from multimod import buy_sync
+        obj = buy_sync._local_obj(int(urn["id"]))
+    except Exception:
+        obj = services.object_manager().get(int(urn["id"]))
+    if obj is None:
+        from objects.system import create_object
+        obj = create_object(int(urn["def"]), obj_id=int(urn["id"]))
+        if obj is None:
+            return "not made"
+        if urn.get("pos"):
+            p, surface = _location(urn["pos"])
+            import sims4.math
+            obj.location = sims4.math.Location(sims4.math.Transform(p, obj.orientation), surface)
+    obj.add_dynamic_component(STORED_SIM_INFO_COMPONENT, sim_id=sid)
+    return "made"
+
+
+def apply_died(data):
+    """-> (ok, text)."""
+    global _applying_death
+    import services
+    sid = int(data.get("sim") or 0)
+    si = services.sim_info_manager().get(sid)
+    if network._is_host:
+        from multimod import resync
+        resync.expect_dead(sid)
+    todo = death_todo(si is not None, si is not None and bool(si.death_type))
+    urn_text = ""
+    if todo == "fail":
+        return False, "no such Sim here"
+    if todo == "apply":
+        from interactions.utils.death_enums import DeathType
+        sim = si.get_sim_instance()
+        _applying_death = True
+        try:
+            si.death_tracker.set_death_type(DeathType(int(data["death_type"])), process_inventory=False)
+        finally:
+            _applying_death = False
+        if sim is not None:
+            try:
+                sim.schedule_destroy_asap(source=sim, cause="S4OM: died on their player's PC")
+            except Exception as e:
+                network._log("birth: dead Sim not removed: {}".format(e))
+    if data.get("urn"):
+        try:
+            urn_text = ", urn " + _urn_here(data["urn"], sid)
+        except Exception as e:
+            urn_text = ", urn failed: {}".format(e)
+    return True, ("died here too" if todo == "apply" else "already dead here") + urn_text
+
+
+def on_died(data, sender_pid=None):
+    try:
+        ok, why = apply_died(data)
+    except Exception as e:
+        ok, why = False, repr(e)
+    name = str(data.get("name") or "a Sim")[:48]
+    network._log("birth: death of {} {} -> {}".format(data.get("sim"), name, why))
+    if ok:
+        return
+    if network._is_host:
+        _resync("couldn't apply the death of {} ({})".format(name, why))
+    elif network._client_socket is not None:
+        network._send_json(network._client_socket, {"type": "born_fail", "sim": data.get("sim"), "why": why,
+                                                    "ts": time.time()})
+
+
 def on_born(data, sender_pid=None):
     try:
         ok, why = make_born(data)
@@ -225,7 +411,7 @@ def on_born(data, sender_pid=None):
     network._log("birth: {} {} -> {}".format(data.get("sim"), name, why))
     if ok:
         if why.startswith("made"):
-            network._notify("S4OM: {} was born!".format(name))
+            network._notify("S4OM: {} {}!".format(name, "joined the family" if data.get("adopted") else "was born"))
         return
     if network._is_host:
         _resync("couldn't add {} here ({})".format(name, why))
@@ -254,6 +440,15 @@ def tick(now=None):
         except Exception as e:
             network._log("birth: hooks not installed: {}".format(e))
             return
+    for sid in due({k: (0, 0, t) for k, t in _dying.items()}, now, wait=3.0):
+        _dying.pop(sid, None)
+        try:
+            msg = died_msg(sid)
+            if msg is not None:
+                _send(msg)
+                network._log("birth: sent death of {} ({})".format(sid, msg["name"]))
+        except Exception as e:
+            network._log("birth: death send {} failed: {}".format(sid, e))
     for sid in due(_pending, now):
         try:
             send_born(sid)

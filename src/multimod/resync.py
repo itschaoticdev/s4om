@@ -495,6 +495,32 @@ def lost_sims(old_ids, new_ids, expected_out):
     return set(old_ids) - set(new_ids) - set(expected_out)
 
 
+_expected_dead = set()  # Sims whose death came live (birth_sync sim_died) - every game already has it
+_held = {}              # host: Sim id -> when it died / left here without a live message yet
+HOLD = 15.0             # wait this long for the live death before re-syncing everyone
+
+
+def expect_dead(sim_id):
+    _expected_dead.add(int(sim_id))
+
+
+def hold_check(new, held, expected, now, wait=HOLD):
+    """Pure (tested). Deaths / leavers seen on the host: give the owner's live message `wait`
+    seconds to arrive. -> (ids to re-sync for now, what's still held)."""
+    held = dict(held)
+    for s in new:
+        held.setdefault(int(s), now)
+    fire, keep = set(), {}
+    for s, t in held.items():
+        if s in expected:
+            continue
+        if now - t >= wait:
+            fire.add(s)
+        else:
+            keep[s] = t
+    return fire, keep
+
+
 def _check_household():
     """A new Sim in the household (newborn, adoption) only exists on the host's PC -> re-sync."""
     global _household_ids
@@ -513,13 +539,15 @@ def _check_household():
     # fork 2026-10-26: a death (ghost, urn, household changes) only happened on the host's PC
     died = (dead - _household_dead) if _household_dead is not None else set()
     _household_dead = dead
-    if died and network._clients:
-        ok, msg = request("lost a Sim", auto=True)
-        network._log("resync: Sim(s) {} died: {}".format(sorted(died), msg))
     gone = lost_sims(_household_ids, ids, _expected_out)
-    if gone and not died and network._clients:
-        ok, msg = request("lost a Sim from the household", auto=True)
-        network._log("resync: Sim(s) {} left the household (death or move-out): {}".format(sorted(gone), msg))
+    # 12-11: a death now comes live from the dying Sim's player (birth_sync sim_died) - hold
+    # deaths / leavers HOLD seconds for it, then re-sync as before if it never came
+    global _held
+    fire, _held = hold_check((died | gone) if network._clients else (), _held, _expected_dead | _expected_out,
+                             time.time())
+    if fire and network._clients:
+        ok, msg = request("lost a Sim", auto=True)
+        network._log("resync: Sim(s) {} died / left the household (no live message): {}".format(sorted(fire), msg))
     _expected_out.difference_update(gone | (set(_household_ids or ()) - ids))
     new = needs_resync(_household_ids, ids, _expected)
     if new and network._clients:

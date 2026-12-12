@@ -879,7 +879,7 @@ try:
                         sigs[n] = "?"
                 res = sigs
                 network._log("opsdev hhapi: {}".format(sigs))
-            elif what == "birth":                  # real pregnancy baby -> message -> deleted -> rebuilt from the message
+            elif what in ("birth", "adoptrx"):     # real pregnancy baby -> message -> deleted -> rebuilt from the message
                 import services as _sv
                 from multimod import birth_sync as _b
                 from sims.baby.baby_utils import create_and_place_baby
@@ -903,6 +903,8 @@ try:
                     tr.clear_pregnancy()
                     sid = int(si.sim_id)
                     msg = _b.born_msg(sid, int(mother.sim_id), int(partner.sim_id))
+                    if what == "adoptrx":
+                        msg["adopted"] = True
                     name1, bass1 = (si.first_name, si.last_name), _sv.object_manager().get(sid) is not None
                     # delete it, as if this PC never had it
                     b = _sv.object_manager().get(sid)
@@ -931,6 +933,58 @@ try:
                         si2.remove_permanently(household=hh)
                 res = info
                 network._log("opsdev birth: {}".format(info))
+            elif what == "death":                  # throwaway Sims: A dies here -> message -> applied to B as another PC would
+                import services as _sv
+                from multimod import birth_sync as _b
+                from sims.sim_spawner import SimSpawner, SimCreator
+                from sims.sim_info_types import Age
+                from sims.ghost import Ghost
+                from interactions.utils.death_enums import DeathType
+                from objects.components.types import STORED_SIM_INFO_COMPONENT
+                _b.install()
+                hh = _sv.active_household()
+                me = _sv.active_sim_info()
+                pos = me.get_sim_instance().position if me.get_sim_instance() else None
+                made = []
+                for _i in range(2):
+                    infos, _h = SimSpawner.create_sim_infos((SimCreator(age=Age.ADULT),), household=hh, account=hh.account,
+                                                           zone_id=_sv.current_zone_id(), creation_source="s4om test")
+                    made.append(infos[0])
+                a, b = made
+                dt = next(t for t in DeathType if int(t) != 0)
+                a.death_tracker.set_death_type(dt, process_inventory=False)
+                urn = Ghost.create_urnstone(__import__("event_testing.resolver", fromlist=["SingleSimResolver"]).SingleSimResolver(a))
+                if pos is not None:
+                    urn.move_to(translation=pos)
+                msg = _b.died_msg(int(a.sim_id))
+                try:
+                    network._log("opsdev death: urn {} def {} in_mgr {} stored {} tagged {} location {}".format(
+                        urn.id, urn.definition.id, _sv.object_manager().get(urn.id) is not None, urn.get_stored_sim_id(),
+                        [int(o.id) for o in _sv.object_manager().get_objects_with_tag_gen(Ghost.URNSTONE_TAG)][:5],
+                        urn.position))
+                except Exception as e:
+                    network._log("opsdev death: urn debug {}".format(e))
+                # as another PC: same death for B, B's urn made from A's urn data with a fresh id
+                msg_b = dict(msg, sim=int(b.sim_id), urn=dict(msg["urn"], id=0) if msg.get("urn") else None)
+                if msg_b["urn"]:
+                    import id_generator
+                    msg_b["urn"]["id"] = id_generator.generate_object_id()
+                ok, why = _b.apply_died(msg_b)
+                ub = _b._find_urn(int(b.sim_id))
+                info = {"death_type": str(dt), "msg_urn": msg.get("urn"), "a_dead": bool(a.death_type),
+                        "apply": [ok, why], "b_dead": bool(b.death_type), "b_in_household": b.household is hh,
+                        "b_urn": ub is not None and int(ub.id) == int(msg_b["urn"]["id"]) if msg_b["urn"] else None,
+                        "again": _b.apply_died(msg_b)}
+                for x in (a, b):
+                    u = _b._find_urn(int(x.sim_id))
+                    if u is not None:
+                        u.destroy(source=x, cause="opsdev death test cleanup")
+                    try:
+                        x.remove_permanently()
+                    except Exception as e:
+                        info["cleanup"] = repr(e)
+                res = info
+                network._log("opsdev death: {}".format(info))
             elif what == "savecheck2":
                 import os as _os
                 path, before = _st.get("savecheck", (None, 0))

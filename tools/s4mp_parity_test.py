@@ -357,6 +357,14 @@ def birth_tests():
            bs.what_to_do(False, True, True)) == ("skip", "fail", "fail", "make"))
     check("birth: newborn relayed to every joiner; failures go to the host only",
           "sim_born" in nw.PEER_RELAY_TYPES and "born_fail" not in nw.PEER_RELAY_TYPES)
+    check("death: no such Sim -> re-sync, already dead -> just the urn, else apply",
+          (bs.death_todo(False, False), bs.death_todo(True, True), bs.death_todo(True, False)) == ("fail", "skip", "apply"))
+    from multimod import resync as rs
+    f, h = rs.hold_check({5, 6}, {}, set(), 100.0)
+    check("death: host holds a death 15 s for the live message", f == set() and set(h) == {5, 6})
+    f, h = rs.hold_check((), h, {5}, 116.0)
+    check("death: live message came for 5 -> no re-sync; 6 never came -> re-sync", f == {6} and h == {})
+    check("death: deaths relayed to every joiner", "sim_died" in nw.PEER_RELAY_TYPES)
 
 
 def main():
