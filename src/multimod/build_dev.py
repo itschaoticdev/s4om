@@ -1518,6 +1518,29 @@ try:
                             n += 1
                 network._log("opsdev pushtest_clear: {} cancelled".format(n))
                 res = None
+            elif what == "tstates":                # receiver side of 'states with the action' on a real plate
+                import services as _sv, sims4.resources as _r
+                from interactions.context import InteractionContext, QueueInsertStrategy
+                from interactions.priority import Priority
+                from multimod import object_state_sync as _oss, interaction_sync as _isy
+                mgr = _sv.get_instance_manager(_r.Types.INTERACTION)
+                cons = next(a for a in mgr.types.values() if a.__name__ == "generic_consume_food")
+                me = _sv.client_manager().get_first_client().active_sim
+                other = [s for s in _sv.active_household().instanced_sims_gen() if s is not me][-1]
+                bowl = next(o for o in _sv.object_manager().get_all() if "Food_PokeBowl" in str(o))
+                before = _oss.all_states(bowl)
+                cstate = next(st for st, v in bowl.state_component.items() if st.__name__ == "Consumable")
+                full = next(v for v in cstate.values if "empty" not in v.__name__.lower())
+                sender = dict(before)
+                sender[str(int(cstate.guid64))] = int(full.guid64)
+                ctx = InteractionContext(other, InteractionContext.SOURCE_SCRIPT, Priority.High, insert_strategy=QueueInsertStrategy.NEXT)
+                t0 = cons.test(target=bowl, context=ctx)
+                n = _oss.set_states(bowl, sender)
+                t1 = cons.test(target=bowl, context=ctx)
+                back = _oss.set_states(bowl, before)
+                res = {"n_states": len(before), "refused_before": str(t0)[:90], "state_refusal": _isy.state_refusal(type("E", (), {"test_result": t0, "__bool__": lambda s: False})()),
+                       "set": n, "after": str(t1)[:60], "full_value": full.__name__, "restored": back}
+                network._log("opsdev tstates: {}".format(res))
             elif what == "clockcheck":
                 import services as _sv
                 ts = _sv.time_service()

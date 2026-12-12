@@ -269,12 +269,38 @@ def _broadcast_interaction(sim_id, key):
     try:
         msg = {"type": "interaction", "sim_id": sim_id, "affordance": guid, "target_id": target_id,
                "target_def": _target_defs.get(target_id, 0), "ts": time.time(), "auto": _auto_of.get(key)}
+        ts = _target_states(target_id)
+        if ts:
+            msg["tstates"] = ts
         if network._is_host:
             network._broadcast(msg)
         elif network._client_socket is not None:
             network._send_json(network._client_socket, msg)
     except Exception:
         pass
+
+
+def _target_states(target_id):
+    """The target object's states as the action starts here (sims have none)."""
+    if not target_id:
+        return None
+    try:
+        import services
+        from multimod import object_state_sync
+        obj = services.object_manager().get(int(target_id))
+        if obj is None or getattr(obj, "is_sim", False):
+            return None
+        return object_state_sync.all_states(obj) or None
+    except Exception:
+        return None
+
+
+def state_refusal(res):
+    """Pure (tested): the game refused because of an object state ("Object failed state check: ...")."""
+    if res is None or bool(res):
+        return False
+    tr = getattr(res, "test_result", None)
+    return "state check" in str(tr if tr is not None else res).lower()
 
 
 _craft_start = {}           # sim id -> (start affordance, target, when) waiting for its recipe
@@ -596,6 +622,21 @@ def process_message(data):
             _applied_ts[sim_id] = time.time()
             return
         res = sim.push_super_affordance(aff, target, ctx)
+        if state_refusal(res) and data.get("tstates") and target is not None and not getattr(target, "is_sim", False):
+            # 12-12: the other PC's plate / toilet / book was in another state than the sender's (eat refused
+            # 421 of 430 times: "Consumable != Consumable_Empty"). Their states as the action began, then again.
+            try:
+                from multimod import object_state_sync
+                changed = object_state_sync.set_states(target, data["tstates"])
+            except Exception as e:
+                changed = 0
+                network._log("interaction_sync: matching {}'s states failed: {}".format(target, e))
+            if changed:
+                ctx = InteractionContext(sim, InteractionContext.SOURCE_SCRIPT, Priority.High,
+                                         insert_strategy=QueueInsertStrategy.NEXT)
+                res = sim.push_super_affordance(aff, target, ctx)
+                network._log("interaction_sync: {} state(s) of {} set like the sender's, {} again -> {}".format(
+                    changed, getattr(target, "id", target), getattr(aff, "__name__", aff), bool(res)))
         _applied_ts[sim_id] = time.time()  # 回环抑制
         if not res:
             # fork 2026-10-26: refused right now (still picking the plate up, still walking...)

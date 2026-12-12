@@ -266,22 +266,50 @@ def process_message(data):
     _apply_states(int(data.get("obj_id", 0)), data.get("states") or {})
 
 
+def all_states(obj, limit=40):
+    """Every state of an object ({state guid: value guid}) - sent with an action on it (interaction_sync)."""
+    out = {}
+    comp = getattr(obj, "state_component", None)
+    if comp is None:
+        return out
+    try:
+        for state, value in comp.items():
+            if len(out) >= limit:
+                break
+            try:
+                out[str(int(state.guid64))] = int(value.guid64)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return out
+
+
+def set_states(obj, states):
+    """Set obj's states to `states` ({state guid: value guid}) where they differ. -> how many changed."""
+    import services
+    import sims4.resources
+    if obj is None or getattr(obj, "state_component", None) is None:
+        return 0
+    n = 0
+    mgr = services.get_instance_manager(sims4.resources.Types.OBJECT_STATE)
+    for sg, vg in (states or {}).items():
+        state, value = mgr.get(int(sg)), mgr.get(int(vg))
+        if state is not None and value is not None and obj.has_state(state) and obj.get_state(state) is not value:
+            obj.set_state(state, value, from_sync=True)
+            n += 1
+    return n
+
+
 def _apply_states(oid, states, quiet=False):
     """-> how many states actually changed here."""
     n = 0
     try:
-        import services
-        import sims4.resources
         from multimod import buy_sync
         obj = buy_sync._local_obj(oid)
         if obj is None or getattr(obj, "state_component", None) is None:
             return 0
-        mgr = services.get_instance_manager(sims4.resources.Types.OBJECT_STATE)
-        for sg, vg in states.items():
-            state, value = mgr.get(int(sg)), mgr.get(int(vg))
-            if state is not None and value is not None and obj.has_state(state) and obj.get_state(state) is not value:
-                obj.set_state(state, value, from_sync=True)
-                n += 1
+        n = set_states(obj, states)
         if n and not quiet:
             network._log("object_state: applied {} on {}".format(states, obj.id))
     except Exception as e:

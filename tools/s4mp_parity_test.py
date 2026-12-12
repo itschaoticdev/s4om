@@ -622,6 +622,9 @@ def refusal_tests():
     check("refusal: test passed, run refused -> the run's reason",
           isy.refusal_note(type("x", (), {}), ER(TR(True, "ok"), TR(False, "Interaction finished during append")), {})
           == " (Interaction finished during append)")
+    S = isy.state_refusal
+    check("state refusal: only the game's object state checks", S(bad) and not S(ER(TR(True, "a"), TR(False, "Interaction finished during append")))
+          and not S(ER(TR(False, "Cannot GoHere! Unroutable area"))) and not S(None) and not S(ER(TR(True, "a"), TR(True, "b"))))
     check("refusal: success / None -> nothing", isy.refusal_note(aff, ER(TR(True, "a"), TR(True, "b")), {}) == ""
           and isy.refusal_note(aff, None, {}) == "")
 
