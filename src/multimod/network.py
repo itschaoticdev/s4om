@@ -667,7 +667,7 @@ def _process_incoming():
                     control.on_rules(data)
                 except Exception as e:
                     _log("control rules err: {}".format(e))
-            if mtype in ("dialog_fwd", "dialog_answer", "dialog_back", "sim_owners"):
+            if mtype in ("dialog_fwd", "dialog_answer", "dialog_back", "dialog_extra", "sim_owners"):
                 # fork: pop-ups go to the player whose Sim they're about (dialog_router.py)
                 try:
                     from multimod import dialog_router

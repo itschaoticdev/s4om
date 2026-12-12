@@ -606,6 +606,37 @@ def work_tests():
           and ss.work_retry(tr, (1, "go", 7), 110) is True)
 
 
+def picks_tests():
+    from multimod import dialog_router as dr, network as nw
+    sent = []
+    old = dr._route
+    dr._route = lambda m: sent.append(m)
+    try:
+        dr._shown_remote.clear(); dr._linked.clear()
+        dr._shown_remote[900] = (2, 55)
+        check("picks: a forwarded pop-up's pick goes to its owner, not used here",
+              dr.send_extra("dialog_pick_result", "900", {"picked_results": ("11", 12)}) is True
+              and sent[-1] == {"type": "dialog_extra", "to": 2, "dialog_id": 55, "call": "dialog_pick_result",
+                               "kw": {"picked_results": ["11", 12]}})
+        n = len(sent)
+        check("picks: our own pop-up's pick stays here", dr.send_extra("dialog_text_input", 5, {"text_input_name": "a"}) is False
+              and len(sent) == n)
+        dr._linked[6] = [(3, 66)]
+        check("picks: linked copies get it too, and it's used here",
+              dr.send_extra("dialog_text_input", 6, {"text_input_value": "Bob"}) is False and sent[-1]["to"] == 3
+              and sent[-1]["dialog_id"] == 66)
+        dr._applying_extra = True
+        n = len(sent)
+        check("picks: a pick from another player is never sent on", dr.send_extra("dialog_pick_result", 900, {}) is False
+              and len(sent) == n)
+        dr._applying_extra = False
+        check("picks: JSON-safe values", dr._plain((1, "a", None, [2.5])) == [1, "a", None, [2.5]])
+        check("picks: routed through the host", "dialog_extra" in open(nw.__file__, encoding="utf-8").read())
+    finally:
+        dr._route = old
+        dr._shown_remote.clear(); dr._linked.clear()
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -638,6 +669,7 @@ def main():
     fold_tests()
     plainpop_tests()
     work_tests()
+    picks_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

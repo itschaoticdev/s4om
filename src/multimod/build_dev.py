@@ -1406,6 +1406,39 @@ try:
                     network._is_host, network._client_socket = old
                 res = info
                 network._log("opsdev slots: {}".format(info))
+            elif what == "picks":                  # pick / text / multi-picker results of a forwarded pop-up go to its owner
+                import services as _sv
+                from multimod import dialog_router as _dr
+                from protocolbuffers import Dialog_pb2 as _D
+                sent = []
+                old_route, old_ip = _dr._route, None
+                _dr._route = lambda m: sent.append(m)
+                svc = _sv.ui_dialog_service()
+                if getattr(type(svc).dialog_text_input, "__name__", "") != "wrapped":   # mp_hot: hooks are from the old copy
+                    type(svc)._s4om_patched = False
+                    _dr._installed = False
+                    _dr.install()
+                try:
+                    _dr._shown_remote[990001] = (5, 77)
+                    a = svc.dialog_pick_result(990001, ("123", "456"), ingredient_check=None, prepped_ingredient_check=None)
+                    import sims4.commands as _c
+                    b = svc.dialog_text_input(990001, "name", "Bobby")
+                    rd = svc.get_dialog(990001)
+                    item = _D.MultiPickerResponse()
+                    c = rd.multi_picker_result(item) if rd is not None else None
+                    _dr._shown_remote.pop(990001, None)
+                    d = svc.get_dialog(990001)
+                    # applying one on this PC (no such dialog here): no error, not sent on
+                    n = len(sent)
+                    _dr._apply_extra({"call": "dialog_text_input", "dialog_id": 424242,
+                                      "kw": {"text_input_name": "name", "text_input_value": "x"}})
+                    res = {"pick": a, "text": b, "multi": c, "gone_after": d is None, "echo": len(sent) - n,
+                           "sent": [(m["call"], m["to"], m["dialog_id"], m["kw"]) for m in sent],
+                           "hooked": [getattr(type(svc), n_).__name__ for n_ in ("dialog_pick_result", "dialog_text_input", "get_dialog")]}
+                finally:
+                    _dr._route = old_route
+                    _dr._shown_remote.pop(990001, None)
+                network._log("opsdev picks: {}".format(res))
             elif what == "plainpop":               # which dialog messages can be forwarded
                 from multimod import dialog_router as _dr
                 from protocolbuffers import Dialog_pb2 as _D, UI_pb2 as _U

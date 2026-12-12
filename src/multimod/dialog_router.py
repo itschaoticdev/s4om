@@ -179,6 +179,106 @@ def handle(msg):
         _apply_answer(msg)
     elif msg.get("type") == "dialog_back":
         _show_back(msg)
+    elif msg.get("type") == "dialog_extra":
+        _apply_extra(msg)
+
+
+# ---------- picks / typed text (12-11) ----------
+# A picker (choose a Sim / an object / a recipe) or a name box sends its result with its own command before
+# the button answer (ui.dialog.pick_result, text_input, multi_picker_result...). A forwarded pop-up is shown
+# under a made-up id this game's dialog service doesn't know, so those results were refused ("That is not a
+# valid pick result") and the owner's game got only the button: the pick / the name was lost.
+EXTRA_CALLS = ("dialog_pick_result", "dialog_pick_result_family_recipe", "dialog_pick_result_def_ids_and_counts",
+               "dialog_text_input", "multi_picker_result", "multi_picker_selection_update")
+
+
+def _plain(v):
+    """Pure (tested): JSON-safe copy of a pick result (ids stay ints, anything else becomes text)."""
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
+    if v is None or isinstance(v, (bool, int, float, str)):
+        return v
+    try:
+        return int(v)
+    except Exception:
+        return str(v)
+
+
+def extra_targets(dialog_id):
+    """Pure (tested): where a pick / text for `dialog_id` goes: [(pid, their dialog id)] and whether it is
+    also used here (only for our own pop-up that others are showing too)."""
+    try:
+        did = int(dialog_id)
+    except Exception:
+        return [], True
+    origin = _shown_remote.get(did)
+    if origin is not None:
+        return [origin], False
+    return list(_linked.get(did, [])), True
+
+
+_applying_extra = False     # a pick from another player being applied here: never sent on (no ping-pong)
+
+
+def send_extra(call, dialog_id, kwargs):
+    """True if this result belongs to someone else's pop-up (then it is not used here)."""
+    if _applying_extra:
+        return False
+    targets, here = extra_targets(dialog_id)
+    for pid, did in targets:
+        _route({"type": "dialog_extra", "to": pid, "dialog_id": did, "call": call,
+                "kw": {k: _plain(v) for k, v in kwargs.items()}})
+    if targets:
+        network._log("popups: {} for dialog {} sent to player(s) {}".format(call, dialog_id, [t[0] for t in targets]))
+    return not here
+
+
+def _apply_extra(msg):
+    global _applying_extra
+    call, kw = msg.get("call"), dict(msg.get("kw") or {})
+    if call not in EXTRA_CALLS:
+        return
+    _applying_extra = True
+    try:
+        import services
+        svc = services.ui_dialog_service()
+        did = int(msg["dialog_id"])
+        if call.startswith("multi_picker"):
+            from protocolbuffers import Dialog_pb2
+            from google.protobuf import text_format
+            proto = (Dialog_pb2.MultiPickerResponse() if call == "multi_picker_result" else Dialog_pb2.MultiPickerResponseItem())
+            text_format.Merge(kw.get("proto", ""), proto)
+            dialog = svc.get_dialog(did)
+            ok = getattr(dialog, call)(proto) if dialog is not None else None
+        else:
+            ok = getattr(svc, call)(did, **kw)
+        network._log("popups: {} from another player applied to dialog {} -> {}".format(call, did, ok))
+    except Exception as e:
+        network._log("popups: applying {} failed: {}".format(call, e))
+    finally:
+        _applying_extra = False
+
+
+class _RemoteDialog:
+    """Stands in for a forwarded pop-up when the multi-picker commands look it up (get_dialog)."""
+
+    def __init__(self, dialog_id):
+        self.dialog_id = dialog_id
+
+    def _send(self, call, proto):
+        try:
+            from google.protobuf import text_format
+            text = text_format.MessageToString(proto)
+        except Exception:
+            text = str(proto)
+        send_extra(call, self.dialog_id, {"proto": text})
+        return True
+
+    def multi_picker_result(self, proto):
+        return self._send("multi_picker_result", proto)
+
+    def multi_picker_selection_update(self, proto):
+        return self._send("multi_picker_selection_update", proto)
 
 
 def _show_back(msg):
@@ -374,6 +474,41 @@ def install():
             network._log("popups respond hook error: {}".format(e))
         return orig_respond(self, dialog_id, response, *args, **kwargs)
 
+    def _wrap_extra(name):
+        orig = getattr(UiDialogService, name, None)
+        if orig is None:
+            return
+
+        def wrapped(self, dialog_id, *args, **kwargs):
+            try:
+                if args:            # positional (game code): name them like the game's own signature
+                    import inspect
+                    names = [p for p in inspect.signature(orig).parameters][2:]
+                    kwargs = dict(zip(names, args), **kwargs)
+                    args = ()
+                if send_extra(name, dialog_id, kwargs):
+                    return True
+            except Exception as e:
+                network._log("popups {} hook error: {}".format(name, e))
+            return orig(self, dialog_id, *args, **kwargs)
+        setattr(UiDialogService, name, wrapped)
+
+    for _n in ("dialog_pick_result", "dialog_pick_result_family_recipe", "dialog_pick_result_def_ids_and_counts",
+               "dialog_text_input"):
+        _wrap_extra(_n)
+    orig_get = UiDialogService.get_dialog
+
+    def get_dialog(self, dialog_id):
+        d = orig_get(self, dialog_id)
+        if d is None:
+            try:
+                if int(dialog_id) in _shown_remote:
+                    return _RemoteDialog(int(dialog_id))
+            except Exception:
+                pass
+        return d
+
+    UiDialogService.get_dialog = get_dialog
     UiDialogService.dialog_show = dialog_show
     UiDialogService.dialog_respond = dialog_respond
     _installed = True
