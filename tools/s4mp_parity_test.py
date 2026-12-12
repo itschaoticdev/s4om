@@ -673,6 +673,16 @@ def hint_tests():
     check("join hint: anything else keeps the error", net.connect_hint(ValueError("ERR X"), "h") == "Connection failed: ERR X")
 
 
+def relstuck_tests():
+    from multimod import relationship_sync as rs
+    st = {(1, 2, "24099"): (10.0, 1000.0)}
+    check("rel stuck: the same value the game didn't keep is held 10 min", rs.held_stuck(st, (1, 2, "24099"), 10.0, 1500.0))
+    check("rel stuck: after 10 min tried again", not rs.held_stuck(st, (1, 2, "24099"), 10.0, 1000.0 + 601))
+    check("rel stuck: a new value from the host goes in", not rs.held_stuck(st, (1, 2, "24099"), 12.0, 1500.0))
+    check("rel stuck: other pairs / tracks untouched", not rs.held_stuck(st, (2, 1, "24099"), 10.0, 1500.0)
+          and not rs.held_stuck(st, (1, 2, "16650"), 10.0, 1500.0))
+
+
 def clocktell_tests():
     from multimod import clock_sync as cs
     check("clock: speed buttons/keys count as the player's", cs.player_pressed((2, "From Command"), {"immediate": True})
@@ -803,6 +813,7 @@ def main():
     clocktell_tests()
     cont_tests()
     hint_tests()
+    relstuck_tests()
     refusal_tests()
     work_tests()
     picks_tests()

@@ -94,6 +94,17 @@ def rel_plan(local_tracks, local_bits, remote_tracks, remote_bits, tol=1.0):
     return set_t, sorted(rb - lb), sorted(lb - rb)
 
 
+STUCK_HOLD = 600.0
+_stuck = {}     # (a, b, track guid) -> (value that didn't take, when)
+
+
+def held_stuck(stuck, key, value, now, hold=STUCK_HOLD):
+    """Pure (tested): this exact value was set here before and the game didn't keep it - don't set it again
+    for a while. 12-09 log: one pair's track 24099 = 10.0 was set every 6 s for a whole session (69 times)."""
+    s = stuck.get(key)
+    return s is not None and abs(float(s[0]) - float(value)) < 0.01 and now - s[1] < hold
+
+
 def _broadcast_loop():
     """Host only: the host's game is the one truth for relationships (fork 2026-10-26 - both
     games used to send every pair and fight over the score)."""
@@ -161,10 +172,23 @@ def process_message(data):
         lt, lb = _read_relationship(sia, services.sim_info_manager().get(sim_b))
         set_t, add_b, rem_b = rel_plan(lt, lb, data.get("tracks") or {}, data.get("bits") or [])
         stats = services.get_instance_manager(sims4.resources.Types.STATISTIC)
-        for g, v in set_t.items():
+        now = time.time()
+        for g, v in list(set_t.items()):
             tt = stats.get(int(g))
-            if tt is not None:
-                tracker.set_relationship_score(sim_b, float(v), track=tt)
+            key = (sim_a, sim_b, str(g))
+            if tt is None or held_stuck(_stuck, key, v, now):
+                set_t.pop(g, None)
+                continue
+            tracker.set_relationship_score(sim_b, float(v), track=tt)
+            try:
+                got = tracker.get_relationship_score(sim_b, track=tt)
+            except Exception:
+                got = None
+            if got is not None and abs(float(got) - float(v)) >= 1.0:
+                if key not in _stuck:
+                    network._log("relationship_sync: {} -> {} track {} stays {:.1f} here (host {:.1f}); "
+                                 "not set again for {:.0f} min".format(sim_a, sim_b, g, float(got), float(v), STUCK_HOLD / 60))
+                _stuck[key] = (float(v), now)
         bit_mgr = services.get_instance_manager(sims4.resources.Types.RELATIONSHIP_BIT)
         for g in add_b:
             bit = bit_mgr.get(int(g))

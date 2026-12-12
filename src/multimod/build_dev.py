@@ -1573,6 +1573,34 @@ try:
                 for k, v in res.items():
                     network._log("opsdev dupcheck: {} {}".format(k, v))
                 res = None
+            elif what == "relstuck":               # a relationship value the game won't keep is not set again and again
+                import services as _sv
+                from multimod import relationship_sync as _rs
+                sims = list(_sv.active_household().sim_info_gen())
+                a, b = sims[0], sims[1]
+                tr = a.relationship_tracker
+                tracks, bits = _rs._read_relationship(a, b)
+                g = next(iter(tracks)) if tracks else None
+                res = {"pair": (a.first_name, b.first_name), "track": g}
+                if g is not None:
+                    tt = _sv.get_instance_manager(__import__("sims4.resources").resources.Types.STATISTIC).get(int(g))
+                    before = tr.get_relationship_score(b.sim_id, track=tt)
+                    was_host = network._is_host
+                    network._is_host = False
+                    try:
+                        _rs._stuck.pop((a.sim_id, b.sim_id, str(g)), None)
+                        _rs.process_message({"sim_a": a.sim_id, "sim_b": b.sim_id, "tracks": {g: 1000.0}, "bits": list(bits)})
+                        res["after_1"] = tr.get_relationship_score(b.sim_id, track=tt)
+                        res["held"] = (a.sim_id, b.sim_id, str(g)) in _rs._stuck
+                        _rs.process_message({"sim_a": a.sim_id, "sim_b": b.sim_id, "tracks": {g: 1000.0}, "bits": list(bits)})
+                    finally:
+                        network._is_host = was_host
+                        tr.set_relationship_score(b.sim_id, float(before), track=tt)
+                        _rs._stuck.pop((a.sim_id, b.sim_id, str(g)), None)
+                    res["before"] = before
+                    res["restored"] = tr.get_relationship_score(b.sim_id, track=tt)
+                network._log("opsdev relstuck: {}".format(res))
+                res = None
             elif what == "clockcheck":
                 import services as _sv
                 ts = _sv.time_service()
