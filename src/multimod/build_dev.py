@@ -1003,6 +1003,36 @@ try:
                 info["restored"] = _o.read_traits(zid) == before and pick not in _sv.get_zone_modifier_service().get_zone_modifiers(zid)
                 res = info
                 network._log("opsdev traits: {}".format(info))
+            elif what == "milestones":             # a throwaway Sim gets another PC's milestone through sim_state
+                import services as _sv
+                from multimod import sim_state_sync as _s
+                from sims.sim_spawner import SimSpawner, SimCreator
+                from sims.sim_info_types import Age
+                hh = _sv.active_household()
+                infos, _h = SimSpawner.create_sim_infos((SimCreator(age=Age.ADULT),), household=hh, account=hh.account,
+                                                       zone_id=_sv.current_zone_id(), creation_source="s4om test")
+                x = infos[0]
+                info = {}
+                try:
+                    tr = x.developmental_milestone_tracker
+                    st = _s.read_state(x)
+                    mgr = _s._manager("DEVELOPMENTAL_MILESTONE")
+                    pick = next((m for m in mgr.types.values() if tr is not None and not m.repeatable
+                                 and tr.is_milestone_valid_for_sim(m) and not tr.is_milestone_unlocked(m)), None)
+                    info.update(tracker=tr is not None, before=st.get("ms"), pick=str(pick))
+                    if pick is not None:
+                        _s.process_message(dict(st, ms=list(st.get("ms") or []) + [int(pick.guid64)],
+                                                type="sim_state", sim_id=int(x.id)))
+                        info["unlocked"] = tr.is_milestone_unlocked(pick)
+                        info["after"] = _s.read_milestones(x)
+                        info["again"] = _s.plan(_s.read_state(x), dict(st, ms=info["after"]))["milestones"]
+                finally:
+                    try:
+                        x.remove_permanently()
+                    except Exception as e:
+                        info["cleanup"] = repr(e)
+                res = info
+                network._log("opsdev milestones: {}".format(info))
             elif what == "savecheck2":
                 import os as _os
                 path, before = _st.get("savecheck", (None, 0))

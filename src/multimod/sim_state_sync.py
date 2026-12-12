@@ -100,8 +100,29 @@ def read_state(si):
     except Exception:
         asp = None
     return {"traits": sorted(traits), "careers": sorted(careers), "tracks": tracks, "asp": asp, "sat": sat, "stats": stats, "motives": motives,
-            "buffs": sorted(buffs), "age": age,
+            "buffs": sorted(buffs), "age": age, "ms": read_milestones(si),
             "at_work": sorted(at_work)}
+
+
+def read_milestones(si):
+    """12-11 (S4MP developmental_milestones parity): milestones this Sim has done (first steps, first
+    kiss, got married...). They unlock from events on the PC that ran them, so other PCs' panels
+    stayed empty. Repeatable ones are left out (they restart by themselves). None = no tracker."""
+    try:
+        tr = si.developmental_milestone_tracker
+        if tr is None:
+            return None
+        return sorted(int(m.guid64) for m in tr.get_all_completed_milestones() if not getattr(m, "repeatable", False))
+    except Exception:
+        return None
+
+
+def plan_milestones(local, remote):
+    """Pure (tested): milestones to unlock here. Only ever adds - a milestone is never taken back."""
+    r, l = remote.get("ms"), local.get("ms")
+    if not isinstance(r, list) or not isinstance(l, list):
+        return []
+    return sorted(set(int(x) for x in r) - set(int(x) for x in l))
 
 
 def tick(now=None):
@@ -186,6 +207,7 @@ def plan(local, remote):
            "join": sorted((g, l) for g, l in rc.items() if g not in lc),
            "quit": sorted(g for g in lc if g not in rc),
            "tracks": plan_tracks(local, remote),
+           "milestones": plan_milestones(local, remote),
            "aspiration": int(remote["asp"]) if isinstance(remote.get("asp"), int) and remote["asp"]
            and remote["asp"] != local.get("asp") else 0,
            "level": sorted((g, rc[g] - lc[g]) for g in rc if g in lc and rc[g] != lc[g]
@@ -367,8 +389,23 @@ def process_message(data):
             if track is not None:
                 si.primary_aspiration = track
 
+    def do_milestones():
+        if p.get("milestones"):
+            tr = si.developmental_milestone_tracker
+            mgr = _manager("DEVELOPMENTAL_MILESTONE")
+            from developmental_milestones.developmental_milestone_tracker import MilestoneTelemetryContext
+            ctx = MilestoneTelemetryContext.NONE
+            for g in p["milestones"]:
+                m = mgr.get(int(g))
+                if m is None or tr is None or not tr.is_milestone_valid_for_sim(m) or tr.is_milestone_unlocked(m):
+                    continue        # an earlier age's milestone (archived) can't be unlocked now - harmless
+                tr.recursively_unlock_prerequisites(m, telemetry_context=ctx)
+                if not tr.is_milestone_active(m):
+                    tr.activate_milestone(m, telemetry_context=ctx)
+                tr.unlock_milestone(m, telemetry_context=ctx)
+
     try:
-        for name, fn in (("age", do_age), ("aspiration", do_aspiration), ("traits", do_traits), ("careers", do_careers),
+        for name, fn in (("age", do_age), ("aspiration", do_aspiration), ("milestones", do_milestones), ("traits", do_traits), ("careers", do_careers),
                          ("reward points", do_sat), ("skills/needs", do_stats), ("moodlets", do_buffs)):
             step(name, fn)
         changed = [k for k, v in p.items() if v]

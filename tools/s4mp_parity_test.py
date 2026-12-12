@@ -378,6 +378,16 @@ def traits_tests():
     check("lot traits: waits for the lot to load", "lot_traits" in nw.ZONE_EVENT_TYPES)
 
 
+def milestone_tests():
+    from multimod import sim_state_sync as ss
+    check("milestones: the other player's new ones unlock here", ss.plan_milestones({"ms": [1]}, {"ms": [1, 2, 3]}) == [2, 3])
+    check("milestones: never taken back", ss.plan_milestones({"ms": [1, 2]}, {"ms": [1]}) == [])
+    check("milestones: old peer (no list) or no tracker -> nothing", ss.plan_milestones({"ms": [1]}, {}) == []
+          and ss.plan_milestones({"ms": None}, {"ms": [5]}) == [])
+    base = {"traits": [], "careers": []}
+    check("milestones: part of the plan", ss.plan(dict(base, ms=[]), dict(base, ms=[7]))["milestones"] == [7])
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -393,6 +403,7 @@ def main():
     career_tests()
     birth_tests()
     traits_tests()
+    milestone_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 
