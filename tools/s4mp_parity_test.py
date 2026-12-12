@@ -670,6 +670,24 @@ def hint_tests():
     r = OSError(10061, "refused"); r.winerror = 10061
     check("join hint: refused -> nothing hosting there yet", "nothing is hosting" in net.connect_hint(r, "h"))
     check("join hint: bad address", "check the address" in net.connect_hint(_s.gaierror(11001, "getaddrinfo failed"), "nope"))
+    check("join hint: home-network address explained",
+          "home-network address" in net.connect_hint(_s.timeout("timed out"), "192.168.1.158"))
+    check("join hint: public address keeps the generic text",
+          "didn't answer" in net.connect_hint(_s.timeout("timed out"), "26.1.2.3"))
+    _to = OSError(10060, "timed out"); _to.winerror = 10060
+    _rf = OSError(10061, "refused"); _rf.winerror = 10061
+    check("stop dialling: never-reached host stops after the limit",
+          net.should_stop_dialling(_to, False, net.UNREACHED_MAX_TRIES))
+    check("stop dialling: keeps trying below the limit",
+          not net.should_stop_dialling(_to, False, net.UNREACHED_MAX_TRIES - 1))
+    check("stop dialling: a host we played with keeps the full retry loop",
+          not net.should_stop_dialling(_to, True, 99))
+    check("stop dialling: refused (not hosting yet) keeps trying",
+          not net.should_stop_dialling(_rf, False, 99))
+    check("stop dialling: bad name stops",
+          net.should_stop_dialling(_s.gaierror(11001, "getaddrinfo failed"), False, net.UNREACHED_MAX_TRIES))
+    check("stop dialling: relay refusal never stops it",
+          not net.should_stop_dialling(ValueError("ERR AUTH"), False, 99))
     check("join hint: anything else keeps the error", net.connect_hint(ValueError("ERR X"), "h") == "Connection failed: ERR X")
 
 

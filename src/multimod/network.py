@@ -227,6 +227,10 @@ def _member_name(player_id):
 # to _handle_client exactly like a LAN accept, so the game protocol is unchanged.
 RELAY_DEFAULT_PORT = 7656
 _relay_join = None   # (relay_host, relay_port, token, room_code) while joining via relay
+_dial_host = None      # 12-12: the address _client_thread is dialling (direct joins)
+_reached_hosts = set() # direct hosts that welcomed us at least once this game run
+_unreached_fails = {}  # host -> failed dials before it ever answered
+UNREACHED_MAX_TRIES = 5
 _relay_stop = False
 
 
@@ -2233,6 +2237,9 @@ def _recv_loop(sock, is_client=False, player_id=None):
                                 if _h_nonce and _my_nonce:
                                     _hmac_keys[_pid] = _derive_hmac_key(client_key_password(msg), _my_nonce, _h_nonce)
                                     _my_player_id = _pid
+                                if _dial_host:
+                                    _reached_hosts.add(_dial_host)
+                                    _unreached_fails.pop(_dial_host, None)
                             except Exception as e:
                                 _log("early welcome key derive error: {}".format(e))
                             _flush_held(sock)
@@ -2474,6 +2481,10 @@ def connect_hint(err, host):
     s = str(err)
     code = getattr(err, "winerror", None) or getattr(err, "errno", None)
     if code == 10060 or isinstance(err, socket.timeout) or "timed out" in s.lower():
+        if lan_connect_timeout(host) and not str(host).startswith("127."):
+            # 12-12: FedUpWizardPC dialled 192.168.1.158 from another country 20 times
+            return ("Couldn't reach {}: that is a home-network address - it only works on the same router or "
+                    "VPN as the host. Over the internet, join with the host's room code instead.".format(host))
         return ("Couldn't reach {}: that PC didn't answer. Over the internet, join with the room code instead "
                 "of an IP. On the same network or a VPN: is the host hosting, and does Windows Firewall allow "
                 "The Sims 4 on their PC?".format(host))
@@ -2484,8 +2495,23 @@ def connect_hint(err, host):
     return "Connection failed: {}".format(err)
 
 
+def should_stop_dialling(err, ever_reached, fails):
+    """Pure (tested): give up on a direct host that has never answered. 12-10 FedUpWizardPC joined
+    192.168.1.158 (the host's home-network address) from another country: 20 retries over ~15 min,
+    each one timing out. A host we were in a game with keeps the full retry loop (a dropped line
+    comes back); one that never answered is a wrong address or a firewall, and retrying won't fix it.
+    Refused (10061) is not counted: that PC answered, the host just hasn't started hosting yet."""
+    if ever_reached:
+        return False
+    s = str(err)
+    code = getattr(err, "winerror", None) or getattr(err, "errno", None)
+    unreachable = (code in (10060, 10065, 10051, 11001, 11004) or isinstance(err, socket.timeout)
+                   or "timed out" in s.lower() or "getaddrinfo" in s)
+    return bool(unreachable) and fails >= UNREACHED_MAX_TRIES
+
+
 def _client_thread(host, port=DEFAULT_PORT):
-    global _client_socket, _my_player_id, _client_connecting
+    global _client_socket, _my_player_id, _client_connecting, _dial_host, _want_session
     # v9.20.4: 防双连接——mp_join 与 auto-apply 可能同时触发两个连接线程,
     # 后启动的覆盖 _client_socket → 主机端同 IP 双连接 → 旧连接 10053 断开
     # → 客机指向已断连接 → 误判断线。已有连接线程在跑则跳过。
@@ -2510,6 +2536,7 @@ def _client_thread(host, port=DEFAULT_PORT):
             sock.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 10000, 3000))
         except Exception:
             pass
+        _dial_host = None if (_relay_join is not None and host == _relay_join[3]) else host
         if _relay_join is not None and host == _relay_join[3]:
             # fork: joining by room code through the S4OM relay
             sock.close()
@@ -2585,6 +2612,15 @@ def _client_thread(host, port=DEFAULT_PORT):
         # the raw "Connection failed: ERR AUTH" next to it told the player nothing.
         if not any(str(e).startswith(k) for k in RELAY_ERRORS):
             _notify(connect_hint(e, host))
+        if _dial_host == host:
+            _unreached_fails[host] = _unreached_fails.get(host, 0) + 1
+            if should_stop_dialling(e, host in _reached_hosts, _unreached_fails[host]):
+                _want_session = False
+                _log("connect: {} never answered ({} tries) - stopped retrying".format(
+                    host, _unreached_fails[host]))
+                _notify("S4OM stopped trying {} - it never answered. Check the address with the host, "
+                        "or join with their room code, then join again from the S4OM launcher.".format(host))
+                return
         # 记录已知主机 IP（重连调度需要）
         try:
             from multimod import lobby
@@ -2720,6 +2756,7 @@ def mp_join(host=None, port=None, _connection=None):
         output('Usage: mp_join <host IP> [port]')
         return
     host, port = split_host_port(host, port, DEFAULT_PORT)
+    _unreached_fails.pop(host, None)
     # fork 2026-11-27: typed again while already in that game (a player's log: 19 times in one
     # evening) it opened a second connection - new key, the host dropped the old one as a
     # duplicate and the joiner went through a full reconnect each time. Stay connected instead.
