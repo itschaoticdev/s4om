@@ -1473,6 +1473,36 @@ try:
                 res = {"dialog": _dr.plain_dialog(_D.UiDialogMessage()), "mapview": _dr.plain_dialog(_U.ShowMapView()),
                        "plex": _dr.plain_dialog(_U.ShowPlexView()), "respond": callable(getattr(_MV, "respond", None))}
                 network._log("opsdev plainpop: {}".format(res))
+            elif what == "owner":                  # who a pop-up about an object goes to (drag-to-sell, inventory)
+                import services as _sv
+                from multimod import dialog_router as _dr
+                me = _sv.client_manager().get_first_client().active_sim
+                D = type("D", (), {})
+                def _own(o):
+                    d = D(); d.owner = o
+                    return _dr.owner_sim_id(d)
+                res = {"sim": _own(me) == me.sim_id, "none": _own(None)}
+                lot_obj = next((o for o in _sv.object_manager().get_all()
+                                if getattr(o, "live_drag_component", None) is not None and not getattr(o, "is_sim", False)
+                                and o.inventoryitem_component is not None and not o.is_in_inventory()), None)
+                if lot_obj is not None:
+                    comp = lot_obj.live_drag_component
+                    res["obj"] = str(lot_obj)[:60]
+                    res["idle_by_id"] = _own(lot_obj) == lot_obj.id
+                    from server.live_drag_tuning import LiveDragState as _LDS
+                    old_state = comp._live_drag_state
+                    try:
+                        comp._live_drag_state = _LDS.LIVE_DRAGGING
+                        res["dragging_here"] = _own(lot_obj) is None
+                    finally:
+                        comp._live_drag_state = old_state
+                inv = me.inventory_component
+                item = next(iter(inv), None) if inv is not None else None
+                if item is not None:
+                    res["inv_item"] = str(item)[:60]
+                    res["inv_is_sims"] = _own(item) == me.sim_id
+                    res["inv_owner"] = str(getattr(item.inventoryitem_component.get_inventory(), "owner", None))[:60]
+                network._log("opsdev owner: {}".format(res))
             elif what == "cook":                   # mirrored cook start with a recipe that needs ingredients
                 import services as _sv
                 from multimod import interaction_sync as _is

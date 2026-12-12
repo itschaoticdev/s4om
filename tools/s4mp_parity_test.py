@@ -595,6 +595,38 @@ def plainpop_tests():
           dr.plain_dialog(ShowMapView()) is False and dr.plain_dialog(ShowPlexView()) is False)
 
 
+def owner_tests():
+    from multimod import dialog_router as dr
+    NS = type("NS", (), {})
+
+    def mk(**kw):
+        o = NS()
+        for k, v in kw.items():
+            setattr(o, k, v)
+        return o
+
+    def dlg(owner):
+        return mk(owner=owner)
+
+    Dragging = type("LiveDragState", (), {"name": "LIVE_DRAGGING"})
+    NotDragging = type("LiveDragState", (), {"name": "NOT_LIVE_DRAGGING"})
+    sim = mk(sim_id=111, id=999, is_sim=True)
+    check("owner: a Sim's pop-up is about that Sim", dr.owner_sim_id(dlg(sim)) == 111)
+    check("owner: no owner = world pop-up", dr.owner_sim_id(dlg(None)) is None)
+    dragged = mk(id=500, live_drag_component=mk(live_drag_state=Dragging()))
+    check("owner: an item being dragged (Sell this?) stays with this player", dr.owner_sim_id(dlg(dragged)) is None)
+    idle = mk(id=501, live_drag_component=mk(live_drag_state=NotDragging()), inventoryitem_component=None)
+    check("owner: other objects still go by their id (host)", dr.owner_sim_id(dlg(idle)) == 501)
+    inv = mk(owner=sim)
+    held = mk(id=502, live_drag_component=None, inventoryitem_component=mk(get_inventory=lambda: inv))
+    check("owner: an item in a Sim's inventory is that Sim's", dr.owner_sim_id(dlg(held)) == 111)
+    lotinv = mk(owner=mk(id=7, is_sim=False))
+    fridge_item = mk(id=503, inventoryitem_component=mk(get_inventory=lambda: lotinv))
+    check("owner: an item in a fridge goes by its own id", dr.owner_sim_id(dlg(fridge_item)) == 503)
+    bad = mk(id=504, live_drag_component=mk(), inventoryitem_component=mk(get_inventory=lambda: 1 / 0))
+    check("owner: broken components don't throw", dr.owner_sim_id(dlg(bad)) == 504)
+
+
 def work_tests():
     from multimod import sim_state_sync as ss
     tr = {}
@@ -677,6 +709,7 @@ def main():
     slot_tests()
     fold_tests()
     plainpop_tests()
+    owner_tests()
     work_tests()
     picks_tests()
     syncstart_tests()

@@ -84,13 +84,52 @@ def _my_active_sim():
 
 
 def owner_sim_id(dialog):
-    """The Sim a pop-up is about, or None (household/world pop-ups)."""
+    """The Sim a pop-up is about, or None (household/world pop-ups, and things this player has in hand).
+    12-11 (player 4a009d11): any object's id was taken for a Sim's, so a joiner dragging an item to sell
+    got its "Sell this?" box on the host's screen (3 in a row, 2 answered after the item was gone -
+    'cancel_live_dragging' on None). An item being dragged is this player's question; an item in a Sim's
+    inventory is that Sim's; any other object stays with the host as before."""
     try:
         owner = dialog.owner
-        sid = getattr(owner, "sim_id", None) or getattr(owner, "id", None)
-        return int(sid) if sid else None
+        sid = getattr(owner, "sim_id", None)
+        if sid:
+            return int(sid)
+        if owner is None:
+            return None
+        if being_dragged(owner):
+            return None
+        holder = inventory_sim(owner)
+        if holder:
+            return int(holder)
+        oid = getattr(owner, "id", None)
+        return int(oid) if oid else None
     except Exception:
         return None
+
+
+def being_dragged(obj):
+    """Pure-ish (tested): the object is in someone's live drag (hand cursor) right now."""
+    try:
+        comp = getattr(obj, "live_drag_component", None)
+        if comp is None:
+            return False
+        state = getattr(comp, "live_drag_state", None)
+        return state is not None and getattr(state, "name", str(state)) != "NOT_LIVE_DRAGGING"
+    except Exception:
+        return False
+
+
+def inventory_sim(obj):
+    """Pure-ish (tested): the sim_id of the Sim whose inventory holds obj, else None."""
+    try:
+        comp = getattr(obj, "inventoryitem_component", None)
+        inv = comp.get_inventory() if comp is not None else None
+        holder = getattr(inv, "owner", None)
+        if holder is not None and getattr(holder, "is_sim", False):
+            return getattr(holder, "sim_id", None)
+    except Exception:
+        pass
+    return None
 
 
 def route_target(sim_id, me, my_active, allowed_pids=None):
