@@ -585,6 +585,16 @@ def fold_tests():
           and nw.fold_line("x failed: 2", 241, st) == "x failed: 2")
 
 
+def plainpop_tests():
+    from multimod import dialog_router as dr
+    UiDialogMessage = type("UiDialogMessage", (), {})
+    ShowMapView = type("ShowMapView", (), {})
+    ShowPlexView = type("ShowPlexView", (), {})
+    check("popups: normal dialogs are forwarded", dr.plain_dialog(UiDialogMessage()) is True)
+    check("popups: travel map / plex view are not (own game shows them)",
+          dr.plain_dialog(ShowMapView()) is False and dr.plain_dialog(ShowPlexView()) is False)
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -615,6 +625,7 @@ def main():
     twin_tests()
     slot_tests()
     fold_tests()
+    plainpop_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

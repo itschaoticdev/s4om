@@ -344,7 +344,7 @@ def part_a():
     dr._owners.clear()
     dr.note_owner(222, 2)
 
-    class Msg:
+    class UiDialogMessage:      # the name dialog_router.plain_dialog checks
         def SerializeToString(self):
             return b"PROTO"
 
@@ -356,7 +356,7 @@ def part_a():
             return True
 
         def build_msg(self, **kw):
-            return Msg()
+            return UiDialogMessage()
     svc = types.SimpleNamespace(_active_dialogs={})
     check("popups: dialog about p2's Sim not shown on host", dr.maybe_forward(svc, Dialog(), {}))
     check("popups: still answerable on host", 4321 in svc._active_dialogs)
@@ -377,7 +377,7 @@ def part_a():
     check("popups: answering a forwarded pop-up sends it back", dr.on_respond(7, 2) and out[-1][1]["to"] == 1
           and out[-1][1]["dialog_id"] == 55 and out[-1][1]["response"] == 2)
     # 12-06 (0.7.6.2): an incomplete pop-up message poisoned the joiner's send queue
-    class Bad(Msg):
+    class Bad(UiDialogMessage):
         def IsInitialized(self):
             return False
 

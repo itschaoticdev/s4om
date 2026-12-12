@@ -1406,6 +1406,13 @@ try:
                     network._is_host, network._client_socket = old
                 res = info
                 network._log("opsdev slots: {}".format(info))
+            elif what == "plainpop":               # which dialog messages can be forwarded
+                from multimod import dialog_router as _dr
+                from protocolbuffers import Dialog_pb2 as _D, UI_pb2 as _U
+                from ui.ui_dialog_picker import UiMapViewPicker as _MV
+                res = {"dialog": _dr.plain_dialog(_D.UiDialogMessage()), "mapview": _dr.plain_dialog(_U.ShowMapView()),
+                       "plex": _dr.plain_dialog(_U.ShowPlexView()), "respond": callable(getattr(_MV, "respond", None))}
+                network._log("opsdev plainpop: {}".format(res))
             elif what == "cook":                   # mirrored cook start with a recipe that needs ingredients
                 import services as _sv
                 from multimod import interaction_sync as _is

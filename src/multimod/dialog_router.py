@@ -208,6 +208,14 @@ def incomplete(proto):
         return ["check failed: {}".format(e)]
 
 
+def plain_dialog(msg):
+    """Pure (tested). Only a UiDialogMessage can be forwarded. 12-11 (players 250e5325 + 3ec79181): the
+    travel map (UiMapViewPicker) builds a UI_pb2.ShowMapView and the game sends it as MSG_SHOW_MAP_VIEW;
+    forwarded as a normal pop-up, the other game failed "Unable to merge from string" and nobody could
+    answer it. Plex pickers do the same (ShowPlexView)."""
+    return any(k.__name__ == "UiDialogMessage" for k in type(msg).__mro__)
+
+
 def _fingerprint(msg_proto):
     try:
         return bytes(msg_proto.text.SerializeToString()) + bytes(msg_proto.title.SerializeToString())
@@ -228,6 +236,17 @@ def maybe_forward(service, dialog, kwargs, show_here=None):
         if not dialog.has_responses():
             return False
         msg = dialog.build_msg(**kwargs)
+        if not plain_dialog(msg):
+            # The map / plex view: the owner's game runs the same interaction and shows its own map.
+            # This copy is closed here (the mirrored interaction just ends) instead of being sent.
+            network._log("popups: {} ({}) about sim of player {}: their own game shows it - closed here".format(
+                type(dialog).__name__, type(msg).__name__, pid))
+            try:
+                from ui.ui_dialog import ButtonType
+                dialog.respond(ButtonType.DIALOG_RESPONSE_CANCEL)
+            except Exception as e:
+                network._log("popups: closing {} failed: {}".format(type(dialog).__name__, e))
+            return True
         missing = incomplete(msg)
         if missing:
             network._log("popups: dialog {} ({}) is incomplete ({}): shown here, not sent".format(
@@ -259,7 +278,10 @@ def _show_forwarded(msg):
         proto = Dialog_pb2.UiDialogMessage()
         proto.ParseFromString(base64.b64decode(msg["proto"]))
     except Exception as e:
-        network._log("popups: can't read forwarded dialog: {}".format(e))
+        # sent back so the owner's game still shows it (older senders forwarded the travel map, see plain_dialog)
+        network._log("popups: can't read forwarded dialog {} from player {}: {} - sent back".format(
+            msg.get("dialog_id"), msg.get("origin"), e))
+        _route({"type": "dialog_back", "to": int(msg.get("origin", 0)), "dialog_id": int(msg.get("dialog_id", 0))})
         return
     origin = (int(msg.get("origin", 0)), int(msg.get("dialog_id", 0)))
     fp = _fingerprint(proto)
