@@ -1078,6 +1078,48 @@ try:
                 res = {"installed": ok, "joiner_enabled": joiner[0], "joiner_skipped": _t._life_blocked[0] - b0[0],
                        "host_enabled": sps.story_progression_enabled}
                 network._log("opsdev life: {}".format(res))
+            elif what == "hhinv":                  # probe: household inventory ids / data / copy keeps the id?
+                import services as _sv
+                import build_buy as _bb
+                hh = _sv.active_household()
+                ids = list(_bb.get_object_ids_in_household_inventory(hh.id) or [])
+                info = {"n": len(ids), "ids": ids[:5]}
+                if ids:
+                    oid = ids[0]
+                    d = _bb.get_object_data_from_household_inventory(oid, hh.id)
+                    info["data"] = [d.object_id, d.guid, len(d.SerializeToString())] if d is not None else None
+                    if d is not None and arg == "cycle":
+                        r = _bb.remove_object_from_household_inventory(oid, hh, update_funds=False)
+                        info["removed"] = [r, _bb.object_exists_in_household_inventory(oid, hh.id)]
+                        c = _bb.copy_objectdata_to_household_inventory(d, hh)
+                        ids2 = list(_bb.get_object_ids_in_household_inventory(hh.id) or [])
+                        info["copied"] = [c, _bb.object_exists_in_household_inventory(oid, hh.id), len(ids2),
+                                          [i for i in ids2 if i not in ids]]
+                res = info
+                network._log("opsdev hhinv: {}".format(info))
+            elif what == "famrx":                  # family_inv receiver: another PC's add + remove of a real inventory object
+                import base64 as _b64
+                import services as _sv
+                import build_buy as _bb
+                from multimod import family_inv as _f
+                hh = _sv.active_household()
+                ids = sorted(_f._ids(hh))
+                oid = ids[0]
+                b64 = _b64.b64encode(_bb.get_object_data_from_household_inventory(oid, hh.id).SerializeToString()).decode()
+                _bb.remove_object_from_household_inventory(oid, hh, update_funds=False)
+                info = {"gone_first": oid not in _f._ids(hh)}
+                _f.on_msg({"hh": int(hh.id), "add": {str(oid): b64}, "del": []}, 1)
+                info["added"] = oid in _f._ids(hh)
+                _f.on_msg({"hh": int(hh.id), "add": {str(oid): b64}, "del": []}, 1)
+                info["twice_count"] = len(_f._ids(hh)) == len(ids)
+                _f.on_msg({"hh": int(hh.id), "add": {}, "del": [oid]}, 1)
+                info["removed"] = oid not in _f._ids(hh)
+                _f.on_msg({"hh": 1, "add": {str(oid): b64}, "del": []}, 1)
+                info["other_hh_ignored"] = oid not in _f._ids(hh)
+                _f.on_msg({"hh": int(hh.id), "add": {str(oid): b64}, "del": []}, 1)
+                info["restored"] = sorted(_f._ids(hh)) == ids
+                res = info
+                network._log("opsdev famrx: {}".format(info))
             elif what == "milestones":             # a throwaway Sim gets another PC's milestone through sim_state
                 import services as _sv
                 from multimod import sim_state_sync as _s

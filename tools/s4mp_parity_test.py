@@ -459,6 +459,17 @@ def life_tests():
                 sys.modules[k] = v
 
 
+def family_inv_tests():
+    from multimod import family_inv as fi
+    from multimod import network as nw
+    check("family inventory: first look sends nothing", fi.diff(None, {1, 2}) == ([], []))
+    check("family inventory: added + removed ids", fi.diff({1, 2}, {2, 3}) == ([3], [1]))
+    check("family inventory: receiver copies only what it lacks, removes only what it has",
+          fi.plan_apply({1, 2}, [2, 5], [1, 9]) == ([5], [1]))
+    check("family inventory: any player's change reaches everyone, after the lot loads",
+          "family_inv" in nw.PEER_RELAY_TYPES and "family_inv" in nw.ZONE_EVENT_TYPES)
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -478,6 +489,7 @@ def main():
     unlock_tests()
     preg_tests()
     life_tests()
+    family_inv_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

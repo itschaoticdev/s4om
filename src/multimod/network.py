@@ -121,7 +121,7 @@ ZONE_STREAM_TYPES = frozenset(("sim_pos", "sim_state", "mood", "activity", "inte
                                "money_sync", "stats_sync", "state_check"))
 ZONE_EVENT_TYPES = frozenset(("object_state", "sim_look", "inventory", "relationship", "world_state",
                               "event_start", "event_end", "object_pos", "object_new", "object_del", "object_look", "npc_data",
-                              "build_op", "lot_dust", "lot_traits", "club_state", "cmd_mirror"))
+                              "build_op", "lot_dust", "lot_traits", "club_state", "cmd_mirror", "family_inv"))
 MAX_LOT_HELD = 3000
 _lot_held = []             # (msg, sender_pid) waiting for the lot
 _lot_held_stats = [0, 0]   # held, skipped - this loading
@@ -154,7 +154,7 @@ HOST_ONLY_TYPES = frozenset([
 PEER_RELAY_TYPES = frozenset([
     "sim_pos", "mood", "interaction", "inventory", "relationship", "object_pos",
     "stats_sync", "money_sync", "object_new", "object_del", "object_look", "sim_state", "event_start", "event_end", "sim_look", "object_state", "activity",
-    "build_lock", "player_left_lot", "build_op", "build_op_fail", "lot_dust", "lot_traits", "cmd_mirror", "sim_born", "sim_died",
+    "build_lock", "player_left_lot", "build_op", "build_op_fail", "lot_dust", "lot_traits", "cmd_mirror", "sim_born", "sim_died", "family_inv",
 ])
 
 # v9.12: 协议版本协商（研究: MCP handshake / QUIC RFC 9368 兼容协商）
@@ -867,6 +867,12 @@ def _process_incoming():
                         (cheat_guard.on_rules if mtype == "cheat_rules" else cheat_guard.on_answer)(data)
                 except Exception as e:
                     _log("cheat_guard err: {}".format(e))
+            elif mtype == "family_inv":
+                try:
+                    from multimod import family_inv
+                    family_inv.on_msg(data, sender_pid)
+                except Exception as e:
+                    _log("family_inv err: {}".format(e))
             elif mtype in ("sim_born", "born_fail", "sim_died"):
                 # 12-11: live births / adoptions / deaths - from the Sim's own player (birth_sync.py)
                 try:
@@ -1340,6 +1346,11 @@ def _desync_tick():
         birth_sync.tick()
     except Exception as e:
         _log("birth_sync tick error: {}".format(e))
+    try:
+        from multimod import family_inv
+        family_inv.tick()
+    except Exception as e:
+        _log("family_inv tick error: {}".format(e))
     try:
         from multimod import cheat_guard
         cheat_guard.tick()
