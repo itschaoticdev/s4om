@@ -63,8 +63,8 @@ def read_state(si):
                 tracks[str(int(c.guid64))] = [int(c.current_track_tuning.guid64), int(c.level), int(c.user_level)]
             except Exception:
                 pass
-            if c.currently_at_work:
-                at_work.append(int(c.guid64))
+            if c.currently_at_work or getattr(c, "_rabbit_hole_id", None):   # 12-11: in the work rabbit
+                at_work.append(int(c.guid64))                                  # hole counts (see work_retry)
     except Exception:
         pass
     try:
@@ -131,6 +131,26 @@ def read_unlocks(si):
                       for u in tr._unlocks)
     except Exception:
         return None
+
+
+WORK_TRIES = 3
+WORK_PAUSE = 600.0
+_work_tries = {}   # (sim id, "go"/"back", career guid) -> [tries, first try]
+
+
+def work_retry(tries, key, now, limit=WORK_TRIES, pause=WORK_PAUSE):
+    """Pure (tested). 12-11 live logs: "synced back_from_work" 207 times for one Sim (and go_to_work 208
+    for another) - every update, all session: this PC's career never changed (no rabbit hole to take
+    them out of / the game refused one), so the plan asked again 4 s later. A go/back that keeps not
+    taking is tried `limit` times, then left alone for `pause` seconds. True = try now."""
+    t = tries.get(key)
+    if t is None or now - t[1] > pause:
+        tries[key] = [1, now]
+        return True
+    if t[0] >= limit:
+        return False
+    t[0] += 1
+    return True
 
 
 PREG_STEP = 5.0    # progress sent in steps (it creeps up every second)
@@ -479,14 +499,26 @@ def process_message(data):
             c = si.career_tracker.careers.get(g)
             if c is not None:
                 (c.promote(levels_to_promote=diff) if diff > 0 else c.demote(levels_to_demote=-diff))
+        now = time.time()
         for g in p["go_to_work"]:          # their Sim left for work -> leaves here too
             c = si.career_tracker.careers.get(g)
-            if c is not None:
-                c.put_sim_in_career_rabbit_hole()
+            if c is not None and work_retry(_work_tries, (si.id, "go", g), now):
+                if not c.put_sim_in_career_rabbit_hole() and not c.currently_at_work:
+                    c.attend_work(start_tones=False)    # no rabbit hole here: at work all the same
         for g in p["back_from_work"]:      # ...and comes home when they do
             c = si.career_tracker.careers.get(g)
-            if c is not None:
-                c.remove_sim_from_career_rabbit_hole(suppress_error=True)
+            if c is not None and work_retry(_work_tries, (si.id, "back", g), now):
+                if getattr(c, "_rabbit_hole_id", None):
+                    c.remove_sim_from_career_rabbit_hole(suppress_error=True)
+                if c.currently_at_work or getattr(c, "_rabbit_hole_id", None):
+                    # box 12-11: for a Sim off this lot the rabbit hole goes but the career still says "at
+                    # work" - end the work day the way the game does at its end (no pay: the owner's game
+                    # pays, money comes from there)
+                    try:
+                        c.end_tones_and_get_hours_worked()
+                    except Exception:
+                        pass
+                    c.end_career_session()
 
     def do_sat():
         if p["sat_delta"]:

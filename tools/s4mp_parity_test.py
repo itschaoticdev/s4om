@@ -595,6 +595,17 @@ def plainpop_tests():
           dr.plain_dialog(ShowMapView()) is False and dr.plain_dialog(ShowPlexView()) is False)
 
 
+def work_tests():
+    from multimod import sim_state_sync as ss
+    tr = {}
+    k = (1, "back", 7)
+    got = [ss.work_retry(tr, k, 100 + i * 4) for i in range(10)]
+    check("work: a go/back that doesn't take is tried 3 times, then left", got == [True] * 3 + [False] * 7)
+    check("work: tried again after the pause", ss.work_retry(tr, k, 100 + 601) is True)
+    check("work: other Sims/careers separate", ss.work_retry(tr, (2, "back", 7), 110) is True
+          and ss.work_retry(tr, (1, "go", 7), 110) is True)
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -626,6 +637,7 @@ def main():
     slot_tests()
     fold_tests()
     plainpop_tests()
+    work_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

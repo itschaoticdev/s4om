@@ -1613,6 +1613,50 @@ try:
                         info["cleanup"] = repr(e)
                 res = info
                 network._log("opsdev sick: {}".format(info))
+            elif what == "work":                   # off-lot Sim follows another PC's go-to-work / back-home, no loop
+                import services as _sv
+                from multimod import sim_state_sync as _s
+                from sims.sim_spawner import SimSpawner, SimCreator
+                from sims.sim_info_types import Age
+                hh = _sv.active_household()
+                infos, _h = SimSpawner.create_sim_infos((SimCreator(age=Age.ADULT),), household=hh, account=hh.account,
+                                                       zone_id=_sv.current_zone_id(), creation_source="s4om test")
+                x = infos[0]
+                info = {}
+                try:
+                    cm = _s._manager("CAREER")
+                    ct = next((c for c in cm.types.values() if "adult_" in c.__name__.lower() and "career_adult" in c.__name__.lower()
+                               and "freelance" not in c.__name__.lower() and "parttime" not in c.__name__.lower()
+                               and "npc" not in c.__name__.lower() and (not arg or arg.lower() in c.__name__.lower())), None)
+                    x.career_tracker.add_career(ct(x), show_confirmation_dialog=False, user_level_override=1,
+                                                give_skipped_rewards=False, show_join_msg=False, show_icon_override_picker=False)
+                    g = int(ct.guid64)
+                    c = x.career_tracker.careers.get(g)
+                    st = _s.read_state(x)
+                    info.update(career=ct.__name__, before=st.get("at_work"))
+                    _s._work_tries.clear()
+                    _s.process_message(dict(st, at_work=[g], type="sim_state", sim_id=int(x.id)))
+                    info["go"] = [_s.read_state(x).get("at_work"), bool(c.currently_at_work), getattr(c, "_rabbit_hole_id", None) is not None]
+                    st2 = _s.read_state(x)
+                    _s.process_message(dict(st2, at_work=[], type="sim_state", sim_id=int(x.id)))
+                    info["back"] = [_s.read_state(x).get("at_work"), bool(c.currently_at_work)]
+                    # a "back" that can't take (forced at work again) stops after WORK_TRIES
+                    c._at_work = True
+                    n = 0
+                    for i in range(6):
+                        c._at_work = True
+                        before = len(_s._work_tries)
+                        _s.process_message(dict(st2, at_work=[], type="sim_state", sim_id=int(x.id)))
+                        n += 0 if c.currently_at_work else 1
+                    info["back_tries_taken"] = n
+                    c._at_work = False
+                finally:
+                    try:
+                        x.remove_permanently()
+                    except Exception as e:
+                        info["cleanup"] = repr(e)
+                res = info
+                network._log("opsdev work: {}".format(info))
             elif what == "milestones":             # a throwaway Sim gets another PC's milestone through sim_state
                 import services as _sv
                 from multimod import sim_state_sync as _s
