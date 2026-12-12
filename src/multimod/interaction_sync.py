@@ -496,6 +496,10 @@ def is_local_only(aff):
     name = str(getattr(aff, "__name__", "") or "").lower()
     if "wingproxy" in name:
         return True
+    # 12-12 (Judith + macho 12-10: "applied route-fail on sim ... -> True" 5x): the game's own "can't get there"
+    # reaction runs where the route failed; the copy on the other PC didn't fail, so it acted out a wrong fail.
+    if name.replace("_", "-").startswith("route-fail"):
+        return True
     # 12-07 (167.249.188.124 + GRISBook): carry put-downs ("put_down_anywhere" on a pet toy, "putDown_CarriedSim")
     # only work when the carry system starts them - pushed by us: "__init__() missing 7 required keyword-only
     # arguments: 'slot_types_and_costs', ..." every time. Pick-ups still sync.

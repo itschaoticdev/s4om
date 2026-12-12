@@ -28,6 +28,8 @@ t("putdown wings is local only", isync.is_local_only(T("terrain_putdown_wings"))
 for n in ("sim_Chat", "sit", "fairy_FlyAround", "stereo_Dance"):
     t("synced: " + n, not isync.is_local_only(T(n)))
 t("odd input is synced (no error)", not isync.is_local_only(None))
+t("route-fail reaction is local only (12-12)", isync.is_local_only(T("route-fail")) and isync.is_local_only(T("route_fail_social")))
+t("need failures still sync (owner's Sim really did it)", not isync.is_local_only(T("sim_HygieneFailure")))
 print("%d/%d passed" % (ok, ok))
 # 12-07: carry put-downs are the carry system's own (they need its arguments)
 for n in ("put_down_anywhere", "putDown_CarriedSim", "carry_PutDown_Here"):
