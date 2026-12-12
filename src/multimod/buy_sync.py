@@ -100,6 +100,42 @@ def _ops_flowing(now):
         return False
 
 
+_new_pending = []           # (our obj id, object_new msg) waiting for data_tick
+MAX_OBJ_DATA = 64 * 1024
+
+
+def _crafted(oid):
+    """Made by a Sim (painting, sculpture, meal, photo...): quality, who made it, the picture itself
+    live in its save data - a plain new object of the same kind looked different on the other PCs."""
+    try:
+        import services
+        obj = services.object_manager().get(int(oid))
+        return obj is not None and getattr(obj, "crafting_component", None) is not None
+    except Exception:
+        return False
+
+
+def data_tick():
+    """Main thread: send waiting object_new messages with the object's save data (12-11)."""
+    if not _new_pending:
+        return
+    import base64
+    import services
+    from protocolbuffers import FileSerialization_pb2
+    while _new_pending:
+        oid, msg = _new_pending.pop(0)
+        try:
+            obj = services.object_manager().get(int(oid))
+            if obj is not None:
+                sd = obj.save_object(FileSerialization_pb2.ObjectList().objects)
+                b = base64.b64encode(sd.SerializeToString()).decode() if sd is not None else ""
+                if b and len(b) <= MAX_OBJ_DATA:
+                    msg = dict(msg, data=b)
+        except Exception as e:
+            network._log("buy_sync: object data failed: {}".format(e))
+        _send(msg)
+
+
 def flush_deferred(now=None):
     """Main thread (build_ops.tick): object_new messages whose wait is over."""
     now = time.time() if now is None else now
@@ -377,10 +413,14 @@ def poll_once():
                    "scale": st[6] if len(st) > 6 else 1.0, "light": st[7] if len(st) > 7 else None,
                    "name": st[8] if len(st) > 8 else None, "ts": time.time()})
         elif kind == "new" and st[5]:
-            _send({"type": "object_new", "obj_id": wid, "def_id": st[5], "x": st[0], "y": st[1], "z": st[2],
+            msg = {"type": "object_new", "obj_id": wid, "def_id": st[5], "x": st[0], "y": st[1], "z": st[2],
                    "rot": st[3], "level": st[4], "scale": st[6] if len(st) > 6 else 1.0,
                    "light": st[7] if len(st) > 7 else None, "name": st[8] if len(st) > 8 and st[8] and any(st[8]) else None,
-                   "ts": time.time()})
+                   "ts": time.time()}
+            if _crafted(oid):
+                _new_pending.append((oid, msg))    # main thread adds its save data (data_tick)
+            else:
+                _send(msg)
         elif kind == "del":
             _send({"type": "object_del", "obj_id": wid, "ts": time.time()})
             _local_to_remote.pop(oid, None)
@@ -524,6 +564,15 @@ def process_message(data):
             obj = create_object(int(data["def_id"]))
             if obj is None:
                 return
+            if data.get("data"):
+                try:                               # the maker's copy: quality, picture, servings...
+                    import base64
+                    from protocolbuffers import FileSerialization_pb2
+                    od = FileSerialization_pb2.ObjectData()
+                    od.ParseFromString(base64.b64decode(data["data"]))
+                    obj.load_object(od, inline_finalize=True)
+                except Exception as e:
+                    network._log("buy_sync: object data load failed: {}".format(e))
             _remote_ids[rid] = int(obj.id)
             _local_to_remote[int(obj.id)] = rid
             try:

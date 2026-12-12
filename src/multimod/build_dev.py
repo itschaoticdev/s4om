@@ -1246,6 +1246,38 @@ try:
                     _iv._broadcast = orig
                 res = {"items": items, "sent": got}
                 network._log("opsdev itemsend: {}".format(res))
+            elif what == "objdata":                # another PC placed a crafted object: object_new + its save data
+                import base64 as _b64
+                import services as _sv
+                import id_generator
+                from multimod import buy_sync as _bs
+                from protocolbuffers import FileSerialization_pb2 as _fs
+
+                def _states(o):
+                    sc = getattr(o, "state_component", None)
+                    return {getattr(s, "__name__", str(s)): getattr(v, "__name__", str(v)) for s, v in (sc.items() if sc else ())}
+                src = next((o for o in _bs._iter_lot_objects() if getattr(o, "crafting_component", None) is not None), None)
+                if src is None:
+                    res = "no crafted object on the lot"
+                else:
+                    sd = src.save_object(_fs.ObjectList().objects)
+                    rid = id_generator.generate_object_id()
+                    p = src.position
+                    _bs.process_message({"type": "object_new", "obj_id": rid, "def_id": int(src.definition.id),
+                                         "x": p.x + 1.0, "y": p.y, "z": p.z, "rot": 0.0, "level": 0, "_waited": True,
+                                         "data": _b64.b64encode(sd.SerializeToString()).decode()})
+                    new = _bs._local_obj(rid)
+                    cs, cn = _states(src), (_states(new) if new else {})
+                    res = {"src": str(src), "made": new is not None, "same_states": cs == cn,
+                           "diff": {k: (v, cn.get(k)) for k, v in cs.items() if cn.get(k) != v},
+                           "crafter": [str(getattr(src.crafting_component, "_crafting_process", None) and
+                                           src.crafting_component._crafting_process.crafter_sim_id)]
+                           if hasattr(src.crafting_component, "_crafting_process") else None,
+                           "pos_ok": new is not None and abs(new.position.x - (p.x + 1.0)) < 0.01}
+                    if new is not None:
+                        new.destroy(source=new, cause="S4OM test")
+                    _bs._remote_ids.pop(rid, None)
+                network._log("opsdev objdata: {}".format(res))
             elif what == "milestones":             # a throwaway Sim gets another PC's milestone through sim_state
                 import services as _sv
                 from multimod import sim_state_sync as _s

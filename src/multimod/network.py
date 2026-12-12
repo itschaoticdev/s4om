@@ -1352,6 +1352,11 @@ def _desync_tick():
     except Exception as e:
         _log("family_inv tick error: {}".format(e))
     try:
+        from multimod import buy_sync
+        buy_sync.data_tick()
+    except Exception as e:
+        _log("buy_sync data tick error: {}".format(e))
+    try:
         from multimod import inventory_sync
         inventory_sync.main_tick()
     except Exception as e:
