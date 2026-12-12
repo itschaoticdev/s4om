@@ -91,6 +91,8 @@ uc.run("S4OM.ts4script sha256 aa09ba654d08", lg.append, lambda u, f=None: LAT, l
 t("launcher config but game started without the app: self-update still runs (12-09)", called == [1])
 # 12-10: the S4OM app reinstalled its own older mod at every start - the self-update now seeds the app's cache
 import json as _j
+_real_app = uc.installed_app_version
+uc.installed_app_version = lambda: ""
 cd = tempfile.mkdtemp()
 L = {"mod_version": "0.7.6.16", "mod_sha256": "AB" * 32, "version": "0.7.6", "mod_min_launcher": "0.7.1"}
 t("no app cache yet: written with latest.json's app version", uc.seed_launcher_cache(L, b"NEWMOD", logs.append, cd))
@@ -104,6 +106,20 @@ t("an existing cache keeps ITS app version (the app checks it)", _j.load(open(os
 _j.dump({"sha256": "x", "launcher": "0.6.9"}, open(os.path.join(cd, "mod.json"), "w"))
 t("an app older than mod_min_launcher: cache left alone", not uc.seed_launcher_cache(L, b"X", logs.append, cd)
   and open(os.path.join(cd, "S4OM.ts4script"), "rb").read() == b"NEWER")
+
+# 12-12: the installed app's own version (uninstall entry) wins - a 0.7.5 app that never wrote mod.json
+uc.installed_app_version = lambda: "0.7.5"
+cd2 = tempfile.mkdtemp()
+uc.seed_launcher_cache(L, b"NEW2", logs.append, cd2)
+t("no cache meta, app 0.7.5 installed: labelled 0.7.5 (what that app accepts)", _j.load(open(os.path.join(cd2, "mod.json")))["launcher"] == "0.7.5")
+_j.dump({"sha256": "x", "launcher": "0.7.4"}, open(os.path.join(cd2, "mod.json"), "w"))
+uc.seed_launcher_cache(L, b"NEW3", logs.append, cd2)
+t("stale meta from an older app: the installed app's version wins", _j.load(open(os.path.join(cd2, "mod.json")))["launcher"] == "0.7.5")
+uc.installed_app_version = lambda: "0.6.9"
+t("installed app older than mod_min_launcher: left alone", not uc.seed_launcher_cache(L, b"X", logs.append, cd2))
+uc.installed_app_version = _real_app
+t("installed_app_version returns a version string or empty", isinstance(uc.installed_app_version(), str))
+t("uninstall key path", uc.APP_UNINSTALL_KEY.startswith("Software" + chr(92) + "Microsoft") and uc.APP_UNINSTALL_KEY.endswith("0001}_is1"))
 
 # 12-12: a failed read says why and is tried again (24 sessions never checked again)
 uc._last_error[0] = "https: timed out"

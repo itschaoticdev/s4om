@@ -525,7 +525,7 @@ def _notify_now(text):
         op.write(op_msg)
         entry.operation_list.operations.append(op_msg)
         omega.send(services.get_first_client().id, Consts_pb2.MSG_OBJECTS_VIEW_UPDATE, view.SerializeToString())
-        _log("notify sent: {}".format(text[:30]))
+        _log("notify sent: {}".format(text[:80]))
     except Exception as e:
         _log("notify failed: {}".format(e))
 

@@ -135,6 +135,32 @@ def launcher_cache_dir():
     return os.path.join(base, "S4OM", "mod")
 
 
+APP_UNINSTALL_KEY = "/".join(("Software", "Microsoft", "Windows", "CurrentVersion", "Uninstall",
+                              "{7D3B6E2A-54F1-4C8E-9A0B-53344F4D0001}_is1")).replace("/", chr(92))
+
+
+def installed_app_version():
+    """The installed S4OM app's version from its uninstall entry (Inno Setup's DisplayVersion), or "".
+    12-12: Axelnev + Ptitlu's app never reaches s4om.gg (no app requests from their IP, ever), so its cache had
+    no mod.json and the self-update labelled the file with latest.json's app version (0.7.6). Their 0.7.5 app
+    only takes a cached mod whose "launcher" is exactly its own version, so it put its packed 0.7.5.8 back."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        import winreg
+    except Exception:
+        return ""
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, APP_UNINSTALL_KEY) as k:
+                v = str(winreg.QueryValueEx(k, "DisplayVersion")[0] or "").strip()
+                if v and all(x.isdigit() for x in v.split(".")):
+                    return v
+        except Exception:
+            continue
+    return ""
+
+
 def seed_launcher_cache(latest, data, log, cache_dir=None):
     """12-10 (Axelnev + Ptitlu, both back on 0.7.5.8 the day after 0.7.6.14 had installed itself): the S4OM
     app copies ITS mod into Mods at every start whenever the files differ - its cached update, else the copy
@@ -151,7 +177,7 @@ def seed_launcher_cache(latest, data, log, cache_dir=None):
                 old = _json.load(f) or {}
         except (OSError, ValueError):
             pass
-        app = str(old.get("launcher") or (latest or {}).get("version") or "")
+        app = str(installed_app_version() or old.get("launcher") or (latest or {}).get("version") or "")
         if not app:
             return False
         vt = lambda v: tuple(int(x) for x in str(v).split(".") if x.isdigit())
