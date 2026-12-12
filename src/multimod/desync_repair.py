@@ -110,6 +110,8 @@ def collect_objects():
             oid = getattr(obj, "id", 0)
             if st is None or not oid:
                 continue
+            if len(st) > 9 and st[9] is not None:
+                continue            # in a slot / a Sim's hands: follows its parent, a spot would unslot it
             oid = to_host.get(int(oid), int(oid))
             out.append([int(oid), round(st[0], 2), round(st[1], 2), round(st[2], 2), round(st[3], 3)])
             if len(out) >= MAX_OBJECTS:

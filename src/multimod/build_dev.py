@@ -1358,6 +1358,54 @@ try:
                 _bs.poll_once()
                 res = info
                 network._log("opsdev twins: {}".format(info))
+            elif what == "slots":                  # object_new / object_pos with parent + slot land in that slot
+                import id_generator
+                from multimod import buy_sync as _bs, session_tweaks as _t
+                from objects.system import create_object
+                D = int(arg or 98932)                 # a fruit cake
+                info = {}
+                target = None
+                for o in _bs._iter_lot_objects():
+                    try:
+                        for rs in o.get_runtime_slots_gen():
+                            if rs.empty and not rs.decorative:
+                                target = (o, rs)
+                                break
+                    except Exception:
+                        continue
+                    if target:
+                        break
+                if target is None:
+                    res = "no empty slot on the lot"
+                else:
+                    par, rs = target
+                    rid = id_generator.generate_object_id()
+                    p = rs.position
+                    _bs.process_message({"type": "object_new", "obj_id": rid, "def_id": D, "x": p.x, "y": p.y, "z": p.z,
+                                         "rot": 0.0, "level": 0, "_waited": True, "parent": int(par.id),
+                                         "slot": int(rs.slot_name_hash)})
+                    o = _bs._local_obj(rid)
+                    info["parent"] = str(par)
+                    info["slotted"] = o is not None and o.parent is par
+                    st = _bs._obj_state(o) if o is not None else None
+                    info["state_slot"] = st[9] if st else None
+                    info["moved_when_parent_moves"] = _bs._moved(st, (st[0] + 1.0,) + st[1:]) if st else None
+                    if o is not None:
+                        o.destroy(source=o, cause="S4OM test")
+                    _bs._remote_ids.pop(rid, None)
+                # spawner guard on a faked joiner
+                _t.install_world_life()
+                from objects.components.spawner_component import SpawnerComponent
+                old = (network._is_host, network._client_socket)
+                try:
+                    network._is_host, network._client_socket = False, object()
+                    b0 = _t._life_blocked[2]
+                    SpawnerComponent._create_object_on_ground(None, None, 1, 0, False)
+                    info["spawner_blocked"] = _t._life_blocked[2] - b0
+                finally:
+                    network._is_host, network._client_socket = old
+                res = info
+                network._log("opsdev slots: {}".format(info))
             elif what == "defs":                   # names of definition ids (comma list in arg)
                 import services as _sv
                 names = {}

@@ -315,7 +315,21 @@ def _obj_state(obj):
             scale = round(float(obj.scale), 3)
         except Exception:
             scale = 1.0
-        return (float(pos.x), float(pos.y), float(pos.z), rot, level, def_id, scale, _light(obj), _name(obj))
+        return (float(pos.x), float(pos.y), float(pos.z), rot, level, def_id, scale, _light(obj), _name(obj), _slot(obj))
+    except Exception:
+        return None
+
+
+def _slot(obj):
+    """(parent wire id, slot hash, carried by a Sim) when the object sits in a slot (fruit on its plant,
+    a plate on a counter, a vase on a shelf) or in a Sim's hands; None when it stands on its own."""
+    try:
+        par = getattr(obj, "parent", None)
+        if par is None:
+            return None
+        loc = obj.location
+        return (int(_wire_id(int(par.id))), int(loc.slot_hash or loc.joint_name_hash or 0),
+                bool(getattr(par, "is_sim", False)))
     except Exception:
         return None
 
@@ -348,6 +362,10 @@ def _light(obj):
 
 
 def _moved(prev, cur):
+    if len(cur) > 9 and cur[9] is not None and cur[9][2]:
+        return False                   # in a Sim's hands: each PC's own Sim carries it (12-11)
+    if len(cur) > 9 and len(prev) > 9 and cur[9] is not None:
+        return tuple(cur[9]) != tuple(prev[9] or ())   # slotted: it follows its parent; only a new slot counts
     dx = abs(prev[0] - cur[0]) + abs(prev[1] - cur[1]) + abs(prev[2] - cur[2])
     level_changed = len(prev) > 4 and len(cur) > 4 and prev[4] != cur[4]
     return dx >= MOVE_THRESHOLD or abs(prev[3] - cur[3]) >= ROT_THRESHOLD or level_changed
@@ -403,6 +421,31 @@ def _send(msg):
             network._send_json(network._client_socket, msg)
     except Exception:
         pass
+
+
+def _slot_fields(st):
+    if len(st) > 9 and st[9] is not None and not st[9][2]:
+        return {"parent": st[9][0], "slot": st[9][1]}
+    return {}
+
+
+def _put_in_slot(obj, parent_wid, slot_hash):
+    """Put obj into the same slot of the same parent as on the sender's PC. -> True if done."""
+    par = _local_obj(int(parent_wid))
+    if par is None or not slot_hash:
+        return False
+    try:
+        if obj.parent is par and int(obj.location.slot_hash or 0) == int(slot_hash):
+            return True
+        for rs in par.get_runtime_slots_gen():
+            if int(rs.slot_name_hash) == int(slot_hash):
+                if rs.empty or obj in rs.children:
+                    rs.add_child(obj)
+                    return True
+                return False
+    except Exception as e:
+        network._log("buy_sync: slotting failed: {}".format(e))
+    return False
 
 
 def _wire_id(local_id):
@@ -465,8 +508,8 @@ def poll_once():
             continue
         wid = _wire_id(oid)
         if kind == "pos":
-            _send({"type": "object_pos", "obj_id": wid, "x": st[0], "y": st[1], "z": st[2], "rot": st[3],
-                   "level": st[4], "ts": time.time()})
+            _send(dict({"type": "object_pos", "obj_id": wid, "x": st[0], "y": st[1], "z": st[2], "rot": st[3],
+                        "level": st[4], "ts": time.time()}, **_slot_fields(st)))
         elif kind == "look":
             _send({"type": "object_look", "obj_id": wid, "def_id": st[5],
                    "scale": st[6] if len(st) > 6 else 1.0, "light": st[7] if len(st) > 7 else None,
@@ -476,6 +519,7 @@ def poll_once():
                    "rot": st[3], "level": st[4], "scale": st[6] if len(st) > 6 else 1.0,
                    "light": st[7] if len(st) > 7 else None, "name": st[8] if len(st) > 8 and st[8] and any(st[8]) else None,
                    "ts": time.time()}
+            msg.update(_slot_fields(st))
             if _crafted(oid):
                 _new_pending.append((oid, msg))    # main thread adds its save data (data_tick)
             else:
@@ -648,7 +692,8 @@ def process_message(data):
             _copies[int(obj.id)] = (rid, int(data["def_id"]), x, y, z, time.time())
             try:
                 import build_buy
-                obj.location = _location(x, y, z, rot, level)
+                if not (data.get("parent") and _put_in_slot(obj, data["parent"], data.get("slot"))):
+                    obj.location = _location(x, y, z, rot, level)
                 build_buy.add_object_to_buildbuy_system(obj.id)
             except Exception as e:
                 network._log("buy_sync place error: {}".format(e))
@@ -658,6 +703,10 @@ def process_message(data):
             network._log("buy_sync: placed def {} as {} at {:.1f},{:.1f}".format(data.get("def_id"), int(obj.id), x, z))
             return
         if obj is None:
+            return
+        if data.get("parent") and _put_in_slot(obj, data["parent"], data.get("slot")):
+            _remember(obj)
+            network._log("buy_sync: slotted {} on {}".format(int(obj.id), data["parent"]))
             return
         obj.location = _location(x, y, z, rot, level)
         _remember(obj)
