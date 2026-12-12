@@ -84,6 +84,14 @@ def on_lot_loaded(zone_id):
             core_hooks.install_on_tick_hook()
     except Exception as e:
         network._log("world_flow: dev tick failed: {}".format(e))
+    try:
+        # 12-11: a downloaded self-update was only installed from the network tick's "lot status changed", which never
+        # runs in a solo game - 0 of 14 solo sessions that downloaded one installed it (same for the out-of-date
+        # notice). Every lot load installs it now; solo shows the message directly (the queue drains on that tick).
+        from multimod import update_check
+        update_check.on_lot(network._notify if _in_session() else network._notify_now)
+    except Exception as e:
+        network._log("world_flow: update install failed: {}".format(e))
     if not _in_session():
         return
     if network._is_host:
