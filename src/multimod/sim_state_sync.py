@@ -100,7 +100,7 @@ def read_state(si):
     except Exception:
         asp = None
     return {"traits": sorted(traits), "careers": sorted(careers), "tracks": tracks, "asp": asp, "sat": sat, "stats": stats, "motives": motives,
-            "buffs": sorted(buffs), "age": age, "ms": read_milestones(si), "unl": read_unlocks(si),
+            "buffs": sorted(buffs), "age": age, "ms": read_milestones(si), "unl": read_unlocks(si), "preg": read_preg(si),
             "at_work": sorted(at_work)}
 
 
@@ -129,6 +129,49 @@ def read_unlocks(si):
                       for u in tr._unlocks)
     except Exception:
         return None
+
+
+PREG_STEP = 5.0    # progress sent in steps (it creeps up every second)
+
+
+def _preg_stat(si):
+    tr = si.pregnancy_tracker
+    typ = tr.PREGNANCY_COMMODITY_MAP.get(si.species)
+    st_tr = si.get_tracker(typ) if typ is not None else None
+    return typ, st_tr
+
+
+def read_preg(si):
+    """12-11 (S4MP pregnancy_overrides parity): pregnant on the owner's PC only - no bump, no "Pregnant"
+    trait, no progress anywhere else, so other PCs never knew. -> 0 (not pregnant),
+    [seed, parent_a, parent_b, origin, chosen partner, progress step] or None (no tracker)."""
+    try:
+        tr = si.pregnancy_tracker
+        if tr is None:
+            return None
+        if not tr.is_pregnant:
+            return 0
+        typ, st_tr = _preg_stat(si)
+        val = st_tr.get_value(typ) if st_tr is not None else 0
+        pa, pb = (list(tr._parent_ids) + [0, 0])[:2]
+        return [int(tr._seed), int(pa), int(pb), int(tr._origin), int(tr._chosen_partner_parent_id or 0),
+                int(round(val / PREG_STEP))]
+    except Exception:
+        return None
+
+
+def plan_preg(local, remote):
+    """Pure (tested) -> None (leave it), "clear", or ("start" | "progress", data)."""
+    r, l = remote.get("preg", None), local.get("preg", None)
+    if r is None or l is None:
+        return None                 # old peer / no tracker on one side
+    if not r:
+        return "clear" if l else None
+    if not l or int(l[0]) != int(r[0]):
+        return ("start", list(r))
+    if int(l[5]) != int(r[5]):
+        return ("progress", list(r))
+    return None
 
 
 def plan_unlocks(local, remote):
@@ -232,6 +275,7 @@ def plan(local, remote):
            "tracks": plan_tracks(local, remote),
            "milestones": plan_milestones(local, remote),
            "unlocks": plan_unlocks(local, remote),
+           "pregnancy": plan_preg(local, remote),
            "aspiration": int(remote["asp"]) if isinstance(remote.get("asp"), int) and remote["asp"]
            and remote["asp"] != local.get("asp") else 0,
            "level": sorted((g, rc[g] - lc[g]) for g in rc if g in lc and rc[g] != lc[g]
@@ -438,8 +482,31 @@ def process_message(data):
                 if tc is not None:
                     si.unlock_tracker.add_unlock(tc, name or None)
 
+    def do_preg():
+        todo = p.get("pregnancy")
+        if not todo:
+            return
+        tr = si.pregnancy_tracker
+        if todo == "clear":
+            tr.clear_pregnancy()
+            return
+        kind, d = todo
+        if kind == "start":
+            if tr.is_pregnant:
+                tr.clear_pregnancy()
+            from sims.pregnancy.pregnancy_enums import PregnancyOrigin
+            tr._seed = int(d[0])
+            tr._parent_ids = (int(d[1]), int(d[2]))
+            tr._origin = PregnancyOrigin(int(d[3]))
+            tr._chosen_partner_parent_id = int(d[4]) or None
+            tr._offspring_data = []
+            tr.enable_pregnancy()
+        typ, st_tr = _preg_stat(si)
+        if st_tr is not None:
+            st_tr.set_value(typ, float(d[5]) * PREG_STEP)
+
     try:
-        for name, fn in (("age", do_age), ("aspiration", do_aspiration), ("milestones", do_milestones),
+        for name, fn in (("age", do_age), ("pregnancy", do_preg), ("aspiration", do_aspiration), ("milestones", do_milestones),
                          ("unlocks", do_unlocks), ("traits", do_traits), ("careers", do_careers),
                          ("reward points", do_sat), ("skills/needs", do_stats), ("moodlets", do_buffs)):
             step(name, fn)

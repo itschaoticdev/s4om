@@ -399,6 +399,18 @@ def unlock_tests():
     check("unlocks: part of the plan", ss.plan(dict(base, unl=[]), dict(base, unl=[[1, 2, None]]))["unlocks"] == [(1, 2, "")])
 
 
+def preg_tests():
+    from multimod import sim_state_sync as ss
+    P = [77, 1, 2, 0, 2, 4]
+    check("pregnancy: owner pregnant, here not -> start the same one", ss.plan_preg({"preg": 0}, {"preg": P}) == ("start", P))
+    check("pregnancy: same seed, progress moved -> progress", ss.plan_preg({"preg": P[:5] + [3]}, {"preg": P}) == ("progress", P))
+    check("pregnancy: same -> nothing", ss.plan_preg({"preg": list(P)}, {"preg": P}) is None)
+    check("pregnancy: owner's ended (birth / cancel) -> clear", ss.plan_preg({"preg": P}, {"preg": 0}) == "clear")
+    check("pregnancy: old peer / no tracker -> leave it", ss.plan_preg({"preg": P}, {}) is None
+          and ss.plan_preg({"preg": None}, {"preg": P}) is None)
+    check("pregnancy: a different pregnancy (new seed) -> start over", ss.plan_preg({"preg": [5] + P[1:]}, {"preg": P})[0] == "start")
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -416,6 +428,7 @@ def main():
     traits_tests()
     milestone_tests()
     unlock_tests()
+    preg_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

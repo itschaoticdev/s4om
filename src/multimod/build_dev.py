@@ -1031,6 +1031,37 @@ try:
                         info["cleanup"] = repr(e)
                 res = info
                 network._log("opsdev unlocks: {}".format(info))
+            elif what == "preg":                   # throwaway Sim gets another PC's pregnancy: start, progress, clear
+                import services as _sv
+                from multimod import sim_state_sync as _s
+                from sims.sim_spawner import SimSpawner, SimCreator
+                from sims.sim_info_types import Age, Gender
+                hh = _sv.active_household()
+                infos, _h = SimSpawner.create_sim_infos((SimCreator(age=Age.ADULT, gender=Gender.FEMALE),
+                                                         SimCreator(age=Age.ADULT, gender=Gender.MALE)),
+                                                        household=hh, account=hh.account,
+                                                        zone_id=_sv.current_zone_id(), creation_source="s4om test")
+                x, y = infos[0], infos[1]
+                info = {}
+                try:
+                    st = _s.read_state(x)
+                    info["before"] = st.get("preg")
+                    P = [123456, int(x.id), int(y.id), 0, int(y.id), 6]
+                    _s.process_message(dict(st, preg=P, type="sim_state", sim_id=int(x.id)))
+                    tr = x.pregnancy_tracker
+                    info["start"] = [tr.is_pregnant, _s.read_preg(x), x.has_trait(tr.PREGNANCY_TRAIT)]
+                    _s.process_message(dict(st, preg=P[:5] + [10], type="sim_state", sim_id=int(x.id)))
+                    info["progress"] = _s.read_preg(x)
+                    _s.process_message(dict(st, preg=0, type="sim_state", sim_id=int(x.id)))
+                    info["clear"] = [tr.is_pregnant, _s.read_preg(x), x.has_trait(tr.PREGNANCY_TRAIT)]
+                finally:
+                    for z in (x, y):
+                        try:
+                            z.remove_permanently()
+                        except Exception as e:
+                            info["cleanup"] = repr(e)
+                res = info
+                network._log("opsdev preg: {}".format(info))
             elif what == "milestones":             # a throwaway Sim gets another PC's milestone through sim_state
                 import services as _sv
                 from multimod import sim_state_sync as _s
