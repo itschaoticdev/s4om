@@ -1278,6 +1278,42 @@ try:
                         new.destroy(source=new, cause="S4OM test")
                     _bs._remote_ids.pop(rid, None)
                 network._log("opsdev objdata: {}".format(res))
+            elif what == "objinv":                 # fridge/bookcase: host contents applied on a (faked) joiner + a joiner's up on the host
+                import base64 as _b64
+                from multimod import obj_inv_sync as _o, inventory_sync as _iv
+                from objects.system import create_object
+                from protocolbuffers import FileSerialization_pb2 as _fs
+                cons = list(_o._containers())
+                wid, obj = next(((w, c) for w, c in cons if "fridge" in str(c).lower()), cons[0] if cons else (None, None))
+                if obj is None:
+                    res = "no container on the lot"
+                else:
+                    before = _iv.collect_inventory(obj)
+                    src = create_object(int(arg or 33276))
+                    d = int(src.definition.id)
+                    b64 = _b64.b64encode(_iv.one_item(src.save_object(_fs.ObjectList().objects).SerializeToString())).decode()
+                    src.destroy(source=src, cause="S4OM test")
+                    more = dict(before)
+                    more[d] = more.get(d, 0) + 1
+                    old = network._is_host
+                    try:
+                        network._is_host = False
+                        _o.on_msg({"obj": wid, "items": more, "data": {str(d): b64}})
+                        j_add = _iv.collect_inventory(obj) == more
+                        _o.on_msg({"obj": wid, "items": before, "data": {}})
+                        j_back = _iv.collect_inventory(obj) == before
+                    finally:
+                        network._is_host = old
+                    try:
+                        network._is_host = True
+                        _o.on_up({"obj": wid, "items": more, "data": {str(d): b64}}, 1)
+                        h_up = _iv.collect_inventory(obj) == more
+                        _o.on_up({"obj": wid, "items": before, "data": {}}, 1)
+                    finally:
+                        network._is_host = old
+                    res = {"obj": str(obj), "n_containers": len(cons), "joiner_add": j_add, "joiner_back": j_back,
+                           "host_up": h_up, "restored": _iv.collect_inventory(obj) == before}
+                network._log("opsdev objinv: {}".format(res))
             elif what == "milestones":             # a throwaway Sim gets another PC's milestone through sim_state
                 import services as _sv
                 from multimod import sim_state_sync as _s
