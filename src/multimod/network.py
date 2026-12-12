@@ -54,8 +54,40 @@ BUF_SIZE = 4096
 LOG_PATH = _userdir.sims_path("Mods", "mp_debug.log")
 
 
+FOLD_WINDOW = 60.0
+_fold_state = {}
+
+
+def fold_line(msg, now, state, window=FOLD_WINDOW):
+    """Pure (tested). 12-11 live logs: a joiner sitting at the main menu wrote "get_sim_by_id error: ..."
+    1584 times in 23 minutes (3135 across real players in 2 days), burying the lines that matter and
+    filling the uploaded live log. An error/failed line identical to one written less than `window`
+    seconds ago is counted, not written; the next copy after the window carries the count.
+    Returns the text to write, or None to skip."""
+    text = str(msg)
+    low = text.lower()
+    if "error" not in low and "failed" not in low:
+        return text
+    seen = state.get(text)
+    if seen is not None and now - seen[0] < window:
+        seen[1] += 1
+        return None
+    if len(state) > 300:
+        state.clear()
+    state[text] = [now, 0]
+    if seen is not None and seen[1]:
+        return "{} (x{} more in the last {:.0f}s)".format(text, seen[1], now - seen[0])
+    return text
+
+
 def _log(msg):
     """写调试日志到 Mods 目录（游戏内 print 不可见，文件最可靠）"""
+    try:
+        msg = fold_line(msg, time.time(), _fold_state)
+        if msg is None:
+            return
+    except Exception:
+        pass
     try:
         with open(LOG_PATH, "a", encoding="utf-8") as f:
             f.write("[{}] {}\n".format(time.strftime("%H:%M:%S"), msg))

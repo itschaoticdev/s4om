@@ -372,6 +372,8 @@ def _get_sim_by_id(sim_id):
     """按 sim_id 查找 sim 实例（S4MP 同款 API）"""
     try:
         import services
+        if services.current_zone() is None:      # main menu / between lots: nobody to find (not an error)
+            return None
         sim_info = services.sim_info_manager().get(int(sim_id))
         if sim_info is None:
             return None

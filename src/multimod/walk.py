@@ -119,12 +119,17 @@ def push_go_here(sim, pos):
         pick = PickInfo(pick_type=PickType.PICK_TERRAIN, target=target, location=v, routing_surface=surface)
         ctx = InteractionContext(sim, InteractionContext.SOURCE_SCRIPT, Priority.High,
                                  insert_strategy=QueueInsertStrategy.NEXT, pick=pick)
-        return bool(sim.push_super_affordance(aff, target, ctx))
+        res = sim.push_super_affordance(aff, target, ctx)
+        if not res:
+            # 12-11: 365 "refused Go Here" in 2 days of real logs with no reason kept - keep the game's
+            _last_refusal[getattr(getattr(sim, "sim_info", None), "id", 0)] = str(res)[:160]
+        return bool(res)
     except Exception as e:
         network._log("walk: Go Here failed: {}".format(e))
         return False
 
 
+_last_refusal = {}      # sim id -> why the game refused the last Go Here
 _routes = {}            # sim id -> (dest (x, y, z), time) - walking the owner's own route
 
 
@@ -164,8 +169,8 @@ def handle(sim, sim_id, pos, dest=None, has_dest=False):
         d = (float(dest[0]), float(dest[1]), float(dest[2]))
         ok = push_go_here(sim, d)
         if note_push(_fails, sim_id, ok, now):
-            network._log("walk: sim {} refused Go Here {} times - sliding it for {:.0f}s".format(
-                sim_id, FAILS_BEFORE_PAUSE, PAUSE_AFTER_FAILS))
+            network._log("walk: sim {} refused Go Here {} times - sliding it for {:.0f}s ({})".format(
+                sim_id, FAILS_BEFORE_PAUSE, PAUSE_AFTER_FAILS, _last_refusal.pop(int(sim_id), "no reason")))
         elif ok or _fails.get(sim_id, (0, 0))[0] <= 1:
             network._log("walk: sim {} walking to {:.1f},{:.1f} -> {}".format(sim_id, d[0], d[2], ok))
         if ok:

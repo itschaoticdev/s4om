@@ -569,6 +569,22 @@ def slot_tests():
     check("slots: free-standing objects still move", bs._moved(base + (None,), (3.0,) + base[1:] + (None,)) is True)
 
 
+def fold_tests():
+    from multimod import network as nw
+    st = {}
+    check("fold: info lines always written", nw.fold_line("walk: sim 1 walking", 0, st) == "walk: sim 1 walking"
+          and nw.fold_line("walk: sim 1 walking", 1, st) == "walk: sim 1 walking")
+    e = "get_sim_by_id error: 'NoneType' object has no attribute 'sim_info_manager'"
+    first = nw.fold_line(e, 100, st)
+    skipped = [nw.fold_line(e, 100 + i, st) for i in range(1, 30)]
+    check("fold: first error written, repeats inside 60s skipped", first == e and all(x is None for x in skipped))
+    later = nw.fold_line(e, 170, st)
+    check("fold: next copy after the window carries the count", later is not None and later.startswith(e) and "x29 more" in later)
+    check("fold: count resets", nw.fold_line(e, 240, st) == e)
+    check("fold: different errors are separate", nw.fold_line("x failed: 1", 241, st) == "x failed: 1"
+          and nw.fold_line("x failed: 2", 241, st) == "x failed: 2")
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -598,6 +614,7 @@ def main():
     fire_tests()
     twin_tests()
     slot_tests()
+    fold_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

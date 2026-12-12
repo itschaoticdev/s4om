@@ -1406,6 +1406,44 @@ try:
                     network._is_host, network._client_socket = old
                 res = info
                 network._log("opsdev slots: {}".format(info))
+            elif what == "cook":                   # mirrored cook start with a recipe that needs ingredients
+                import services as _sv
+                from multimod import interaction_sync as _is
+                from crafting.crafting_interactions import StartCraftingMixin
+                me = _sv.client_manager().get_first_client().active_sim
+                pick = None
+                for o in _sv.object_manager().get_valid_objects_gen():
+                    if getattr(o, "is_sim", False):
+                        continue
+                    try:
+                        affs = o.super_affordances()
+                    except Exception:
+                        continue
+                    for a in affs:
+                        if isinstance(a, type) and issubclass(a, StartCraftingMixin) and hasattr(a, "on_choice_selected"):
+                            for r in getattr(a, "recipes", ()) or ():
+                                if (arg and str(int(r.guid64)) == str(arg)) or (not arg and getattr(r, "use_ingredients", None)
+                                                                                and getattr(r, "all_ingredients_required", False)):
+                                    pick = r
+                                    break
+                        if pick:
+                            break
+                    if pick:
+                        break
+                if pick is None:
+                    res = "no ingredient recipe on this lot"
+                else:
+                    _is._begin_craft(me.sim_info.id, int(pick.guid64))
+                    q = [type(s_).__name__ for s_ in list(me.queue)] + [type(s_).__name__ for s_ in me.si_state.sis_actor_gen()]
+                    res = {"recipe": pick.__name__, "queued": q[:6]}
+                    from interactions.interaction_finisher import FinishingType as _FT
+                    for s_ in list(me.queue) + list(me.si_state.sis_actor_gen()):
+                        if "craft" in type(s_).__name__.lower() or "cook" in type(s_).__name__.lower() or "recipe" in type(s_).__name__.lower():
+                            try:
+                                s_.cancel(_FT.USER_CANCEL, "s4om test")
+                            except Exception:
+                                pass
+                network._log("opsdev cook: {}".format(res))
             elif what == "defs":                   # names of definition ids (comma list in arg)
                 import services as _sv
                 names = {}

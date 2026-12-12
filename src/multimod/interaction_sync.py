@@ -326,7 +326,12 @@ def _begin_craft(sim_id, recipe_guid):
             network._log("interaction_sync: recipe start failed: {}".format(res))
             return
         if hasattr(inter, "on_choice_selected"):            # 'Cook...' picked by a player
-            out = inter.on_choice_selected(recipe, ingredient_data={})
+            # 12-10 (player 5490fd80): a recipe that needs ingredients read ingredient_data[recipe] = None
+            # and the game's get_ingredient_requirements_only_fresh(None) raised "'NoneType' object is not
+            # iterable". This is the other player's cook: the owner's game uses up the ingredients (the
+            # fridge itself syncs through obj_inv), so the copy asks for none - also no "All ingredients
+            # required but not satisfied" when this copy's fridge is short (box 12-11).
+            out = inter.on_choice_selected(recipe, ingredient_data={recipe: []}, defined_ingredients=[])
         else:                                               # a Sim cooking on its own
             out = inter._handle_begin_crafting(recipe, sim, orderer_ids=[sim.id])
         network._log("interaction_sync: {} cooks {} -> {}".format(sim_id, recipe.__name__, out))
