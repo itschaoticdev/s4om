@@ -556,6 +556,19 @@ def twin_tests():
           and bs.match_op_made(f, 8493, 3.0, 0.0, 0.0, max_dist=bs.TWIN_DIST) is None)
 
 
+def slot_tests():
+    from multimod import buy_sync as bs
+    base = (1.0, 0.0, 1.0, 0.0, 0, 5, 1.0, None, None)
+    held = base + ((9, 1, True),)
+    check("slots: an item in a Sim's hands never sends a move", bs._moved(held, (3.0,) + held[1:]) is False)
+    slotted = base + ((7, 42, False),)
+    check("slots: slotted item follows its parent (no move)", bs._moved(slotted, (3.0,) + slotted[1:]) is False)
+    check("slots: a new slot is a move", bs._moved(slotted, base + ((7, 43, False),)) is True)
+    check("slots: messages carry parent + slot, not for carried",
+          bs._slot_fields(slotted) == {"parent": 7, "slot": 42} and bs._slot_fields(held) == {})
+    check("slots: free-standing objects still move", bs._moved(base + (None,), (3.0,) + base[1:] + (None,)) is True)
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -584,6 +597,7 @@ def main():
     deathguard_tests()
     fire_tests()
     twin_tests()
+    slot_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 
