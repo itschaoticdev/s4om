@@ -187,7 +187,74 @@ def prepare_update(latest, log, archive=None, get_bytes=_get_bytes):
     log("self-update: {} downloaded and verified ({} bytes); installed at the next lot entry".format(
         latest.get("mod_version"), len(data)))
     seed_launcher_cache(latest, data, log)
+    save_pending(latest, data, _state.get("mine"), log)
     return (latest, data, archive)
+
+
+# 12-12: players who start the game, sit in the main menu and quit (or crash while loading) never reach a
+# lot, so "installed at the next lot entry" never happened: one player made 11 starts on ce78f9d7 in a day,
+# each one downloading the update again. The verified file is also kept on disk with the hash of the build
+# it replaces, and the next start installs it when the main menu shows (main thread, game fully loaded).
+PENDING_NAME = "selfupdate.ts4script"
+PENDING_META = "selfupdate.json"
+
+
+def save_pending(latest, data, replaces, log, cache_dir=None):
+    """Keep the verified file for the next start. Returns True when written."""
+    if not replaces or not data:
+        return False
+    d = cache_dir or launcher_cache_dir()
+    try:
+        os.makedirs(d, exist_ok=True)
+        tmp = os.path.join(d, PENDING_NAME + ".tmp")
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, os.path.join(d, PENDING_NAME))
+        meta = {"sha256": str((latest or {}).get("mod_sha256") or "").lower(),
+                "mod_version": (latest or {}).get("mod_version", ""), "replaces": str(replaces).lower()}
+        with open(os.path.join(d, PENDING_META + ".tmp"), "w", encoding="utf-8") as f:
+            json.dump(meta, f)
+        os.replace(os.path.join(d, PENDING_META + ".tmp"), os.path.join(d, PENDING_META))
+        return True
+    except Exception as e:
+        log("self-update: couldn't keep the update for the next start: {}".format(e))
+        return False
+
+
+def clear_pending(cache_dir=None):
+    d = cache_dir or launcher_cache_dir()
+    for n in (PENDING_NAME, PENDING_META):
+        try:
+            os.remove(os.path.join(d, n))
+        except OSError:
+            pass
+
+
+def load_pending(mine, archive, cache_dir=None):
+    """The kept update as (latest, data, archive) when it was downloaded to replace exactly the build we
+    run (mine = our 12-hex hash) and the file still has its sha256; None otherwise. A kept file for another
+    build (the player put a newer one in by hand, or this one is already the update) is removed."""
+    d = cache_dir or launcher_cache_dir()
+    try:
+        with open(os.path.join(d, PENDING_META), encoding="utf-8") as f:
+            meta = json.load(f) or {}
+    except (OSError, ValueError):
+        return None
+    mine = str(mine or "").lower()
+    want = str(meta.get("sha256") or "")
+    ok = bool(mine) and archive and str(meta.get("replaces") or "") == mine and len(want) == 64
+    data = None
+    if ok:
+        try:
+            with open(os.path.join(d, PENDING_NAME), "rb") as f:
+                data = f.read()
+        except OSError:
+            data = None
+        ok = data is not None and hashlib.sha256(data).hexdigest() == want
+    if not ok:
+        clear_pending(d)
+        return None
+    return ({"mod_version": meta.get("mod_version", ""), "mod_sha256": want}, data, archive)
 
 
 def install_update(pending, log, loaded=None, import_module=importlib.import_module):
@@ -268,6 +335,7 @@ def run(build, log, fetch=_fetch, launcher=has_launcher, updater=None):
     mine = own_hash(build)
     if not mine:
         return None
+    _state["mine"] = mine
     latest = fetch(URL_HTTPS, URL_HTTP)
     if not latest:
         log("update check: couldn't read latest.json{}".format(" ({})".format(_last_error[0]) if _last_error[0] else ""))
@@ -311,6 +379,27 @@ def start(build, log):
     threading.Thread(target=go, name="s4om-update-check", daemon=True).start()
 
 
+def on_menu(build, installer=install_update, cache_dir=None, archive=None):
+    """Main menu (main thread): install this session's download, or the one kept from an earlier start.
+    True when installed."""
+    log = _state["log"] or (lambda m: None)
+    pending, _state["pending"] = _state["pending"], None
+    try:
+        if not pending:
+            arch = archive or archive_path()
+            pending = load_pending(own_hash(build), arch, cache_dir) if arch else None
+            if pending:
+                log("self-update: {} kept from an earlier start; installing it now".format(pending[0].get("mod_version")))
+        if pending and installer(pending, log):
+            clear_pending(cache_dir)
+            _state["message"] = updated_message(pending[0])
+            _state["told"] = False
+            return True
+    except Exception as e:
+        log("self-update error: {}".format(e))
+    return False
+
+
 def on_lot(notify, installer=install_update):
     """Lot entry (main thread): install a downloaded update, then show the message once."""
     pending, _state["pending"] = _state["pending"], None
@@ -318,6 +407,7 @@ def on_lot(notify, installer=install_update):
         log = _state["log"] or (lambda m: None)
         try:
             if installer(pending, log):
+                clear_pending()
                 _state["message"] = updated_message(pending[0])
                 _state["told"] = False
         except Exception as e:

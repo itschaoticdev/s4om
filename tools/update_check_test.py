@@ -114,4 +114,44 @@ t("failed read: reason logged, marked for a retry", lg2 == ["update check: could
 uc.run("S4OM.ts4script sha256 aa09ba654d08", lg2.append, lambda u, f=None: LAT, lambda: True, lambda l, log: None)
 t("read OK afterwards: no more retries", uc._state["failed"] is False)
 t("retries after 1 and 5 min", uc.RETRY_AFTER == (60, 300))
+
+# 12-12: players who never reached a lot never installed: the file is kept and installed at the next main menu
+import hashlib as _h
+pc = tempfile.mkdtemp()
+NEWB = b"NEW-MOD-BYTES"
+LP = {"mod_version": "0.7.6.47", "mod_sha256": _h.sha256(NEWB).hexdigest()}
+t("kept for the next start", uc.save_pending(LP, NEWB, "ce78f9d7cf78", logs.append, pc))
+t("not kept without our own hash", not uc.save_pending(LP, NEWB, None, logs.append, tempfile.mkdtemp()))
+arch2 = os.path.join(tempfile.mkdtemp(), "S4OM.ts4script")
+pend2 = uc.load_pending("ce78f9d7cf78", arch2, pc)
+t("loaded back for the same build", pend2 is not None and pend2[1] == NEWB and pend2[2] == arch2
+  and pend2[0]["mod_version"] == "0.7.6.47")
+t("a source tree (no archive) installs nothing", uc.load_pending("ce78f9d7cf78", None, pc) is None)
+uc.save_pending(LP, NEWB, "ce78f9d7cf78", logs.append, pc)
+t("another build running (updated by hand): nothing, and the kept file is removed",
+  uc.load_pending("aaaaaaaaaaaa", arch2, pc) is None and not os.path.exists(os.path.join(pc, uc.PENDING_META)))
+uc.save_pending(LP, NEWB, "ce78f9d7cf78", logs.append, pc)
+open(os.path.join(pc, uc.PENDING_NAME), "wb").write(b"tampered")
+t("file changed on disk: hash refused, removed", uc.load_pending("ce78f9d7cf78", arch2, pc) is None
+  and not os.path.exists(os.path.join(pc, uc.PENDING_NAME)))
+uc.save_pending(LP, NEWB, "ce78f9d7cf78", logs.append, pc)
+inst = []
+uc._state.update(pending=None, message=None, told=False, log=logs.append)
+r = uc.on_menu("S4OM.ts4script sha256 ce78f9d7cf78", lambda p, log: inst.append(p[0]["mod_version"]) or True, pc, arch2)
+t("main menu installs the kept update, then forgets it", r and inst == ["0.7.6.47"]
+  and not os.path.exists(os.path.join(pc, uc.PENDING_META)) and "0.7.6.47" in (uc._state["message"] or ""))
+t("main menu again: nothing left to install", not uc.on_menu("S4OM.ts4script sha256 ce78f9d7cf78", lambda p, log: True, pc, arch2))
+uc._state["pending"] = (LP, NEWB, arch2)
+inst = []
+uc.on_menu("S4OM.ts4script sha256 ce78f9d7cf78", lambda p, log: inst.append("mem") or True, pc, arch2)
+t("this session's download, if done by the main menu, goes in there", inst == ["mem"] and uc._state["pending"] is None)
+uc.save_pending(LP, NEWB, "ce78f9d7cf78", logs.append, pc)
+t("install refused (a module didn't import): kept for next time",
+  not uc.on_menu("S4OM.ts4script sha256 ce78f9d7cf78", lambda p, log: False, pc, arch2)
+  and os.path.exists(os.path.join(pc, uc.PENDING_META)))
+uc._state["mine"] = "ce78f9d7cf78"
+uc.launcher_cache_dir = lambda: pc
+pd = uc.prepare_update(dict(LP, mod_url="https://s4om.gg/download/x"), logs.append, arch2, lambda u: NEWB)
+t("prepare_update keeps the file with the build it replaces",
+  pd is not None and _j.load(open(os.path.join(pc, uc.PENDING_META)))["replaces"] == "ce78f9d7cf78")
 print("%d/%d passed" % (ok, ok))

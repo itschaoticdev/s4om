@@ -203,6 +203,12 @@ def _on_main_menu(orig):
             network._log("autoload: main menu -> {}".format(maybe_autoload()))
         except Exception as e:
             network._log("autoload error: {}".format(e))
+        try:
+            from multimod import update_check
+            import multimod
+            update_check.on_menu(getattr(multimod, "_BUILD", ""))
+        except Exception as e:
+            network._log("self-update at the main menu failed: {}".format(e))
         return res
     wrapper._s4om_patched = True
     return wrapper
