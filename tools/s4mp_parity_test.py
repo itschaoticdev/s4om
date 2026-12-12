@@ -659,6 +659,20 @@ def cont_tests():
     check("dup: a broken Sim never blocks", not isy.already_doing(object(), A, plate))
 
 
+def hint_tests():
+    import socket as _s
+    from multimod import network as net
+    e = OSError(10060, "Se produjo un error durante el intento de conexión")
+    e.winerror = 10060
+    h = net.connect_hint(e, "26.1.2.3")
+    check("join hint: no answer -> room code / firewall, in plain words", "room code" in h and "Firewall" in h and "26.1.2.3" in h)
+    check("join hint: socket timeout counts too", "didn't answer" in net.connect_hint(_s.timeout("timed out"), "h"))
+    r = OSError(10061, "refused"); r.winerror = 10061
+    check("join hint: refused -> nothing hosting there yet", "nothing is hosting" in net.connect_hint(r, "h"))
+    check("join hint: bad address", "check the address" in net.connect_hint(_s.gaierror(11001, "getaddrinfo failed"), "nope"))
+    check("join hint: anything else keeps the error", net.connect_hint(ValueError("ERR X"), "h") == "Connection failed: ERR X")
+
+
 def clocktell_tests():
     from multimod import clock_sync as cs
     check("clock: speed buttons/keys count as the player's", cs.player_pressed((2, "From Command"), {"immediate": True})
@@ -788,6 +802,7 @@ def main():
     owner_tests()
     clocktell_tests()
     cont_tests()
+    hint_tests()
     refusal_tests()
     work_tests()
     picks_tests()

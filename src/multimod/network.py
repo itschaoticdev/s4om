@@ -2468,6 +2468,22 @@ def _server_thread(port=DEFAULT_PORT):
         _log("server error: {}".format(e))
 
 
+def connect_hint(err, host):
+    """Pure (tested): what a failed direct join tells the player. 12-11 (fedupwizard + brother: "were we doing
+    something wrong during setup?") - five tries each showed only WinError 10060 in the game's language."""
+    s = str(err)
+    code = getattr(err, "winerror", None) or getattr(err, "errno", None)
+    if code == 10060 or isinstance(err, socket.timeout) or "timed out" in s.lower():
+        return ("Couldn't reach {}: that PC didn't answer. Over the internet, join with the room code instead "
+                "of an IP. On the same network or a VPN: is the host hosting, and does Windows Firewall allow "
+                "The Sims 4 on their PC?".format(host))
+    if code == 10061:
+        return "{} answered, but nothing is hosting there yet - start hosting first, then join.".format(host)
+    if code in (11001, 11004) or "getaddrinfo" in s:
+        return "Couldn't find {} - check the address.".format(host)
+    return "Connection failed: {}".format(err)
+
+
 def _client_thread(host, port=DEFAULT_PORT):
     global _client_socket, _my_player_id, _client_connecting
     # v9.20.4: 防双连接——mp_join 与 auto-apply 可能同时触发两个连接线程,
@@ -2568,7 +2584,7 @@ def _client_thread(host, port=DEFAULT_PORT):
         # 12-10: a relay refusal (ERR AUTH, ...) already got its friendly message from _relay_error_notice;
         # the raw "Connection failed: ERR AUTH" next to it told the player nothing.
         if not any(str(e).startswith(k) for k in RELAY_ERRORS):
-            _notify('Connection failed: {}'.format(e))
+            _notify(connect_hint(e, host))
         # 记录已知主机 IP（重连调度需要）
         try:
             from multimod import lobby
