@@ -1062,6 +1062,22 @@ try:
                             info["cleanup"] = repr(e)
                 res = info
                 network._log("opsdev preg: {}".format(info))
+            elif what == "life":                   # joiner world-life guard on the real services (joiner faked for one call)
+                import services as _sv
+                from multimod import session_tweaks as _t
+                ok = _t.install_world_life()
+                sps = _sv.get_story_progression_service()
+                b0 = list(_t._life_blocked)
+                old = (network._is_host, network._client_socket)
+                try:
+                    network._is_host, network._client_socket = False, object()
+                    joiner = (sps.story_progression_enabled, )
+                    sps.process_action_index(0)
+                finally:
+                    network._is_host, network._client_socket = old
+                res = {"installed": ok, "joiner_enabled": joiner[0], "joiner_skipped": _t._life_blocked[0] - b0[0],
+                       "host_enabled": sps.story_progression_enabled}
+                network._log("opsdev life: {}".format(res))
             elif what == "milestones":             # a throwaway Sim gets another PC's milestone through sim_state
                 import services as _sv
                 from multimod import sim_state_sync as _s

@@ -4,6 +4,10 @@
   - Joiners don't autosave during a session. Their game saving in the middle of a host's
     travel used to drop them (services/autosave_service.AutosaveService._request_autosave,
     gameplay_options/misc_options_service.MiscOptionsService.autosave_on_travel).
+  - 12-11: joiners don't run neighbourhood story progression (townies moving, marrying, culled,
+    new households) or finish NPC pregnancies. Each PC rolled its own dice, so townies drifted
+    apart and NPC babies got ids the host never had. The host's game is the world; npc_sync
+    brings any Sim the host makes. (S4MP joiners don't simulate the world at all.)
   - After travel, each player gets their own Sim selected again (the game picks the
     household's first Sim on arrival). server/client.Client.set_active_sim_by_id.
 """
@@ -21,8 +25,60 @@ def joiner_in_session():
     return not network._is_host and network._client_socket is not None
 
 
+_life_ok = [False]
+_life_blocked = [0, 0]      # story progression passes / NPC births skipped here
+
+
+def install_world_life():
+    """Joiner in a session: no story progression, no NPC births (see the module notes)."""
+    try:
+        from story_progression.story_progression_service import StoryProgressionService
+        from sims.pregnancy.pregnancy_tracker import PregnancyTracker
+    except Exception:
+        return False
+    if getattr(StoryProgressionService, "_s4om_life", False):
+        _life_ok[0] = True
+        return True
+    StoryProgressionService._s4om_life = True
+    orig_action = StoryProgressionService.process_action_index
+
+    def process_action_index(self, index):
+        if joiner_in_session():
+            _life_blocked[0] += 1
+            return None
+        return orig_action(self, index)
+    StoryProgressionService.process_action_index = process_action_index
+
+    orig_enabled = StoryProgressionService.story_progression_enabled
+
+    def _enabled(self):
+        if joiner_in_session():
+            return False
+        return orig_enabled.fget(self)
+    StoryProgressionService.story_progression_enabled = property(_enabled)
+
+    orig_done = PregnancyTracker._on_pregnancy_complete
+
+    def _on_pregnancy_complete(self, *args, **kwargs):
+        try:
+            if joiner_in_session() and self._sim_info.is_npc:
+                _life_blocked[1] += 1
+                return None
+        except Exception:
+            pass
+        return orig_done(self, *args, **kwargs)
+    PregnancyTracker._on_pregnancy_complete = _on_pregnancy_complete
+    network._log("session tweaks: joiner world life guard installed")
+    _life_ok[0] = True
+    return True
+
+
 def install():
     global _installed
+    try:
+        install_world_life()
+    except Exception as e:
+        network._log("session tweaks: world life guard failed: {}".format(e))
     if _installed:
         return True
     try:
@@ -65,6 +121,11 @@ def tick(now=None):
     """Remember our Sim; after a zone change, select it again."""
     global _my_sim_id, _last_zone, _restore_until
     now = now or time.time()
+    if not _life_ok[0]:
+        try:
+            _life_ok[0] = bool(install_world_life())
+        except Exception:
+            _life_ok[0] = True          # don't retry a broken patch every tick
     try:
         import services
         zone = services.current_zone_id()

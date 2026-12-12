@@ -411,6 +411,54 @@ def preg_tests():
     check("pregnancy: a different pregnancy (new seed) -> start over", ss.plan_preg({"preg": [5] + P[1:]}, {"preg": P})[0] == "start")
 
 
+def life_tests():
+    import types
+    from multimod import session_tweaks as st
+    from multimod import network as nw
+
+    class SPS(object):
+        ran = []
+
+        def process_action_index(self, i):
+            SPS.ran.append(i)
+
+        @property
+        def story_progression_enabled(self):
+            return True
+
+    class PT(object):
+        born = []
+
+        def __init__(self, npc):
+            self._sim_info = types.SimpleNamespace(is_npc=npc)
+
+        def _on_pregnancy_complete(self):
+            PT.born.append(self._sim_info.is_npc)
+    sp = types.ModuleType("story_progression.story_progression_service"); sp.StoryProgressionService = SPS
+    pt = types.ModuleType("sims.pregnancy.pregnancy_tracker"); pt.PregnancyTracker = PT
+    saved = {k: sys.modules.get(k) for k in (sp.__name__, pt.__name__)}
+    sys.modules[sp.__name__], sys.modules[pt.__name__] = sp, pt
+    try:
+        st.install_world_life()
+        old = (nw._is_host, nw._client_socket)
+        nw._is_host, nw._client_socket = False, object()
+        SPS().process_action_index(3)
+        PT(True)._on_pregnancy_complete(); PT(False)._on_pregnancy_complete()
+        check("world life: joiner in a session runs no story progression",
+              SPS.ran == [] and SPS().story_progression_enabled is False)
+        check("world life: joiner finishes no NPC pregnancy (own household's still yes)", PT.born == [False])
+        nw._is_host, nw._client_socket = True, None
+        SPS().process_action_index(4); PT(True)._on_pregnancy_complete()
+        check("world life: host unchanged", SPS.ran == [4] and SPS().story_progression_enabled is True and PT.born == [False, True])
+        nw._is_host, nw._client_socket = old
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -429,6 +477,7 @@ def main():
     milestone_tests()
     unlock_tests()
     preg_tests()
+    life_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 
