@@ -18,6 +18,8 @@ RETRY = 10.0            # don't retry a failed spawn more often than this
 _reported = {}          # sim id -> last time the host reported it
 _tried = {}             # sim id -> last spawn attempt
 _missing_logged = set()
+_load_fails = {}        # sim id -> failed loads of the host's copy (12-12: a failed load never asked again)
+LOAD_RETRIES = 3
 _last_tick = 0.0
 
 
@@ -281,7 +283,17 @@ def on_data(data):
         _missing_logged.discard(int(data.get("sim_id", 0)))
         network._log("npc_sync: loaded new Sim {} from the host".format(data.get("sim_id")))
     except Exception as e:
-        network._log("npc_sync: load npc failed: {}".format(e))
+        sid = int(data.get("sim_id", 0) or 0)
+        n = _load_fails[sid] = _load_fails.get(sid, 0) + 1
+        if ask_again(n):
+            _missing_logged.discard(sid)        # the next report asks the host again
+        network._log("npc_sync: load npc failed: {}{}".format(
+            e, " - asking again at the next report" if ask_again(n) else " - not asked again"))
+
+
+def ask_again(fails, retries=LOAD_RETRIES):
+    """Pure (tested): after a failed load, ask the host for the Sim again (up to `retries` times)."""
+    return 0 < fails <= retries
 
 
 # ---------- testing ----------

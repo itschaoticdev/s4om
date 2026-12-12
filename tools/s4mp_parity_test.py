@@ -698,6 +698,12 @@ def floor_tests():
     check("floor: no game (can't make one) -> current", walk.surface_from_key([2, 1], up) is up)
 
 
+def npcretry_tests():
+    from multimod import npc_sync as ns
+    check("npc load failed: asked again for the first 3 failures", all(ns.ask_again(n) for n in (1, 2, 3)))
+    check("npc load failed: not after that (no request loop)", not ns.ask_again(4) and not ns.ask_again(0))
+
+
 def clocktell_tests():
     from multimod import clock_sync as cs
     check("clock: speed buttons/keys count as the player's", cs.player_pressed((2, "From Command"), {"immediate": True})
@@ -830,6 +836,7 @@ def main():
     hint_tests()
     relstuck_tests()
     floor_tests()
+    npcretry_tests()
     refusal_tests()
     work_tests()
     picks_tests()
