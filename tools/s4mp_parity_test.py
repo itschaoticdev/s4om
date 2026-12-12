@@ -506,7 +506,7 @@ def objinv_tests():
     from multimod import network as nw
     check("object inventory: same as the host -> nothing", oi.joiner_up({1: 1}, {1: 1}, None, 10.0) == (False, None))
     check("object inventory: just differs -> wait", oi.joiner_up({1: 2}, {1: 1}, None, 10.0) == (False, 10.0))
-    check("object inventory: host didn't match in 6 s -> send up", oi.joiner_up({1: 2}, {1: 1}, 10.0, 16.5) == (True, 10.0))
+    check("object inventory: host didn't match in 20 s -> send up", oi.joiner_up({1: 2}, {1: 1}, 10.0, 30.5) == (True, 10.0))
     check("object inventory: no host view yet -> nothing", oi.joiner_up({1: 2}, None, None, 10.0) == (False, None))
     check("object inventory: only the host sends contents", "obj_inv" in nw.HOST_ONLY_TYPES
           and "obj_inv_up" not in nw.PEER_RELAY_TYPES and "obj_inv" in nw.ZONE_EVENT_TYPES)

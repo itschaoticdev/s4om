@@ -15,7 +15,7 @@ import time
 from multimod import network
 
 CHECK_EVERY = 4.0
-UP_AFTER = 6.0
+UP_AFTER = 20.0       # a mirrored interaction can finish well after ours - only a lone change goes up
 HEAL_EVERY = 90.0
 
 _host_seen = {}        # host: wire id -> items last sent
