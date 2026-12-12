@@ -105,4 +105,13 @@ _j.dump({"sha256": "x", "launcher": "0.6.9"}, open(os.path.join(cd, "mod.json"),
 t("an app older than mod_min_launcher: cache left alone", not uc.seed_launcher_cache(L, b"X", logs.append, cd)
   and open(os.path.join(cd, "S4OM.ts4script"), "rb").read() == b"NEWER")
 
+# 12-12: a failed read says why and is tried again (24 sessions never checked again)
+uc._last_error[0] = "https: timed out"
+lg2 = []
+uc.run("S4OM.ts4script sha256 aa09ba654d08", lg2.append, lambda u, f=None: None, lambda: False)
+t("failed read: reason logged, marked for a retry", lg2 == ["update check: couldn't read latest.json (https: timed out)"]
+  and uc._state["failed"] is True and uc._last_error[0] == "")
+uc.run("S4OM.ts4script sha256 aa09ba654d08", lg2.append, lambda u, f=None: LAT, lambda: True, lambda l, log: None)
+t("read OK afterwards: no more retries", uc._state["failed"] is False)
+t("retries after 1 and 5 min", uc.RETRY_AFTER == (60, 300))
 print("%d/%d passed" % (ok, ok))

@@ -21,6 +21,7 @@ import os
 import sys
 import importlib
 import threading
+import time
 
 from multimod import userdir as _userdir
 
@@ -235,16 +236,24 @@ def _get(url, host=None):
         return json.loads(r.read().decode("utf-8"))
 
 
+_last_error = [""]     # why the last fetch failed (logged with "couldn't read latest.json")
+
+
 def _fetch(https_url, http_fallback=None):
     try:
         return _get(https_url)
-    except Exception:
+    except Exception as e:
+        _last_error[0] = "https: {}".format(" ".join(str(e).split())[:120])
         if not http_fallback:
             return None
     try:
         return _get(http_fallback, HOST_HEADER)
-    except Exception:
+    except Exception as e:
+        _last_error[0] += "; http: {}".format(" ".join(str(e).split())[:120])
         return None
+
+
+RETRY_AFTER = (60, 300)    # 12-12: 24 sessions never checked again after one failed read at start-up
 
 
 def has_launcher(cfg_path=CFG_PATH):
@@ -261,8 +270,11 @@ def run(build, log, fetch=_fetch, launcher=has_launcher, updater=None):
         return None
     latest = fetch(URL_HTTPS, URL_HTTP)
     if not latest:
-        log("update check: couldn't read latest.json")
+        log("update check: couldn't read latest.json{}".format(" ({})".format(_last_error[0]) if _last_error[0] else ""))
+        _last_error[0] = ""
+        _state["failed"] = True
         return None
+    _state["failed"] = False
     test = fetch(TEST_HTTPS) if not is_current(mine, latest) else None
     if is_current(mine, latest, test):
         log("update check: mod is current ({})".format(latest.get("mod_version")))
@@ -284,10 +296,17 @@ def start(build, log):
         return
 
     def go():
-        try:
-            run(build, log, updater=None if os.environ.get("S4OM_SELF_UPDATE") == "0" else prepare_update)
-        except Exception as e:
-            log("update check error: {}".format(e))
+        for wait in (0,) + RETRY_AFTER:
+            if wait:
+                time.sleep(wait)
+                log("update check: trying again")
+            try:
+                run(build, log, updater=None if os.environ.get("S4OM_SELF_UPDATE") == "0" else prepare_update)
+            except Exception as e:
+                log("update check error: {}".format(e))
+                _state["failed"] = True
+            if not _state.get("failed"):
+                return
 
     threading.Thread(target=go, name="s4om-update-check", daemon=True).start()
 
