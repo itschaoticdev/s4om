@@ -512,6 +512,18 @@ def objinv_tests():
           and "obj_inv_up" not in nw.PEER_RELAY_TYPES and "obj_inv" in nw.ZONE_EVENT_TYPES)
 
 
+def sick_tests():
+    from multimod import sim_state_sync as ss
+    S = [9, False, [], [], [], []]
+    check("sickness: owner sick, here well -> same illness", ss.plan_sick({"sick": 0}, {"sick": S}) == ("set", S))
+    check("sickness: another illness -> set", ss.plan_sick({"sick": [8] + S[1:]}, {"sick": S})[0] == "set")
+    D = [9, True, [4], [5], [], [6]]
+    check("sickness: same illness, new findings -> diagnosis", ss.plan_sick({"sick": S}, {"sick": D}) == ("diag", D))
+    check("sickness: cured on the owner's PC -> clear", ss.plan_sick({"sick": S}, {"sick": 0}) == "clear")
+    check("sickness: same / old peer -> nothing", ss.plan_sick({"sick": list(D)}, {"sick": D}) is None
+          and ss.plan_sick({"sick": S}, {}) is None)
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -536,6 +548,7 @@ def main():
     objname_tests()
     itemdata_tests()
     objinv_tests()
+    sick_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

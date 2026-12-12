@@ -100,7 +100,7 @@ def read_state(si):
     except Exception:
         asp = None
     return {"traits": sorted(traits), "careers": sorted(careers), "tracks": tracks, "asp": asp, "sat": sat, "stats": stats, "motives": motives,
-            "buffs": sorted(buffs), "age": age, "ms": read_milestones(si), "unl": read_unlocks(si), "preg": read_preg(si),
+            "buffs": sorted(buffs), "age": age, "ms": read_milestones(si), "unl": read_unlocks(si), "preg": read_preg(si), "sick": read_sick(si),
             "at_work": sorted(at_work)}
 
 
@@ -158,6 +158,38 @@ def read_preg(si):
                 int(round(val / PREG_STEP))]
     except Exception:
         return None
+
+
+def read_sick(si):
+    """12-11: the illness itself (sickness_tracker: which one, found symptoms, exams/treatments tried).
+    The buffs already synced, but the other PCs had no illness to diagnose or treat.
+    -> 0 (well), [sickness, discovered, symptoms, exams, treatments, ruled out] or None (no tracker)."""
+    try:
+        tr = si.sickness_tracker
+        if tr is None:
+            return None
+        cur = tr.current_sickness
+        if cur is None:
+            return 0
+        g = lambda xs: sorted(int(x.guid64) for x in xs if x is not None)
+        return [int(cur.guid64), bool(tr.has_discovered_sickness), g(tr.discovered_symptoms), g(tr.exams_performed),
+                g(tr.treatments_performed), g(tr.ruled_out_treatments)]
+    except Exception:
+        return None
+
+
+def plan_sick(local, remote):
+    """Pure (tested) -> None, "clear", ("set", data) (another illness) or ("diag", data) (same one, new findings)."""
+    r, l = remote.get("sick", None), local.get("sick", None)
+    if r is None or l is None:
+        return None
+    if not r:
+        return "clear" if l else None
+    if not l or int(l[0]) != int(r[0]):
+        return ("set", list(r))
+    if list(l[1:]) != list(r[1:]):
+        return ("diag", list(r))
+    return None
 
 
 def plan_preg(local, remote):
@@ -276,6 +308,7 @@ def plan(local, remote):
            "milestones": plan_milestones(local, remote),
            "unlocks": plan_unlocks(local, remote),
            "pregnancy": plan_preg(local, remote),
+           "sickness": plan_sick(local, remote),
            "aspiration": int(remote["asp"]) if isinstance(remote.get("asp"), int) and remote["asp"]
            and remote["asp"] != local.get("asp") else 0,
            "level": sorted((g, rc[g] - lc[g]) for g in rc if g in lc and rc[g] != lc[g]
@@ -338,6 +371,38 @@ def _install_branch_guard():
         return real(self, *a, **kw)
     CareerBase._promote_to_new_branch = _promote_to_new_branch
     _branch_guard = True
+    try:
+        _install_sick_guard()
+    except Exception as e:
+        network._log("sim_state: sickness guard not installed: {}".format(e))
+
+
+def _owns_si(si):
+    from multimod import dialog_router
+    mine = _my_sim_info()
+    return owns(network._is_host, network._my_player_id, dialog_router._owners.get(int(si.id)),
+                mine is not None and int(mine.id) == int(si.id))
+
+
+def _install_sick_guard():
+    """12-11: every PC rolled random illnesses for every Sim (sickness_service.make_sick), so a Sim
+    could be sick on one PC and well on another. Only the Sim's own game makes them sick; the
+    others get the illness from its sim_state."""
+    from sickness.sickness_service import SicknessService
+    if getattr(SicknessService.make_sick, "_s4om", False):
+        return
+    real = SicknessService.make_sick
+
+    def make_sick(self, sim_info, *a, **kw):
+        try:
+            if _session() and not _applying and not _owns_si(sim_info):
+                network._log("sim_state: {} gets sick on their own player's PC".format(sim_info.id))
+                return None
+        except Exception:
+            pass
+        return real(self, sim_info, *a, **kw)
+    make_sick._s4om = True
+    SicknessService.make_sick = make_sick
 
 
 def set_track(c, track, level, user_level):
@@ -482,6 +547,39 @@ def process_message(data):
                 if tc is not None:
                     si.unlock_tracker.add_unlock(tc, name or None)
 
+    def do_sick():
+        todo = p.get("sickness")
+        if not todo:
+            return
+        tr = si.sickness_tracker
+        if todo == "clear" or todo[0] == "set":
+            if si.current_sickness is not None:
+                si.current_sickness.remove_from_sim_info(si)
+        if todo == "clear":
+            return
+        kind, d = todo
+        smgr = _manager("SICKNESS")
+        imgr = _manager("INTERACTION")
+        if kind == "set":
+            sk = smgr.get(int(d[0]))
+            if sk is None:
+                return
+            sk.apply_to_sim_info(si)
+            if tr.current_sickness is None:
+                tr.add_sickness(sk)           # its own tests said no here - the owner's game said yes
+        tr.clear_diagnosis_data()
+        if d[1]:
+            tr.discover_sickness()
+        for g in d[2]:
+            x = smgr.get(int(g))
+            if x is not None:
+                tr.discover_symptom(x)
+        for adder, gs in ((tr.track_examination, d[3]), (tr.track_treatment, d[4]), (tr.rule_out_treatment, d[5])):
+            for g in gs:
+                x = imgr.get(int(g))
+                if x is not None:
+                    adder(x)
+
     def do_preg():
         todo = p.get("pregnancy")
         if not todo:
@@ -506,7 +604,7 @@ def process_message(data):
             st_tr.set_value(typ, float(d[5]) * PREG_STEP)
 
     try:
-        for name, fn in (("age", do_age), ("pregnancy", do_preg), ("aspiration", do_aspiration), ("milestones", do_milestones),
+        for name, fn in (("age", do_age), ("pregnancy", do_preg), ("sickness", do_sick), ("aspiration", do_aspiration), ("milestones", do_milestones),
                          ("unlocks", do_unlocks), ("traits", do_traits), ("careers", do_careers),
                          ("reward points", do_sat), ("skills/needs", do_stats), ("moodlets", do_buffs)):
             step(name, fn)

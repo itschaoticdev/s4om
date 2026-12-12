@@ -1314,6 +1314,57 @@ try:
                     res = {"obj": str(obj), "n_containers": len(cons), "joiner_add": j_add, "joiner_back": j_back,
                            "host_up": h_up, "restored": _iv.collect_inventory(obj) == before}
                 network._log("opsdev objinv: {}".format(res))
+            elif what == "sickguard":
+                from multimod import sim_state_sync as _s
+                _s._install_sick_guard()
+                from sickness.sickness_service import SicknessService
+                import services as _sv
+                svc = _sv.get_sickness_service()
+                act = _sv.active_sim_info()
+                me = next((x for x in _sv.active_household().sim_info_gen() if x is not act), act)
+                old = (network._is_host, network._client_socket)
+                try:                                  # a joiner with nobody's Sim: host's Sim -> skipped
+                    network._is_host, network._client_socket = False, object()
+                    r = SicknessService.make_sick(svc, me) if not _s._owns_si(me) else "owned"
+                finally:
+                    network._is_host, network._client_socket = old
+                res = {"guard": getattr(SicknessService.make_sick, "_s4om", False), "joiner_call": str(r),
+                       "sick_after": me.current_sickness is not None if hasattr(me, "current_sickness") else None}
+                network._log("opsdev sickguard: {}".format(res))
+            elif what == "sick":                   # throwaway Sim gets another PC's illness + diagnosis, then cured; guard check
+                import services as _sv
+                from multimod import sim_state_sync as _s
+                from sims.sim_spawner import SimSpawner, SimCreator
+                from sims.sim_info_types import Age
+                hh = _sv.active_household()
+                infos, _h = SimSpawner.create_sim_infos((SimCreator(age=Age.ADULT),), household=hh, account=hh.account,
+                                                       zone_id=_sv.current_zone_id(), creation_source="s4om test")
+                x = infos[0]
+                info = {}
+                try:
+                    st = _s.read_state(x)
+                    allsk = list(_s._manager("SICKNESS").types.values())
+                    info["n_sickness"] = len(allsk)
+                    info["tracker"] = x.sickness_tracker is not None
+                    network._log("opsdev sick kinds: {}".format([(k.__name__, bool(getattr(k, "symptoms", None))) for k in allsk][:30]))
+                    sk = next((k for k in allsk if getattr(k, "symptoms", None) and k.__name__.lower().startswith("sickness")), None)                         or next((k for k in allsk if hasattr(k, "apply_to_sim_info") and not hasattr(k, "symptoms")), None)
+                    sym = list(getattr(sk, "symptoms", ()) or ())[:1]
+                    S = [int(sk.guid64), True, [int(y.guid64) for y in sym], [], [], []]
+                    info.update(before=st.get("sick"), sickness=str(sk))
+                    _s.process_message(dict(st, sick=S, type="sim_state", sim_id=int(x.id)))
+                    info["set"] = _s.read_sick(x)
+                    _s.process_message(dict(st, sick=0, type="sim_state", sim_id=int(x.id)))
+                    info["clear"] = _s.read_sick(x)
+                    _s._install_sick_guard()
+                    from sickness.sickness_service import SicknessService
+                    info["guard"] = getattr(SicknessService.make_sick, "_s4om", False)
+                finally:
+                    try:
+                        x.remove_permanently()
+                    except Exception as e:
+                        info["cleanup"] = repr(e)
+                res = info
+                network._log("opsdev sick: {}".format(info))
             elif what == "milestones":             # a throwaway Sim gets another PC's milestone through sim_state
                 import services as _sv
                 from multimod import sim_state_sync as _s
