@@ -160,6 +160,41 @@ def _install_death():
             network._log("birth: couldn't note death: {}".format(e))
         return r
     DeathTracker._set_death_type = _set_death_type
+    try:
+        _install_death_guard()
+    except Exception as e:
+        network._log("birth: death guard not installed: {}".format(e))
+
+
+def may_die_here(in_session, owns, applying):
+    """Pure (tested): run a death (fire, lightning, old age, a mirrored death interaction) on this PC?
+    Only on the Sim's own player's game - everyone else gets it from sim_died (same death, same urn)."""
+    return (not in_session) or owns or applying
+
+
+def _install_death_guard():
+    """12-11: a death rolled on a PC that doesn't play the Sim (lightning, fire, a mirrored death
+    interaction) killed it there only, or made a second urn next to the one sim_died brings."""
+    from interactions.utils.death_interactions import DeathSuperInteraction
+    from event_testing.results import TestResult
+    if getattr(DeathSuperInteraction, "_s4om_guard", False):
+        return
+    from singletons import DEFAULT
+    real_test = DeathSuperInteraction.__dict__["test"]
+
+    def test(cls, inst, target=DEFAULT, context=DEFAULT, **kwargs):
+        try:
+            ctx = inst.context if (context is DEFAULT and inst is not None) else context
+            sim = getattr(ctx, "sim", None) if ctx is not DEFAULT else None
+            si = getattr(sim, "sim_info", None)
+            if si is not None and not may_die_here(_session(), _owns(si), _applying_death):
+                return TestResult(False, "S4OM: {} dies on their own player's PC".format(si.sim_id))
+        except Exception:
+            pass
+        return real_test.__get__(inst, cls)(target=target, context=context, **kwargs)
+    from sims4.utils import flexmethod
+    DeathSuperInteraction.test = flexmethod(test)
+    DeathSuperInteraction._s4om_guard = True
 
 
 # ---------- owner: send ----------

@@ -524,6 +524,15 @@ def sick_tests():
           and ss.plan_sick({"sick": S}, {}) is None)
 
 
+def deathguard_tests():
+    from multimod import birth_sync as bs
+    check("death guard: alone -> deaths as normal", bs.may_die_here(False, False, False) is True)
+    check("death guard: in a room, someone else's Sim -> not here (sim_died brings it)",
+          bs.may_die_here(True, False, False) is False)
+    check("death guard: own Sim, or applying the owner's sim_died -> yes",
+          bs.may_die_here(True, True, False) is True and bs.may_die_here(True, False, True) is True)
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -549,6 +558,7 @@ def main():
     itemdata_tests()
     objinv_tests()
     sick_tests()
+    deathguard_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

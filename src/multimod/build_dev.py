@@ -1314,6 +1314,30 @@ try:
                     res = {"obj": str(obj), "n_containers": len(cons), "joiner_add": j_add, "joiner_back": j_back,
                            "host_up": h_up, "restored": _iv.collect_inventory(obj) == before}
                 network._log("opsdev objinv: {}".format(res))
+            elif what == "deathguard":             # DeathSuperInteraction.test on a non-owned Sim, faked joiner -> refused
+                import services as _sv
+                from multimod import birth_sync as _b
+                from interactions.utils.death_interactions import DeathSuperInteraction
+                from interactions.context import InteractionContext
+                from interactions.priority import Priority
+                _b._install_death_guard()
+                act = _sv.active_sim_info()
+                other = next((x for x in _sv.active_household().sim_info_gen() if x is not act and x.is_instanced()), None)
+                aff = next((a for a in _sv.get_instance_manager(__import__("sims4.resources", fromlist=["Types"]).Types.INTERACTION).types.values()
+                            if isinstance(a, type) and issubclass(a, DeathSuperInteraction) and getattr(a, "death_info", None)), None)
+                info = {"guard": getattr(DeathSuperInteraction, "_s4om_guard", False), "aff": str(aff), "other": str(other)}
+                if other is not None and aff is not None:
+                    sim = other.get_sim_instance()
+                    ctx = InteractionContext(sim, InteractionContext.SOURCE_SCRIPT, Priority.High)
+                    info["alone"] = str(aff.test(target=sim, context=ctx))[:80]
+                    old = (network._is_host, network._client_socket)
+                    try:
+                        network._is_host, network._client_socket = False, object()
+                        info["joiner"] = str(aff.test(target=sim, context=ctx))[:80]
+                    finally:
+                        network._is_host, network._client_socket = old
+                res = info
+                network._log("opsdev deathguard: {}".format(info))
             elif what == "sickguard":
                 from multimod import sim_state_sync as _s
                 _s._install_sick_guard()
