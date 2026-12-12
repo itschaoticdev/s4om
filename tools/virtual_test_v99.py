@@ -108,10 +108,13 @@ class _SimInfoMgr:
     def __init__(self, sim_infos): self._infos = sim_infos
     def get_all(self): return self._infos
 class _FundsObj:
+    # 12-12: the real game's household.funds (FamilyFunds): .money, add(), try_remove() - money_sync moves
+    # the difference with them (the old mock's set() no longer exists in the game or the code)
     def __init__(self, v): self.v = v
-    def __call__(self): return self.v
-    def __int__(self): return int(self.v)  # 真实游戏 Money 对象支持 int()
-    def set(self, v): self.v = v
+    @property
+    def money(self): return self.v
+    def add(self, d, reason=None, *a, **k): self.v += d
+    def try_remove(self, d, reason=None, *a, require_full_amount=True, **k): self.v -= d; return True
 funds_obj = _FundsObj(100)
 class _MockSimInfo:
     def __init__(self, funds_obj): self.household = type('H', (), {'funds': funds_obj})()
@@ -121,7 +124,9 @@ sys.modules['services'].active_household = lambda: mock_sim_info.household  # fo
 # 差异 60（>50）→ 应用
 funds_obj.v = 100
 money_sync.process_message({"type": "money_sync", "funds": 160})
-check('资金接收差异>50 应用', funds_obj.v == 160, "v={}".format(funds_obj.v))
+check('资金接收: 差额补齐到主机的钱', funds_obj.v == 160, "v={}".format(funds_obj.v))
+money_sync.process_message({"type": "money_sync", "funds": 40})
+check('资金接收: 减少也同步', funds_obj.v == 40, "v={}".format(funds_obj.v))
 
 # ============ B: stats_sync 迟滞逻辑 ============
 print()
@@ -168,14 +173,25 @@ commodities = {
 class _Tracker:
     def get_statistic(self, t): return commodities.get(t)
 class _SimInfo2:
+    id = 222
     commodity_tracker = _Tracker()
-sys.modules['services'].sim_info_manager = lambda: _SimInfoMgr([_SimInfo2()])
+class _SimInfoMgr2(_SimInfoMgr):
+    def get(self, sid): return next((i for i in self._infos if int(i.id) == int(sid)), None)
+sys.modules['services'].sim_info_manager = lambda: _SimInfoMgr2([_SimInfo2()])
+stats_sync._get_my_sim_info = lambda: None   # 12-12: needs go only to the Sim the message names, never ours
 # 发送 skill_cooking 变化 → 只读（不 set）
-stats_sync.process_message({"type": "stats_sync", "stats": {"skill_cooking": 8}})
+stats_sync.process_message({"type": "stats_sync", "sim_id": 222, "stats": {"skill_cooking": 8}})
 check('技能只读不写', commodities["skill_cooking"].v == 3, "v={}".format(commodities["skill_cooking"].v))
 # 需求变化 >15 → 应用
 stats_sync.process_message({"type": "stats_sync", "stats": {"hunger": 80}})
+check('需求: 没有 sim_id 的消息不应用 (fork 11-27)', commodities[hunger_id].v == 50, "v={}".format(commodities[hunger_id].v))
+stats_sync.process_message({"type": "stats_sync", "sim_id": 222, "stats": {"hunger": 60}})
+check('需求差异 <=15 不应用', commodities[hunger_id].v == 50, "v={}".format(commodities[hunger_id].v))
+stats_sync.process_message({"type": "stats_sync", "sim_id": 222, "stats": {"hunger": 80}})
 check('需求差异>15 应用', commodities[hunger_id].v == 80, "v={}".format(commodities[hunger_id].v))
+stats_sync._get_my_sim_info = lambda: _SimInfo2()
+stats_sync.process_message({"type": "stats_sync", "sim_id": 222, "stats": {"hunger": 10}})
+check('需求: 自己的 Sim 不被改', commodities[hunger_id].v == 80, "v={}".format(commodities[hunger_id].v))
 
 # ============ C: mood_sync 防刷屏 ============
 print()
@@ -194,12 +210,14 @@ check('同 mood 不重复通知', n2 == n1, "{} -> {}".format(n1, n2))
 # C2: mood 变化 → 通知一次
 mood_sync.process_message({"type": "mood", "sim_id": 1, "mood": "sad", "intensity": 50})
 n3 = len(Net.notified)
-check('mood 变化通知一次', n3 == n1 + 1, "{} -> {}".format(n2, n3))
+# fork 10-26: no toast on mood changes any more (moods show for real via sim_state_sync) - only recorded
+check('mood 变化: 不弹通知, 只记录', n3 == n1 and mood_sync._notified_moods.get(1, "").endswith("Sad"),
+      "{} -> {} {}".format(n2, n3, mood_sync._notified_moods))
 
 # C3: 不同 sim 独立
 mood_sync.process_message({"type": "mood", "sim_id": 2, "mood": "happy", "intensity": 60})
 n4 = len(Net.notified)
-check('不同 sim 独立通知', n4 == n3 + 1)
+check('不同 sim 独立记录', n4 == n3 and mood_sync._notified_moods.get(2, "").endswith("Happy"), str(mood_sync._notified_moods))
 
 # ============ D: sync 插值数学 ============
 print()

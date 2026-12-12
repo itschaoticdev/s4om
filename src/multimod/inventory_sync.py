@@ -131,8 +131,10 @@ def fav_plan(starred_now, local_items, remote_favs):
 
 def _apply_favs(sim, remote_favs):
     try:
-        tracker = sim.sim_info.favorites_tracker
-        if tracker is None or remote_favs is None:
+        if remote_favs is None:
+            return
+        tracker = getattr(sim.sim_info, "favorites_tracker", None)
+        if tracker is None:
             return
         inv = sim.inventory_component
         items = [(o, int(o.definition.id)) for o in inv if o is not None and getattr(o, "definition", None)]

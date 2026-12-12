@@ -175,7 +175,8 @@ while True:
     except Exception:
         break
 check('hello 入队', "hello" in _types, "types={}".format(_types))
-check('heartbeat 入队', "heartbeat" in _types)
+# 12-12: v9.23 tightened this - before the session key exists only hello/welcome are queued (network._recv_loop)
+check('heartbeat 握手前丢弃 (v9.23 白名单只有 hello/welcome)', "heartbeat" not in _types, "types={}".format(_types))
 check('超大帧(>4KB)被丢弃', "chat" not in _types)
 check('丢弃有日志', any("pre-auth oversized frame dropped" in l for l in _LOGS))
 

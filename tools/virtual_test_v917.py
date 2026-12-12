@@ -27,7 +27,10 @@ sys.modules['sims4.math'] = type('M', (), {'Vector3': lambda x, y, z: (x, y, z),
 sys.modules['interactions'] = type('i', (), {})
 sys.modules['interactions.context'] = type('c', (), {
     'InteractionContext': type('IC', (), {'__init__': lambda self, *a, **k: None,
-                                           'SOURCE_SCRIPT': 1, 'PRIORITY_MEDIUM': 2})})
+                                           'SOURCE_SCRIPT': 1, 'PRIORITY_MEDIUM': 2}),
+    'QueueInsertStrategy': type('QIS', (), {'NEXT': 1})})
+# 12-12: Priority lives in interactions.priority in the real game (fork 10-26)
+sys.modules['interactions.priority'] = type('p', (), {'Priority': type('P', (), {'High': 3})})
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from multimod import network
@@ -44,7 +47,7 @@ def check(name, cond, note=""):
 
 # 全局测试状态
 SENT = []          # 模拟 network 发送
-network._log = lambda msg: None
+network._log = (lambda msg: print("    LOG:", msg)) if os.environ.get("V917_LOG") else (lambda msg: None)
 network._notify = lambda msg: None
 
 def reset_net():
@@ -253,6 +256,7 @@ check('A4 回环抑制生效', suppressed)
 simB = FakeSim(200, interactions=[])
 setup_services(sims=[simB], objs=[FakeObj(300, 600)])
 _Svc.instance_mgr[111] = FakeAffordance(111)
+interaction_sync._get_my_sim = lambda: None   # 12-12: sim 200 is another player's (actions never go on my own Sim)
 interaction_sync.process_message({"sim_id": 200, "affordance": 111, "target_id": 300})
 check('A5 对端执行 push_super_affordance', len(simB.pushed) == 1 and simB.pushed[0][0] == 111
       and simB.pushed[0][1] == 300, str(simB.pushed))
@@ -270,6 +274,13 @@ items = inventory_sync.collect_inventory(simInv)
 check('B1 收集背包物品', items == {500: 1, 600: 1}, str(items))
 # 应用：远端多了一个物品 → 补加
 _Svc.instance_mgr[700] = FakeDef(700)
+# 12-12: items are made with objects.system.create_object (fork 10-26; object_manager.create_new_object isn't a game API)
+_made = [0]
+def _create_object(def_id, *a, **k):
+    _made[0] += 1
+    return FakeObj(9000 + _made[0], int(def_id))
+sys.modules['objects'] = type('o', (), {})
+sys.modules['objects.system'] = type('os_', (), {'create_object': staticmethod(_create_object)})
 remote_items = {500: 1, 600: 1, 700: 1, 701: 1, 702: 1}  # 差异 3 ≥ 阈值 3 → 应用补加
 inventory_sync.process_message({"sim_id": 300, "items": remote_items})
 check('B2 远端多物品被补加', len(simInv.inventory_component._items) >= 3, str(len(simInv.inventory_component._items)))
@@ -283,8 +294,13 @@ check('B3 远端少物品被删除', len(simInv2.inventory_component._items) <= 
 simInv3 = FakeSim(500, inv_items=[o1, FakeObj(3, 700)])
 setup_services(sims=[simInv3])
 SENT.clear()
+# 12-12: the old "small difference -> the receiver sends a correction back" is gone (fork 10-26: the owner's PC
+# is the one truth for its Sims' bags). What stays: nobody changes the bag of the Sim I play.
+interaction_sync._get_my_sim = lambda: simInv3
 inventory_sync.process_message({"sim_id": 500, "items": {500: 1, 700: 1, 800: 1}})
-check('B4 微小差异反向广播修正', any(m[1].get("type") == "inventory" for m in SENT))
+check('B4 my own Sim bag is never changed by others', len(simInv3.inventory_component._items) == 2
+      and not any(m[1].get("type") == "inventory" for m in SENT), str(len(simInv3.inventory_component._items)))
+interaction_sync._get_my_sim = lambda: None
 
 # ============ C: relationship_sync ============
 print()
@@ -298,33 +314,33 @@ siA.relationship_tracker.scores[2000] = 30.0
 siB.relationship_tracker.scores[1000] = 25.0
 setup_services(sims=[], hh_infos=[siA, siB])
 _Svc.sim_info_manager().map = {1000: siA, 2000: siB}
-score, bits = relationship_sync._read_relationship(siA, siB)
-check('C1 读关系分数', score == 30.0, str(score))
-# 广播：分数变化超过阈值 → 广播
-relationship_sync._last_scores[(1000, 2000)] = 10.0  # 旧值 10 → 新 30，差 20 > 2
-relationship_sync._last_bits[(1000, 2000)] = ()
-SENT.clear()
-relationship_sync._broadcast(1000, 2000, 30.0, ())
-check('C2 广播 relationship 消息', len(SENT) == 1 and SENT[0][1]["type"] == "relationship"
-      and SENT[0][1]["score"] == 30.0, str(SENT))
-# 应用：远端分数与本地差异 >3 → set
+# 12-12: relationship_sync was rebuilt 10-26 - every track (not one score), the host's game is the one truth,
+# bits removed as well as added. The old C1..C5 (score field, both sides send, >3 threshold) tested the old design.
+rp = relationship_sync.rel_plan
+st, ab, rb = rp({"16650": 5.0, "16651": 40.0}, ["1", "2"], {"16650": 50.0, "16651": 40.5}, ["2", "3"])
+check('C1 track far apart -> set, close one left', st == {"16650": 50.0}, str(st))
+check('C2 bits: host has one we lack -> add, we have one host lacks -> remove', ab == ["3"] and rb == ["1"], str((ab, rb)))
+check('C3 new track on the host -> set', rp({}, [], {"99": 1.0}, [])[0] == {"99": 1.0})
+_net = relationship_sync.network
+class _HostNet:
+    _is_host = True
+    sent = []
+    @staticmethod
+    def _broadcast(m): _HostNet.sent.append(m)
+relationship_sync.network = _HostNet
+relationship_sync._broadcast(1000, 2000, {"16650": 30.0}, ("7",))
+m = _HostNet.sent[-1] if _HostNet.sent else {}
+check('C4 host sends type relationship with tracks + bits', m.get("type") == "relationship"
+      and m.get("tracks") == {"16650": 30.0} and m.get("bits") == ["7"], str(m))
 siC = FakeSimInfo(3000)
-siD = FakeSimInfo(4000)
-siC.relationship_tracker.scores[4000] = 5.0  # 本地 5
-setup_services(sims=[], hh_infos=[siC, siD])
-_Svc.sim_info_manager().map = {3000: siC, 4000: siD}
-_Svc.instance_mgr[999] = FakeBit(999)
-relationship_sync.process_message({"sim_a": 3000, "sim_b": 4000, "score": 50.0, "bits": ["999"]})
-check('C3 分数被应用', siC.relationship_tracker.scores.get(4000) == 50.0, str(siC.relationship_tracker.scores))
-check('C4 关系 bit 被添加', any(getattr(b, "guid64", None) == 999 for b in siC.relationship_tracker.bits.get(4000, [])))
-# 微小差异不应用（防打架）
-siE = FakeSimInfo(5000)
-siF = FakeSimInfo(6000)
-siE.relationship_tracker.scores[6000] = 40.0
-setup_services(sims=[], hh_infos=[siE, siF])
-_Svc.sim_info_manager().map = {5000: siE, 6000: siF}
-relationship_sync.process_message({"sim_a": 5000, "sim_b": 6000, "score": 41.0, "bits": []})
-check('C5 微小差异不应用', siE.relationship_tracker.scores.get(6000) == 40.0, str(siE.relationship_tracker.scores))
+siC.relationship_tracker.scores[4000] = 5.0
+relationship_sync.process_message({"sim_a": 3000, "sim_b": 4000, "tracks": {"16650": 50.0}, "bits": []})
+check('C5 the host ignores relationship messages (its game is the truth)', siC.relationship_tracker.scores.get(4000) == 5.0)
+_HostNet._is_host = False
+_HostNet.sent = []
+relationship_sync._broadcast(1000, 2000, {"16650": 30.0}, ())
+check('C6 a joiner never sends relationships', _HostNet.sent == [])
+relationship_sync.network = _net
 
 # ============ D: buy_sync ============
 print()
