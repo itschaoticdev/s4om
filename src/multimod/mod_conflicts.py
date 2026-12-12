@@ -35,6 +35,9 @@ _found = []
 _moved = []
 _returned = []   # 12-08: moved out before and back again (the other mod's launcher reinstalls it)
 _told = [False]
+_copies = []        # 12-12: other script archives holding S4OM itself
+_me = [""]
+_told_copies = [False]
 
 
 def _stem(name):
@@ -105,6 +108,69 @@ def find(mods_dir, max_entries=MAX_ENTRIES, max_depth=MAX_DEPTH, max_dir_depth=M
         if seen >= max_entries:
             break
     return found
+
+
+def archive_is_s4om(path):
+    """True when a script archive holds S4OM's own package (multimod/), whatever it is called."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            return any(n.replace("\\", "/").startswith("multimod/") for n in z.namelist())
+    except Exception:
+        return False
+
+
+def other_s4om_copies(mods_dir, me, max_depth=MAX_DEPTH, max_archives=MAX_ARCHIVES):
+    """Paths (relative to Mods) of script archives holding S4OM other than the one running (me). 12-12: two
+    copies (an old CurseForge download next to the app's S4OM.ts4script) both put a "multimod" package on
+    the game's path; only one is used and it can be the OLD one, so the player stays on an old version
+    however often they update. Nothing is moved: the copy in use may be the older one."""
+    out, archives = [], 0
+    me_n = os.path.normcase(os.path.abspath(me)) if me else ""
+    root_depth = mods_dir.rstrip("\\/").count(os.sep)
+    for here, dirs, files in os.walk(mods_dir):
+        depth = here.rstrip("\\/").count(os.sep) - root_depth
+        if depth + 1 >= max_depth:
+            dirs[:] = []
+        for f in files:
+            if not f.lower().endswith(ARCHIVE_EXT) or archives >= max_archives:
+                continue
+            p = os.path.join(here, f)
+            if os.path.normcase(os.path.abspath(p)) == me_n:
+                continue
+            archives += 1
+            if archive_is_s4om(p):
+                out.append(os.path.relpath(p, mods_dir))
+    return sorted(out)
+
+
+def copies_message(copies, me):
+    """Pure (tested)."""
+    other = "Mods\\" + copies[0] + (" (+{} more)".format(len(copies) - 1) if len(copies) > 1 else "")
+    return ("S4OM: there are two copies of S4OM in your Mods folder: {} and {}. The game only uses one "
+            "(this time {}), which can be an old one. Delete the copy you don't need and restart the game - "
+            "the S4OM app keeps the one called S4OM.ts4script up to date.".format(
+                os.path.basename(me) if me else "S4OM.ts4script", other,
+                os.path.basename(me) if me else "?"))
+
+
+def check_copies():
+    try:
+        from multimod import update_check as _uc
+        me = _uc.archive_path() or ""
+        mods = _userdir.sims_path("Mods")
+        if not me or not os.path.isdir(mods):
+            return []
+        copies = other_s4om_copies(mods, me)
+    except Exception as e:
+        network._log("mod check (S4OM copies) error: {}".format(e))
+        return []
+    _copies[:] = copies
+    _me[0] = me
+    if copies:
+        network._log("mod check: {} other copy/copies of S4OM in Mods: {} (this game runs {})".format(
+            len(copies), ", ".join(copies[:5]), me))
+    return copies
 
 
 def check():
@@ -179,6 +245,10 @@ def on_lot():
     if _found and not _told[0]:
         _told[0] = True
         network._notify(message(_found, _moved, _returned))
+    if _copies and not _told_copies[0]:
+        _told_copies[0] = True
+        network._notify(copies_message(_copies, _me[0]))
 
 
 check()
+check_copies()

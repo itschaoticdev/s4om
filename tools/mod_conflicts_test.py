@@ -71,4 +71,21 @@ t("came back: found again while a copy is in the disabled folder", back == ["S4M
 t("came back: nothing when the disabled folder has no copy", mc.came_back(["Other.ts4script"], dis) == [])
 m = mc.message(["S4MP.ts4script"], ["S4MP.ts4script"], back)
 t("came-back notice says something puts it back and how to stop it", "puts it back" in m and "launcher" in m and "Mods\S4MP" in m)
+# 12-12: two copies of S4OM itself (old download next to the app's S4OM.ts4script)
+m2 = os.path.join(tmp, "Mods2"); os.makedirs(os.path.join(m2, "old", "deeper"))
+def _s4(p):
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("multimod/__init__.pyc", b"x")
+me = os.path.join(m2, "S4OM.ts4script"); _s4(me)
+_s4(os.path.join(m2, "S4OM-mod-0.7.6.21.ts4script"))
+_s4(os.path.join(m2, "old", "S4OM (1).ts4script"))
+_s4(os.path.join(m2, "old", "deeper", "S4OM too deep.ts4script"))   # 3 levels: the game doesn't load it
+with zipfile.ZipFile(os.path.join(m2, "MCCC.ts4script"), "w") as z:
+    z.writestr("mc_cmd/__init__.pyc", b"x")
+open(os.path.join(m2, "broken.ts4script"), "w").close()
+cp = mc.other_s4om_copies(m2, me)
+t("copies: finds the other S4OM archives, not the running one", cp == sorted(["S4OM-mod-0.7.6.21.ts4script", os.path.join("old", "S4OM (1).ts4script")]))
+t("copies: none when only the running one", mc.other_s4om_copies(os.path.join(m2, "old", "deeper"), os.path.join(m2, "old", "deeper", "S4OM too deep.ts4script")) == [])
+cm = mc.copies_message(cp, me)
+t("copies notice names both files and what to do", "S4OM.ts4script" in cm and "S4OM-mod-0.7.6.21" in cm and "Delete" in cm and "+1 more" in cm)
 print("%d/%d passed" % (ok, ok))
