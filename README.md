@@ -55,9 +55,11 @@ S4OM is a fork of **SimSync / Sims4Multiplayer** by sora and k
 (https://github.com/mo9652962-ai/sims4-multiplayer-dev). The original README is in
 [README.zh-CN.md](README.zh-CN.md). Licensed under the **GNU GPL v3.0** - see [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
 
+Modifications in this fork: Copyright (c) 2026 Breakneck LLC. S4OM and its logo are names of Breakneck LLC; forks must use a different name. Breakneck LLC enforces its copyright and licence, including DMCA takedowns and legal action.
+
 Fixes made in this fork include: a handshake race that dropped the host's initial world
 state, client chat not reaching other clients in rooms of 3+, chat sender names,
 launcher-started hosts never becoming host, and reconnects that silently broke the
 session key.
 
-The Sims is a trademark of Electronic Arts Inc.
+S4OM is made by Breakneck LLC. The Sims is a trademark of Electronic Arts Inc.
