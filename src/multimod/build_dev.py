@@ -1314,6 +1314,30 @@ try:
                     res = {"obj": str(obj), "n_containers": len(cons), "joiner_add": j_add, "joiner_back": j_back,
                            "host_up": h_up, "restored": _iv.collect_inventory(obj) == before}
                 network._log("opsdev objinv: {}".format(res))
+            elif what == "staterefresh":           # joiner-only broken/dirty state put back by the host's minute refresh
+                from multimod import object_state_sync as _o, buy_sync as _bs
+                cand = None
+                for o in _bs._iter_lot_objects():
+                    st = _o.read_states(o)
+                    sc = getattr(o, "state_component", None)
+                    for sg in st:
+                        state = next((s_ for s_ in sc.keys() if str(int(s_.guid64)) == sg), None) if sc else None
+                        others = [v for v in getattr(state, "values", ()) if int(v.guid64) != st[sg]] if state else []
+                        if others:
+                            cand = (o, state, others[0], st)
+                            break
+                    if cand:
+                        break
+                if cand is None:
+                    res = "no object with a changeable state"
+                else:
+                    o, state, other, st = cand
+                    o.set_state(state, other)
+                    drifted = _o.read_states(o) != st
+                    _o.process_message({"type": "object_state", "batch": {str(int(o.id)): st}})
+                    res = {"obj": str(o), "state": state.__name__, "drifted": drifted, "fixed": _o.read_states(o) == st,
+                           "again_changes": _o._apply_states(int(o.id), st)}
+                network._log("opsdev staterefresh: {}".format(res))
             elif what == "firehost":               # host: a fire sends fire_new, the list, and fire_out when it goes
                 import services as _sv
                 from multimod import fire_sync as _f, buy_sync as _bs

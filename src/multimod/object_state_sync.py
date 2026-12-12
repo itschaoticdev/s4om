@@ -14,6 +14,8 @@ CHECK_EVERY = 3.0
 KEYWORDS = ("broken", "dirt", "clean", "burn", "spoil", "fresh", "fire", "repair", "wear", "puddle", "rot")
 _sent = {}          # obj id -> {state guid: value guid} last sent
 _last = 0.0
+_last_full = 0.0
+FULL_EVERY = 60.0
 
 
 def interesting(name):
@@ -222,18 +224,27 @@ def tick(now=None):
     if not network._is_host or not network._clients or now - _last < CHECK_EVERY:
         return
     _last = now
+    global _last_full
+    full = now - _last_full >= FULL_EVERY
+    if full:
+        _last_full = now
     try:
         from multimod import buy_sync
+        batch = {}
         for obj in buy_sync._iter_lot_objects():
             st = read_states(obj)
             oid = int(obj.id)
             prev = _sent.get(oid)
             _sent[oid] = st
+            if full and st:
+                batch[str(buy_sync._wire_id(oid))] = st
             if prev is None or prev == st:
                 continue                # first look = everyone loaded the same save
             changed = {k: v for k, v in st.items() if prev.get(k) != v}
             network._broadcast({"type": "object_state", "obj_id": buy_sync._wire_id(oid), "states": changed})
             network._log("object_state: {} {}".format(oid, changed))
+        if batch:       # 12-11: everything once a minute - an object that broke on a joiner's PC only came back
+            network._broadcast({"type": "object_state", "batch": batch})
     except Exception as e:
         network._log("object_state tick error: {}".format(e))
 
@@ -245,21 +256,37 @@ def reset():
 def process_message(data):
     if network._is_host:
         return
+    if data.get("batch"):
+        n = 0
+        for oid, states in data["batch"].items():
+            n += _apply_states(int(oid), states, quiet=True)
+        if n:
+            network._log("object_state: refresh fixed {} state(s)".format(n))
+        return
+    _apply_states(int(data.get("obj_id", 0)), data.get("states") or {})
+
+
+def _apply_states(oid, states, quiet=False):
+    """-> how many states actually changed here."""
+    n = 0
     try:
         import services
         import sims4.resources
         from multimod import buy_sync
-        obj = buy_sync._local_obj(int(data.get("obj_id", 0)))
+        obj = buy_sync._local_obj(oid)
         if obj is None or getattr(obj, "state_component", None) is None:
-            return
+            return 0
         mgr = services.get_instance_manager(sims4.resources.Types.OBJECT_STATE)
-        for sg, vg in (data.get("states") or {}).items():
+        for sg, vg in states.items():
             state, value = mgr.get(int(sg)), mgr.get(int(vg))
-            if state is not None and value is not None and obj.has_state(state):
+            if state is not None and value is not None and obj.has_state(state) and obj.get_state(state) is not value:
                 obj.set_state(state, value, from_sync=True)
-        network._log("object_state: applied {} on {}".format(data.get("states"), obj.id))
+                n += 1
+        if n and not quiet:
+            network._log("object_state: applied {} on {}".format(states, obj.id))
     except Exception as e:
         network._log("object_state apply error: {}".format(e))
+    return n
 
 
 # ---------- testing ----------
