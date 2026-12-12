@@ -121,10 +121,104 @@ def on_dust(data):
         network._log("lot_dust apply error: {}".format(e))
 
 
+# 12-11 (S4MP zone_modifier_sync parity) lot traits / lot challenges: picked in build mode on ONE PC
+# (written into that zone's save data, applied when build mode closes), so they stayed there unless
+# the build also changed walls (lot_live). Whoever sees the list change sends it; everyone sets the
+# same list and lets the game apply it (enter/exit loots, object actions, schedules).
+TRAITS_EVERY = 2.0
+TRAITS_HEAL = 60.0
+_traits_seen = {}   # zone id -> tuple of trait guids last seen / applied
+_traits_last = 0.0
+_traits_heal = 0.0
+
+
+def traits_change(prev, cur):
+    """Pure (tested): the list to send, or None (first look = everyone loaded the same save)."""
+    if prev is None or tuple(prev) == tuple(cur):
+        return None
+    return list(cur)
+
+
+def _zone_data(zone_id):
+    import services
+    return services.get_persistence_service().get_zone_proto_buff(int(zone_id))
+
+
+def read_traits(zone_id):
+    zd = _zone_data(zone_id)
+    return tuple(int(t) for t in zd.lot_traits) if zd is not None else None
+
+
+def _send(msg):
+    if network._is_host:
+        network._broadcast(msg)
+    else:
+        network._send_json(network._client_socket, msg)
+
+
+def traits_tick(now=None):
+    global _traits_last, _traits_seen, _traits_heal
+    now = now or time.time()
+    if now - _traits_last < TRAITS_EVERY:
+        return
+    _traits_last = now
+    if not ((network._is_host and network._clients) or network._client_socket is not None):
+        _traits_seen = {}
+        return
+    try:
+        import services
+        zid = int(services.current_zone_id() or 0)
+        if not zid:
+            return
+        cur = read_traits(zid)
+        if cur is None:
+            return
+        out = traits_change(_traits_seen.get(zid), cur)
+        _traits_seen[zid] = cur
+        heal = network._is_host and now - _traits_heal >= TRAITS_HEAL
+        if out is not None or heal:
+            _traits_heal = now if network._is_host else _traits_heal
+            _send({"type": "lot_traits", "zone": zid, "traits": list(cur), "heal": out is None})
+            if out is not None:
+                network._log("lot_traits: sent {} for zone {}".format(out, zid))
+    except Exception as e:
+        network._log("lot_traits tick error: {}".format(e))
+
+
+def on_traits(data):
+    try:
+        import services
+        zid = int(data.get("zone") or 0)
+        want = tuple(int(t) for t in (data.get("traits") or ()))
+        zd = _zone_data(zid) if zid else None
+        if zd is None:
+            return
+        have = tuple(int(t) for t in zd.lot_traits)
+        _traits_seen[zid] = want              # ours now - not a change to send back
+        if have == want:
+            return
+        if data.get("heal") and zid == int(services.current_zone_id() or 0):
+            try:
+                if services.current_zone().is_in_build_buy:
+                    _traits_seen[zid] = have  # this player is editing right now - theirs goes out on change
+                    return
+            except Exception:
+                pass
+        zd.ClearField("lot_traits")
+        for t in want:
+            zd.lot_traits.append(t)
+        if zid == int(services.current_zone_id() or 0):
+            services.get_zone_modifier_service().check_for_and_apply_new_zone_modifiers(zid)
+        network._log("lot_traits: zone {} {} -> {}".format(zid, list(have), list(want)))
+    except Exception as e:
+        network._log("lot_traits apply error: {}".format(e))
+
+
 def tick(now=None):
     global _last
     now = now or time.time()
     dust_tick(now)
+    traits_tick(now)
     if not network._is_host or not network._clients or now - _last < CHECK_EVERY:
         return
     _last = now

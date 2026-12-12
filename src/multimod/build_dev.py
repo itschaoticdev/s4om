@@ -985,6 +985,24 @@ try:
                         info["cleanup"] = repr(e)
                 res = info
                 network._log("opsdev death: {}".format(info))
+            elif what == "traits":                 # lot traits: a message from another PC sets + applies them here
+                import services as _sv
+                import sims4.resources as _r
+                from multimod import object_state_sync as _o
+                zid = int(_sv.current_zone_id())
+                before = _o.read_traits(zid)
+                mgr = _sv.get_instance_manager(_r.Types.ZONE_MODIFIER)
+                pick = next((m for m in mgr.types.values() if not getattr(m, "zone_modifier_locked", False)
+                             and int(m.guid64) not in before), None)
+                want = (list(before) + [int(pick.guid64)])[-3:]
+                _o.on_traits({"zone": zid, "traits": want})
+                zm = _sv.get_zone_modifier_service().get_zone_modifiers(zid)
+                info = {"before": list(before), "pick": str(pick), "after": list(_o.read_traits(zid)),
+                        "applied": pick in zm, "seen": list(_o._traits_seen.get(zid, ()))}
+                _o.on_traits({"zone": zid, "traits": list(before)})
+                info["restored"] = _o.read_traits(zid) == before and pick not in _sv.get_zone_modifier_service().get_zone_modifiers(zid)
+                res = info
+                network._log("opsdev traits: {}".format(info))
             elif what == "savecheck2":
                 import os as _os
                 path, before = _st.get("savecheck", (None, 0))

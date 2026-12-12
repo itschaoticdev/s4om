@@ -367,6 +367,17 @@ def birth_tests():
     check("death: deaths relayed to every joiner", "sim_died" in nw.PEER_RELAY_TYPES)
 
 
+def traits_tests():
+    from multimod import object_state_sync as oss
+    from multimod import network as nw
+    check("lot traits: first look sends nothing", oss.traits_change(None, (1, 2)) is None)
+    check("lot traits: same list sends nothing", oss.traits_change((1, 2), (1, 2)) is None)
+    check("lot traits: a change sends the whole new list", oss.traits_change((1, 2), (1, 3)) == [1, 3])
+    check("lot traits: all removed is still a change", oss.traits_change((1,), ()) == [])
+    check("lot traits: any player's change reaches everyone", "lot_traits" in nw.PEER_RELAY_TYPES)
+    check("lot traits: waits for the lot to load", "lot_traits" in nw.ZONE_EVENT_TYPES)
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -381,6 +392,7 @@ def main():
     cheat_tests()
     career_tests()
     birth_tests()
+    traits_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 
