@@ -554,6 +554,37 @@ def _is_baby_bassinet(def_id):
         return False
 
 
+def pick_obj_id(rid, taken):
+    """Pure (tested): the id to create a mirrored object with - the sender's own when it is free here, else
+    0 (the game picks one; the _remote_ids remap covers it). 12-12, idea from S4MP / s4-online (round-3
+    review): every PC creates the object under the SAME id, as objects loaded from the shared save already
+    are, so anything that names it later (interactions, inventory, state, slots) finds it with no remap."""
+    try:
+        rid = int(rid)
+    except (TypeError, ValueError):
+        return 0
+    if rid <= 0 or rid >= (1 << 64):
+        return 0
+    try:
+        return 0 if taken(rid) else rid
+    except Exception:
+        return 0
+
+
+def _id_taken(oid):
+    """Anything in this game already using that id (objects, inventory objects, Sims)."""
+    import services
+    om = services.object_manager()
+    if om is None or om.get(oid) is not None:
+        return True
+    zone = services.current_zone()
+    im = getattr(zone, "inventory_manager", None) if zone is not None else None
+    if im is not None and im.get(oid) is not None:
+        return True
+    sm = services.sim_info_manager()
+    return sm is not None and sm.get(oid) is not None
+
+
 def _local_obj(remote_id):
     import services
     om = services.object_manager()
@@ -675,7 +706,13 @@ def process_message(data):
                     data.get("def_id"), rid, twin))
                 return
             from objects.system import create_object
-            obj = create_object(int(data["def_id"]))
+            want = pick_obj_id(rid, _id_taken)
+            obj = create_object(int(data["def_id"]), obj_id=want) if want else None
+            if obj is None:
+                if want:
+                    network._log("buy_sync: could not make {} under its own id {} - new id".format(
+                        data.get("def_id"), rid))
+                obj = create_object(int(data["def_id"]))
             if obj is None:
                 return
             if data.get("data"):

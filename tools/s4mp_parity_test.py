@@ -693,6 +693,14 @@ def hint_tests():
     check("other failures keep the 20-try backoff", net.reconnect_plan(1.5, "")[1] == 20 and net.reconnect_plan(1.5, "")[0] == 3.0)
     check("backoff still caps at 60 s", net.reconnect_plan(48.0, "ERR AUTH")[0] == 60.0)
     check("room not open notice says it keeps trying", "keeps checking" in net.RELAY_ERRORS["ERR NO_ROOM"])
+    from multimod import buy_sync as _bs
+    check("same id: sender id used when free", _bs.pick_obj_id(123456789, lambda i: False) == 123456789)
+    check("same id: taken here -> game picks", _bs.pick_obj_id(123456789, lambda i: True) == 0)
+    check("same id: bad ids -> game picks", _bs.pick_obj_id(0, lambda i: False) == 0 and _bs.pick_obj_id(-5, lambda i: False) == 0
+          and _bs.pick_obj_id(1 << 64, lambda i: False) == 0 and _bs.pick_obj_id("x", lambda i: False) == 0)
+    def _boom(i):
+        raise RuntimeError("no zone")
+    check("same id: lookup error -> game picks", _bs.pick_obj_id(42, _boom) == 0)
     check("join hint: anything else keeps the error", net.connect_hint(ValueError("ERR X"), "h") == "Connection failed: ERR X")
 
 
