@@ -222,11 +222,17 @@ def _apply_inventory(sim, remote_items):
                     inv.try_remove_object_by_id(obj.id, count=n)
                     count -= n
         from objects.system import create_object
+        hh_id = int(getattr(getattr(sim, "sim_info", None), "household_id", 0) or 0)
         for def_id, count in add.items():
             for _ in range(count):
                 obj = create_object(def_id)
                 if obj is None:
                     break
+                if hh_id:
+                    try:        # 12-11: owned by the family like the owner's copy - collections count it
+                        obj.set_household_owner_id(hh_id)
+                    except Exception:
+                        pass
                 if not inv.player_try_add_object(obj):
                     obj.destroy(source=obj, cause="S4OM: couldn't put the item in the inventory")
                     break

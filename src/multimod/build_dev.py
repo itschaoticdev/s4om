@@ -1176,6 +1176,28 @@ try:
                             o.destroy(source=o, cause="S4OM test leftover")
                 res = out
                 network._log("opsdev urns: {}".format(out))
+            elif what == "collect":                # inventory_sync adds a collectible -> the family's collection counts it
+                import services as _sv
+                from multimod import inventory_sync as _iv
+                from objects.collection_manager import ObjectCollectionData as _C
+                hh = _sv.active_household()
+                ct = hh.collection_tracker
+                _C.initialize_collection_data()
+                pick = next((d for d in _C._COLLECTION_DATA if d not in ct._collections), None)
+                sim = _sv.active_sim_info().get_sim_instance()
+                items = _iv.collect_inventory(sim)
+                want = dict(items)
+                want[int(pick)] = want.get(int(pick), 0) + 1
+                _iv._apply_inventory(sim, want)
+                got = int(pick) in ct._collections
+                obj = next((o for o in sim.inventory_component if int(o.definition.id) == int(pick)), None)
+                info = {"pick": pick, "in_bag": obj is not None, "collected": got,
+                        "owner_ok": obj is not None and obj.household_owner_id == hh.id}
+                _iv._apply_inventory(sim, items)                 # take it back out
+                ct._collections.pop(int(pick), None)
+                info["cleaned"] = _iv.collect_inventory(sim) == items
+                res = info
+                network._log("opsdev collect: {}".format(info))
             elif what == "milestones":             # a throwaway Sim gets another PC's milestone through sim_state
                 import services as _sv
                 from multimod import sim_state_sync as _s
