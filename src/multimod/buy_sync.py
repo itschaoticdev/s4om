@@ -247,7 +247,19 @@ def _obj_state(obj):
             scale = round(float(obj.scale), 3)
         except Exception:
             scale = 1.0
-        return (float(pos.x), float(pos.y), float(pos.z), rot, level, def_id, scale, _light(obj))
+        return (float(pos.x), float(pos.y), float(pos.z), rot, level, def_id, scale, _light(obj), _name(obj))
+    except Exception:
+        return None
+
+
+def _name(obj):
+    """(custom name, custom description) a player gave the object (Rename / paintings, fish, plants...),
+    None when it can't have one. 12-11: only that player's PC showed it."""
+    if getattr(obj, "name_component", None) is None:
+        return None
+    try:
+        n, d = getattr(obj, "custom_name", None), getattr(obj, "custom_description", None)
+        return (str(n) if n else "", str(d) if d else "")
     except Exception:
         return None
 
@@ -284,6 +296,8 @@ def _restyled(prev, cur):
         return True
     if len(prev) > 7 and len(cur) > 7 and cur[7] is not None and prev[7] != cur[7]:
         return True                    # light colour / intensity
+    if len(prev) > 8 and len(cur) > 8 and cur[8] is not None and prev[8] is not None and prev[8] != cur[8]:
+        return True                    # renamed
     if len(prev) > 6 and len(cur) > 6:
         try:
             return abs(float(prev[6]) - float(cur[6])) >= SCALE_THRESHOLD
@@ -361,11 +375,12 @@ def poll_once():
         elif kind == "look":
             _send({"type": "object_look", "obj_id": wid, "def_id": st[5],
                    "scale": st[6] if len(st) > 6 else 1.0, "light": st[7] if len(st) > 7 else None,
-                   "ts": time.time()})
+                   "name": st[8] if len(st) > 8 else None, "ts": time.time()})
         elif kind == "new" and st[5]:
             _send({"type": "object_new", "obj_id": wid, "def_id": st[5], "x": st[0], "y": st[1], "z": st[2],
                    "rot": st[3], "level": st[4], "scale": st[6] if len(st) > 6 else 1.0,
-                   "light": st[7] if len(st) > 7 else None, "ts": time.time()})
+                   "light": st[7] if len(st) > 7 else None, "name": st[8] if len(st) > 8 and st[8] and any(st[8]) else None,
+                   "ts": time.time()})
         elif kind == "del":
             _send({"type": "object_del", "obj_id": wid, "ts": time.time()})
             _local_to_remote.pop(oid, None)
@@ -420,9 +435,19 @@ def _remember(obj):
             _last_objs[int(obj.id)] = st      # so our poll doesn't send it straight back
 
 
-def _apply_look(obj, def_id, scale, light=None):
-    """Another player's colour (definition) / size / light for this object. Returns what changed."""
+def _apply_look(obj, def_id, scale, light=None, name=None):
+    """Another player's colour (definition) / size / light / name for this object. Returns what changed."""
     changed = []
+    if name is not None and getattr(obj, "name_component", None) is not None:
+        try:
+            if tuple(name) != (_name(obj) or ("", "")):
+                obj.name_component.set_custom_name(name[0] or "")
+                if (getattr(obj, "custom_name", None) or "") != (name[0] or ""):
+                    obj.custom_name = name[0] or None      # Allow Name off (e.g. a crafted painting's title)
+                obj.name_component.set_custom_description(name[1] or "", force_set=True)
+                changed.append("name")
+        except Exception as e:
+            network._log("buy_sync: rename failed: {}".format(e))
     if light:
         try:
             color, inten = light[0], light[1]
@@ -473,7 +498,7 @@ def process_message(data):
             obj = _local_obj(rid)
             if obj is None:
                 return
-            changed = _apply_look(obj, data.get("def_id"), data.get("scale"), data.get("light"))
+            changed = _apply_look(obj, data.get("def_id"), data.get("scale"), data.get("light"), data.get("name"))
             _remember(obj)
             if changed:
                 network._log("buy_sync: {} of {} changed ({})".format(" + ".join(changed), int(obj.id), data.get("def_id")))
@@ -507,8 +532,8 @@ def process_message(data):
                 build_buy.add_object_to_buildbuy_system(obj.id)
             except Exception as e:
                 network._log("buy_sync place error: {}".format(e))
-            if data.get("scale") not in (None, 1, 1.0) or data.get("light"):
-                _apply_look(obj, None, data.get("scale"), data.get("light"))
+            if data.get("scale") not in (None, 1, 1.0) or data.get("light") or data.get("name"):
+                _apply_look(obj, None, data.get("scale"), data.get("light"), data.get("name"))
             _remember(obj)
             network._log("buy_sync: placed def {} as {} at {:.1f},{:.1f}".format(data.get("def_id"), int(obj.id), x, z))
             return

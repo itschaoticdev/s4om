@@ -1149,6 +1149,33 @@ try:
                         info["cleanup"] = repr(e)
                 res = info
                 network._log("opsdev names: {}".format(info))
+            elif what == "objname":                # another PC renamed a lot object -> object_look with a name
+                from multimod import buy_sync as _bs
+                obj = next((o for o in _bs._iter_lot_objects() if getattr(o, "name_component", None) is not None), None)
+                if obj is None:
+                    res = "no object with a name component"
+                else:
+                    before = _bs._name(obj)
+                    _bs.process_message({"type": "object_look", "obj_id": int(obj.id), "name": ["S4OM Name", "S4OM text"]})
+                    after = _bs._name(obj)
+                    st = _bs._obj_state(obj)
+                    _bs.process_message({"type": "object_look", "obj_id": int(obj.id), "name": list(before or ("", ""))})
+                    res = {"obj": str(obj), "before": before, "after": after, "state_has_name": st[8] if st else None,
+                           "restored": _bs._name(obj) == before}
+                network._log("opsdev objname: {}".format(res))
+            elif what == "urns":                   # list urns on the lot + whose they are (test leftovers?)
+                import services as _sv
+                from multimod import buy_sync as _bs
+                out = []
+                for o in _bs._iter_lot_objects():
+                    if "Urnstone" in type(o).__name__ or "urnstone" in str(o).lower():
+                        sid = o.get_stored_sim_id() if hasattr(o, "get_stored_sim_id") else None
+                        si = _sv.sim_info_manager().get(sid) if sid else None
+                        out.append([int(o.id), str(o), sid, str(si) if si else None])
+                        if arg == "clean" and sid and si is None:
+                            o.destroy(source=o, cause="S4OM test leftover")
+                res = out
+                network._log("opsdev urns: {}".format(out))
             elif what == "milestones":             # a throwaway Sim gets another PC's milestone through sim_state
                 import services as _sv
                 from multimod import sim_state_sync as _s

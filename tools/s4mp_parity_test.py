@@ -484,6 +484,16 @@ def names_tests():
           ls.fingerprint({"names": ["A"]}) != ls.fingerprint({"names": ["B"]}))
 
 
+def objname_tests():
+    from multimod import buy_sync as bs
+    a = (1.0, 0.0, 1.0, 0.0, 0, 5, 1.0, None, ("", ""))
+    b = a[:8] + (("Mona", ""),)
+    check("object name: a rename is a look change", bs._restyled(a, b) is True)
+    check("object name: no name component (None) is not a change", bs._restyled(a[:8] + (None,), a) is False)
+    ev = bs.diff({7: a}, {7: b})
+    check("object name: diff sends it as a look", any(k == "look" for k, _, _ in ev))
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -505,6 +515,7 @@ def main():
     life_tests()
     family_inv_tests()
     names_tests()
+    objname_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 
