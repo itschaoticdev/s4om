@@ -74,6 +74,24 @@ def match_op_made(op_made, def_id, x, y, z, taken=(), max_dist=OP_MATCH_DIST):
     return best
 
 
+# 12-11: TWINS. Interactions run on every PC (interaction_sync), so cooking, crafting, woodwork... made
+# their own tray / pan / meal on each PC, and buy_sync then copied each PC's one to the others: two
+# meals, two trays (live logs: IngredientTray, FryingPan, HotDog, FruitCake, WoodworkInProgress...).
+# Now an incoming object_new next to a fresh object of ours of the same kind is linked to it instead
+# of copied, and a fresh object of ours next to a fresh copy replaces that copy.
+TWIN_DIST = 1.5            # metres (a carried item sits in each PC's own Sim's hands)
+TWIN_WINDOW = 90.0
+_born = {}                 # our obj_id -> (def_id, x, y, z, when): made on this PC, sent as new
+_copies = {}               # our obj_id -> (remote id, def_id, x, y, z, when): made here from object_new
+_suppress = set()          # our ids the poll must not report (a replaced copy being removed)
+_twin_kill = []            # copies to destroy on the main thread
+
+
+def fresh(entries, now, window=TWIN_WINDOW, taken=()):
+    """Pure (tested): {id: (def, x, y, z, when)} younger than `window` and not already linked."""
+    return {k: v for k, v in entries.items() if now - v[4] < window and k not in taken}
+
+
 def absorb_build_op(now=None):
     """build_ops ran another player's op here (main thread): what it added/removed is theirs."""
     now = time.time() if now is None else now
@@ -119,7 +137,16 @@ def _crafted(oid):
 
 
 def data_tick():
-    """Main thread: send waiting object_new messages with the object's save data (12-11)."""
+    """Main thread: send waiting object_new messages with the object's save data (12-11); remove
+    copies that turned out to be twins of our own objects."""
+    while _twin_kill:
+        try:
+            import services
+            o = services.object_manager().get(_twin_kill.pop(0))
+            if o is not None:
+                o.destroy(source=o, cause="S4OM: twin of our own object")
+        except Exception as e:
+            network._log("buy_sync: twin remove failed: {}".format(e))
     if not _new_pending:
         return
     import base64
@@ -408,7 +435,34 @@ def poll_once():
         _last_objs.clear()
         _last_objs.update(current)
         _baseline_done = bool(current) or _baseline_done
+    now = time.time()
+    for kind, oid, st in list(events):
+        if kind == "new" and st and st[5] and oid not in _suppress:
+            with _lock:
+                cps = fresh({c: v[1:] for c, v in _copies.items()}, now)
+                hit = match_op_made(cps, st[5], st[0], st[1], st[2], max_dist=TWIN_DIST)
+                if hit is not None:
+                    rid = _copies.pop(hit)[0]
+                    _remote_ids[rid] = oid
+                    _local_to_remote[oid] = rid
+                    _local_to_remote.pop(hit, None)
+                    _suppress.add(hit)
+                    _twin_kill.append(hit)
+                else:
+                    _born[oid] = (st[5], st[0], st[1], st[2], now)
+            if hit is not None:
+                if network is not None:
+                    network._log("buy_sync: our def {} {} is the twin of copy {} - copy removed".format(st[5], oid, hit))
+                events.remove((kind, oid, st))
+    for k in [k for k, v in list(_born.items()) if now - v[4] > TWIN_WINDOW]:
+        _born.pop(k, None)
+    for k in [k for k, v in list(_copies.items()) if now - v[5] > TWIN_WINDOW]:
+        _copies.pop(k, None)
     for kind, oid, st in events:
+        if oid in _suppress:
+            if kind == "del":
+                _suppress.discard(oid)
+            continue
         wid = _wire_id(oid)
         if kind == "pos":
             _send({"type": "object_pos", "obj_id": wid, "x": st[0], "y": st[1], "z": st[2], "rot": st[3],
@@ -565,6 +619,17 @@ def process_message(data):
             if not data.get("_waited") and _ops_flowing(time.time()):
                 _deferred.append((time.time() + OP_DEFER, data))
                 return
+            with _lock:
+                twin = match_op_made(fresh(_born, time.time(), taken=_local_to_remote), int(data["def_id"]),
+                                     x, y, z, max_dist=TWIN_DIST)
+                if twin is not None:
+                    _born.pop(twin, None)
+                    _remote_ids[rid] = twin
+                    _local_to_remote[twin] = rid
+            if twin is not None:
+                network._log("buy_sync: def {} from {} = our own {} (same interaction ran here)".format(
+                    data.get("def_id"), rid, twin))
+                return
             from objects.system import create_object
             obj = create_object(int(data["def_id"]))
             if obj is None:
@@ -580,6 +645,7 @@ def process_message(data):
                     network._log("buy_sync: object data load failed: {}".format(e))
             _remote_ids[rid] = int(obj.id)
             _local_to_remote[int(obj.id)] = rid
+            _copies[int(obj.id)] = (rid, int(data["def_id"]), x, y, z, time.time())
             try:
                 import build_buy
                 obj.location = _location(x, y, z, rot, level)

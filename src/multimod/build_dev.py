@@ -1166,16 +1166,16 @@ try:
             elif what == "urns":                   # list urns on the lot + whose they are (test leftovers?)
                 import services as _sv
                 from multimod import buy_sync as _bs
-                out = []
+                found = []
                 for o in _bs._iter_lot_objects():
                     if "Urnstone" in type(o).__name__ or "urnstone" in str(o).lower():
                         sid = o.get_stored_sim_id() if hasattr(o, "get_stored_sim_id") else None
                         si = _sv.sim_info_manager().get(sid) if sid else None
-                        out.append([int(o.id), str(o), sid, str(si) if si else None])
+                        found.append([int(o.id), str(o), sid, str(si) if si else None])
                         if arg == "clean" and sid and si is None:
                             o.destroy(source=o, cause="S4OM test leftover")
-                res = out
-                network._log("opsdev urns: {}".format(out))
+                res = found
+                network._log("opsdev urns: {}".format(found))
             elif what == "collect":                # inventory_sync adds a collectible -> the family's collection counts it
                 import services as _sv
                 from multimod import inventory_sync as _iv
@@ -1314,6 +1314,61 @@ try:
                     res = {"obj": str(obj), "n_containers": len(cons), "joiner_add": j_add, "joiner_back": j_back,
                            "host_up": h_up, "restored": _iv.collect_inventory(obj) == before}
                 network._log("opsdev objinv: {}".format(res))
+            elif what == "twins":                  # mirrored-interaction objects: link instead of copy, both orders
+                import time as _t
+                import id_generator
+                from multimod import buy_sync as _bs
+                from objects.system import create_object
+                spot = next(iter(_bs._iter_lot_objects()))
+                p = spot.position
+                D = int(arg or 8493)                   # IngredientTray_Veg
+                info = {}
+                _bs.poll_once()                        # baseline
+                _bs._baseline_done = True
+                # A) ours first (our interaction made it), then the owner's object_new arrives
+                a = create_object(D)
+                a.location = _bs._location(p.x + 0.3, p.y, p.z, 0.0, 0)
+                _bs.poll_once()
+                info["A_born"] = int(a.id) in _bs._born
+                ra = id_generator.generate_object_id()
+                n0 = len(_bs._iter_lot_objects())
+                _bs.process_message({"type": "object_new", "obj_id": ra, "def_id": D, "x": p.x + 0.5, "y": p.y,
+                                     "z": p.z, "rot": 0.0, "level": 0, "_waited": True})
+                info["A_linked"] = _bs._remote_ids.get(ra) == int(a.id)
+                info["A_no_copy"] = len(_bs._iter_lot_objects()) == n0
+                # B) the owner's object_new first (copy made), then our interaction makes ours
+                rb = id_generator.generate_object_id()
+                _bs.process_message({"type": "object_new", "obj_id": rb, "def_id": D, "x": p.x - 0.3, "y": p.y,
+                                     "z": p.z, "rot": 0.0, "level": 0, "_waited": True})
+                copy = _bs._local_obj(rb)
+                info["B_copy"] = copy is not None and int(copy.id) in _bs._copies
+                b = create_object(D)
+                b.location = _bs._location(p.x - 0.5, p.y, p.z, 0.0, 0)
+                _bs.poll_once()
+                _bs.data_tick()
+                info["B_relinked"] = _bs._remote_ids.get(rb) == int(b.id)
+                cid = int(copy.id) if copy is not None else 0
+                info["B_copy_gone"] = all(int(o.id) != cid for o in _bs._iter_lot_objects()) or copy is None
+                _bs.poll_once()
+                info["B_no_del_sent"] = cid not in _bs._suppress
+                for o in (a, b):
+                    o.destroy(source=o, cause="S4OM test")
+                for r in (ra, rb):
+                    _bs._remote_ids.pop(r, None)
+                _bs.poll_once()
+                res = info
+                network._log("opsdev twins: {}".format(info))
+            elif what == "defs":                   # names of definition ids (comma list in arg)
+                import services as _sv
+                names = {}
+                for d in str(arg or "").split(","):
+                    try:
+                        df = _sv.definition_manager().get(int(d))
+                        names[d] = (df.name if df else None, df.cls.__name__ if df else None)
+                    except Exception as e:
+                        names[d] = repr(e)
+                res = names
+                network._log("opsdev defs: {}".format(names))
             elif what == "staterefresh":           # joiner-only broken/dirty state put back by the host's minute refresh
                 from multimod import object_state_sync as _o, buy_sync as _bs
                 cand = None

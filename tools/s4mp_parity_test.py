@@ -545,6 +545,17 @@ def fire_tests():
           {"fire_new", "fire_out", "fire_list"} <= nw.HOST_ONLY_TYPES and "fire_req" not in nw.PEER_RELAY_TYPES)
 
 
+def twin_tests():
+    from multimod import buy_sync as bs
+    born = {1: (8493, 0.0, 0.0, 0.0, 100.0), 2: (8493, 5.0, 0.0, 5.0, 100.0), 3: (8493, 0.2, 0.0, 0.0, 0.0)}
+    f = bs.fresh(born, 150.0, taken={2: 77})
+    check("twins: only fresh, unlinked objects of ours can be a twin", sorted(f) == [1])
+    check("twins: same kind within 1.5 m is the twin", bs.match_op_made(f, 8493, 1.0, 0.0, 0.5, max_dist=bs.TWIN_DIST) == 1)
+    check("twins: another kind / too far is not",
+          bs.match_op_made(f, 7444, 0.0, 0.0, 0.0, max_dist=bs.TWIN_DIST) is None
+          and bs.match_op_made(f, 8493, 3.0, 0.0, 0.0, max_dist=bs.TWIN_DIST) is None)
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -572,6 +583,7 @@ def main():
     sick_tests()
     deathguard_tests()
     fire_tests()
+    twin_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 
