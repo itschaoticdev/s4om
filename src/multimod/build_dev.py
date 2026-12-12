@@ -1256,7 +1256,7 @@ try:
                 def _states(o):
                     sc = getattr(o, "state_component", None)
                     return {getattr(s, "__name__", str(s)): getattr(v, "__name__", str(v)) for s, v in (sc.items() if sc else ())}
-                src = next((o for o in _bs._iter_lot_objects() if getattr(o, "crafting_component", None) is not None), None)
+                src = next((o for o in _bs._iter_lot_objects() if getattr(o, arg or "crafting_component", None) is not None), None)
                 if src is None:
                     res = "no crafted object on the lot"
                 else:

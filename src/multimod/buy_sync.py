@@ -101,6 +101,9 @@ def _ops_flowing(now):
 
 
 _new_pending = []           # (our obj id, object_new msg) waiting for data_tick
+# objects whose look / meaning lives in their save data: crafted things, photos + paintings (the
+# picture), urns + tombstones (which Sim they hold)
+CARRY_DATA = ("crafting_component", "canvas_component", "storedsiminfo_component")
 MAX_OBJ_DATA = 64 * 1024
 
 
@@ -110,7 +113,7 @@ def _crafted(oid):
     try:
         import services
         obj = services.object_manager().get(int(oid))
-        return obj is not None and getattr(obj, "crafting_component", None) is not None
+        return obj is not None and any(getattr(obj, c, None) is not None for c in CARRY_DATA)
     except Exception:
         return False
 
