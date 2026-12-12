@@ -80,6 +80,24 @@ desync_repair.same_sim(data, str(HOST_SIM), household=[str(HOST_SIM)], switch=sw
 check("warning isn't repeated every check", sum("same Sim" in l for l in log if l.startswith("NOTIFY")) == 1)
 check("old host (no 'me' in state_check) -> nothing", desync_repair.same_sim({}, str(HOST_SIM), household=hh, switch=sw, allowed=None) is None)
 
+print("-- the game refuses some Sims (pets, babies): try the next one")
+S = desync_repair.skewer_order
+check("people first, then pets; unselectable left out",
+      S([("dog", True, False), ("baby", False, True), ("mum", True, True), ("cat", False, False)]) == ["mum", "dog"])
+desync_repair.reset()
+tried = []
+picky = lambda sid: tried.append(sid) or sid == "333"  # noqa: E731
+desync_repair.same_sim(data, str(HOST_SIM), household=[str(HOST_SIM), "222", "333"], switch=picky, allowed=None)
+r = desync_repair.same_sim(data, str(HOST_SIM), household=[str(HOST_SIM), "222", "333"], switch=picky, allowed=None)
+check("first refused -> next one tried and used", r == "333" and tried == ["222", "333"])
+desync_repair.reset()
+log.clear()
+never = lambda sid: False  # noqa: E731
+for _ in range(4):
+    r = desync_repair.same_sim(data, str(HOST_SIM), household=[str(HOST_SIM), "222"], switch=never, allowed=None)
+check("all refused -> one clear warning, not repeated", r == ""
+      and sum("same Sim" in l for l in log if l.startswith("NOTIFY")) == 1)
+
 desync_repair.reset()
 switched.clear()
 loc = {"zone": 1, "speed": 1, "funds": 100, "sims": {}, "objs": [1], "me": str(HOST_SIM),

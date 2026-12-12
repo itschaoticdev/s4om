@@ -184,12 +184,24 @@ def _taken_by_joiners():
 
 def pick_free_sim(household, taken, allowed=None):
     """First household Sim nobody else is playing (and this player may control). Pure."""
+    free = pick_free_sims(household, taken, allowed)
+    return free[0] if free else None
+
+
+def pick_free_sims(household, taken, allowed=None):
+    """Every household Sim nobody else is playing (and this player may control), in order. Pure."""
     taken = {str(t) for t in taken}
     pool = [str(s) for s in household if allowed is None or int(s) in set(int(a) for a in allowed)]
-    for sid in pool:
-        if sid not in taken:
-            return sid
-    return None
+    return [sid for sid in pool if sid not in taken]
+
+
+def skewer_order(sims):
+    """Pure (tested): [(sim_id, selectable, human)] -> ids the player can be switched to, people first.
+    12-12 (players b156447f/bf398261, 0.7.6.37): the joiner was moved off the host's Sim onto the family
+    dog - the game refuses pets (and babies, Sims away) unless they can be picked in the Sim bar: FAILED,
+    and both players kept playing the same Sim."""
+    ok = [(sid, human) for sid, selectable, human in sims if selectable]
+    return [sid for sid, human in ok if human] + [sid for sid, human in ok if not human]
 
 
 def _household_on_lot():
@@ -197,7 +209,18 @@ def _household_on_lot():
     try:
         import services
         hh = services.active_household()
-        return [str(int(si.sim_id)) for si in hh.sim_info_gen() if si.is_instanced()] if hh is not None else []
+        if hh is None:
+            return []
+        sims = []
+        for si in hh.sim_info_gen():
+            if not si.is_instanced():
+                continue
+            try:
+                selectable = bool(si.get_is_enabled_in_skewer(consider_active_sim=False))
+            except Exception:
+                selectable = True
+            sims.append((str(int(si.sim_id)), selectable, bool(getattr(si, "is_human", True))))
+        return skewer_order(sims)
     except Exception:
         return []
 
@@ -242,17 +265,24 @@ def same_sim(data, me, household=None, switch=None, allowed="auto", my_pid="auto
             allowed = control.allowed_for(control._my_name(), control._household_ids())
         except Exception:
             allowed = None
-    free = pick_free_sim(household if household is not None else _household_on_lot(), taken | {str(me)}, allowed)
+    frees = pick_free_sims(household if household is not None else _household_on_lot(), taken | {str(me)}, allowed)
     who = "the host" if str(me) == str(host_me) else "another player"
-    if free is None:
+    free, ok = None, False
+    for cand in frees:
+        free = cand
+        ok = (switch or _switch_to)(cand)
+        if ok:
+            break
+    if not ok:
         if not _same_told:
             _same_told = True
-            network._log("desync: same Sim as {} ({}) and no free Sim to move to".format(who, me))
+            network._log("desync: same Sim as {} ({}) and no free Sim to move to{}".format(
+                who, me, " ({} refused)".format(len(frees)) if frees else ""))
             network._notify("You and {} are controlling the same Sim - that makes the game go out "
                             "of sync. Pick a different Sim, or add one to the household.".format(who))
         return ""
-    ok = (switch or _switch_to)(free)
-    network._log("desync: same Sim as {} ({}) -> switched to {} ({})".format(who, me, free, "ok" if ok else "FAILED"))
+    network._log("desync: same Sim as {} ({}) -> switched to {} ({}{})".format(
+        who, me, free, "ok" if ok else "FAILED", "" if len(frees) < 2 else ", {} tried".format(frees.index(free) + 1)))
     if ok:
         network._notify("{} is playing that Sim, so S4OM switched you to another one in the "
                         "household.".format(who[0].upper() + who[1:]))

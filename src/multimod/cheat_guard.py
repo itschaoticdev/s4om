@@ -149,19 +149,24 @@ def install(force=False):
     import sims4.commands
     _last_install = time.time()
     done = 0
+    changed = 0
     for name, (modname, fname) in CHEATS.items():
         try:
             func = getattr(importlib.import_module(modname), fname, None)
             if func is None or (_funcs.get(name) is func and not force):
                 continue
+            if _funcs.get(name) is not func:
+                changed += 1
             _funcs[name] = func
             sims4.commands.register(name, sims4.commands.CommandRestrictionFlags.UNRESTRICTED,
                                     _make_handler(name), "", "", sims4.commands.CommandType.Live)
             done += 1
         except Exception as e:
             network._log("cheat_guard: {} not hooked: {}".format(name, e))
-    if done:
-        network._log("cheat_guard: {} cheat command(s) hooked".format(done))
+    # 12-12: the 2-minute re-register (another mod may register the same command after us) logged
+    # "16 hooked" every time - 720 lines a day in every player's live log. Logged only when something changed.
+    if changed:
+        network._log("cheat_guard: {} cheat command(s) hooked".format(changed))
     return done
 
 

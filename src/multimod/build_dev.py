@@ -1473,6 +1473,14 @@ try:
                 res = {"dialog": _dr.plain_dialog(_D.UiDialogMessage()), "mapview": _dr.plain_dialog(_U.ShowMapView()),
                        "plex": _dr.plain_dialog(_U.ShowPlexView()), "respond": callable(getattr(_MV, "respond", None))}
                 network._log("opsdev plainpop: {}".format(res))
+            elif what == "skewer":                 # Sims a joiner can be moved to (same-Sim fix)
+                import services as _sv
+                from multimod import desync_repair as _dsr
+                hh = _sv.active_household()
+                raw = [(str(si.sim_id)[-6:], si.is_instanced(), si.is_human, si.get_is_enabled_in_skewer(consider_active_sim=False))
+                       for si in hh.sim_info_gen()]
+                res = {"raw": raw, "order": [s[-6:] for s in _dsr._household_on_lot()]}
+                network._log("opsdev skewer: {}".format(res))
             elif what == "owner":                  # who a pop-up about an object goes to (drag-to-sell, inventory)
                 import services as _sv
                 from multimod import dialog_router as _dr
