@@ -1727,8 +1727,33 @@ def _drop_send_lock(sock):
 # whole game froze: camera moving, Sims and menus dead. Now each socket has an outbox drained
 # by its own thread. A peer that takes more than OUTBOX_STALL seconds to accept a frame, or
 # lets OUTBOX_MAX_BYTES pile up, is cut off - the normal reconnect + re-sync takes over.
-OUTBOX_MAX_BYTES = 8 * 1024 * 1024
+# 12-11 live logs: 8 MB was hit by every save bigger than ~6 MB (base64 = 8 MB): the host queued the whole
+# save at once and cut the joiner off within a second - 56 save syncs / re-syncs of real saves (10-40 MB),
+# none ever arrived. Save sending is now paced (wait_send_room); this cap stays as a backstop for memory.
+OUTBOX_MAX_BYTES = 96 * 1024 * 1024
 OUTBOX_STALL = 30.0
+SEND_ROOM_BYTES = 1024 * 1024     # bulk senders (save chunks) wait while a peer has more than this queued
+
+
+def send_room_ok(queued, limit=SEND_ROOM_BYTES):
+    """Pure (tested): may a bulk sender queue its next piece? (all live peers under the limit)"""
+    return all(int(q) <= limit for q in queued)
+
+
+def wait_send_room(limit=SEND_ROOM_BYTES, timeout=120.0):
+    """Bulk senders on a worker thread: wait until every live peer's queue is under `limit`.
+    False if a peer took longer than `timeout` (it is stuck - the stall check cuts it off).
+    On the game's main thread it never waits (a wait there freezes the game)."""
+    if threading.current_thread() is threading.main_thread():
+        return True
+    end = time.time() + timeout
+    while True:
+        boxes = [b for b in list(_outboxes.values()) if not b.dead]
+        if send_room_ok([b.queued for b in boxes], limit):
+            return True
+        if time.time() > end:
+            return False
+        time.sleep(0.05)
 _outboxes = {}                 # id(sock) -> _Outbox
 _outboxes_guard = threading.Lock()
 

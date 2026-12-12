@@ -119,6 +119,46 @@ def main():
     a.close()
     b.close()
 
+    # 4. 12-11: a save bigger than the cap (here 30 MB vs an 8 MB cap) sent paced to a slow reader:
+    # nobody is cut off and every byte arrives (before: whole save queued at once -> "isn't keeping up")
+    network.OUTBOX_MAX_BYTES = 8 * 1024 * 1024
+    logs[:] = []
+    a, b = pair()
+    total = [0]
+    finished = threading.Event()
+
+    def slow_reader():
+        while total[0] < 470 * 65536:
+            chunk = b.recv(262144)
+            if not chunk:
+                break
+            total[0] += len(chunk)
+            time.sleep(0.002)
+        finished.set()
+    threading.Thread(target=slow_reader, daemon=True).start()
+    sent_ok = [True]
+
+    def paced():
+        big = "z" * (64 * 1024)
+        for _ in range(470):                     # ~30 MB of 64 KB chunks
+            if not network.wait_send_room(timeout=20.0):
+                sent_ok[0] = False
+                return
+            network._send_json(a, {"type": "save_chunk", "data": big})
+    th = threading.Thread(target=paced)
+    t0 = time.time()
+    th.start()
+    th.join(60)
+    finished.wait(30)
+    check("save pacing: 30 MB through an 8 MB cap, nobody cut off ({:.1f}s)".format(time.time() - t0),
+          sent_ok[0] and not any("isn't keeping up" in str(m) for m in logs))
+    check("save pacing: every byte arrived", total[0] >= 470 * 65536)
+    check("save pacing: never waits on the main thread", network.wait_send_room(limit=-1, timeout=0.01) is True)
+    check("save pacing: room rule", network.send_room_ok([0, 1024]) and not network.send_room_ok([0, 2 * 1024 * 1024]))
+    network._drop_send_lock(a)
+    a.close()
+    b.close()
+
     print("SEND QUEUE {} ({}/{})".format("PASS" if all(res) else "FAIL", sum(res), len(res)))
     return 0 if all(res) else 1
 

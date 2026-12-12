@@ -457,7 +457,16 @@ def host_send_save_file(filename, save_as=None):
         network._log("lobby: sending save {} ({}B, {} chunks, sha={})".format(
             filename, len(raw), total_chunks, file_sha[:12]))
         _notify('Sending save {} ({:.1f}KB)...'.format(filename, len(raw) / 1024))
+        t0 = time.time()
         for i in range(total_chunks):
+            # 12-11: paced - all at once overflowed the send queue and cut every joiner off (see
+            # network.OUTBOX_MAX_BYTES); a waiting joiner gets the chunks as fast as they take them
+            if not network.wait_send_room():
+                network._log("lobby: save send stopped at chunk {}/{} - the other player stopped receiving".format(
+                    i, total_chunks))
+                return False, "the other player stopped receiving"
+            if i and i % 100 == 0:
+                network._log("lobby: save chunk {}/{} ({:.0f}s)".format(i, total_chunks, time.time() - t0))
             chunk = b64[i * SAVE_CHUNK_SIZE:(i + 1) * SAVE_CHUNK_SIZE]
             network._broadcast({
                 "type": "save_chunk",
@@ -474,7 +483,7 @@ def host_send_save_file(filename, save_as=None):
             "sha256": file_sha,
         })
         _notify('Save sent!')
-        network._log("lobby: save send complete {}".format(filename))
+        network._log("lobby: save send complete {} ({:.0f}s)".format(filename, time.time() - t0))
         return True, 'Sent {}'.format(filename)
     except Exception as e:
         network._log("lobby send save error: {}".format(e))
