@@ -100,7 +100,7 @@ def read_state(si):
     except Exception:
         asp = None
     return {"traits": sorted(traits), "careers": sorted(careers), "tracks": tracks, "asp": asp, "sat": sat, "stats": stats, "motives": motives,
-            "buffs": sorted(buffs), "age": age, "ms": read_milestones(si),
+            "buffs": sorted(buffs), "age": age, "ms": read_milestones(si), "unl": read_unlocks(si),
             "at_work": sorted(at_work)}
 
 
@@ -115,6 +115,29 @@ def read_milestones(si):
         return sorted(int(m.guid64) for m in tr.get_all_completed_milestones() if not getattr(m, "repeatable", False))
     except Exception:
         return None
+
+
+def read_unlocks(si):
+    """12-11 (S4MP spell_overrides parity): what the Sim has learned - spells + potions (Realm of Magic),
+    recipes from books, songs they wrote (custom name)... (sims/unlock_tracker.py). Unlocked by loot on
+    the PC that ran it; the other PCs' spellbook / recipe lists stayed short. -> [[type, guid, name]]"""
+    try:
+        tr = si.unlock_tracker
+        if tr is None:
+            return None
+        return sorted([int(u.tuning_class.tuning_manager.TYPE), int(u.tuning_class.guid64), u.name or ""]
+                      for u in tr._unlocks)
+    except Exception:
+        return None
+
+
+def plan_unlocks(local, remote):
+    """Pure (tested): unlocks to add here, as (type, guid, name). Add only."""
+    r, l = remote.get("unl"), local.get("unl")
+    if not isinstance(r, list) or not isinstance(l, list):
+        return []
+    have = {(int(a[0]), int(a[1]), a[2] or "") for a in l}
+    return sorted({(int(a[0]), int(a[1]), a[2] or "") for a in r} - have)
 
 
 def plan_milestones(local, remote):
@@ -208,6 +231,7 @@ def plan(local, remote):
            "quit": sorted(g for g in lc if g not in rc),
            "tracks": plan_tracks(local, remote),
            "milestones": plan_milestones(local, remote),
+           "unlocks": plan_unlocks(local, remote),
            "aspiration": int(remote["asp"]) if isinstance(remote.get("asp"), int) and remote["asp"]
            and remote["asp"] != local.get("asp") else 0,
            "level": sorted((g, rc[g] - lc[g]) for g in rc if g in lc and rc[g] != lc[g]
@@ -404,8 +428,19 @@ def process_message(data):
                     tr.activate_milestone(m, telemetry_context=ctx)
                 tr.unlock_milestone(m, telemetry_context=ctx)
 
+    def do_unlocks():
+        if p.get("unlocks") and si.unlock_tracker is not None:
+            import services
+            import sims4.resources
+            for typ, g, name in p["unlocks"]:
+                mgr = services.get_instance_manager(sims4.resources.Types(typ))
+                tc = mgr.get(g) if mgr is not None else None
+                if tc is not None:
+                    si.unlock_tracker.add_unlock(tc, name or None)
+
     try:
-        for name, fn in (("age", do_age), ("aspiration", do_aspiration), ("milestones", do_milestones), ("traits", do_traits), ("careers", do_careers),
+        for name, fn in (("age", do_age), ("aspiration", do_aspiration), ("milestones", do_milestones),
+                         ("unlocks", do_unlocks), ("traits", do_traits), ("careers", do_careers),
                          ("reward points", do_sat), ("skills/needs", do_stats), ("moodlets", do_buffs)):
             step(name, fn)
         changed = [k for k, v in p.items() if v]

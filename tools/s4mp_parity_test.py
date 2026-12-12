@@ -388,6 +388,17 @@ def milestone_tests():
     check("milestones: part of the plan", ss.plan(dict(base, ms=[]), dict(base, ms=[7]))["milestones"] == [7])
 
 
+def unlock_tests():
+    from multimod import sim_state_sync as ss
+    check("unlocks: a learned spell / recipe / named song is added here",
+          ss.plan_unlocks({"unl": [[1, 5, ""]]}, {"unl": [[1, 5, ""], [2, 9, ""], [3, 4, "My Song"]]})
+          == [(2, 9, ""), (3, 4, "My Song")])
+    check("unlocks: never removed, old peer -> nothing",
+          ss.plan_unlocks({"unl": [[1, 5, ""]]}, {"unl": []}) == [] and ss.plan_unlocks({"unl": []}, {}) == [])
+    base = {"traits": [], "careers": []}
+    check("unlocks: part of the plan", ss.plan(dict(base, unl=[]), dict(base, unl=[[1, 2, None]]))["unlocks"] == [(1, 2, "")])
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -404,6 +415,7 @@ def main():
     birth_tests()
     traits_tests()
     milestone_tests()
+    unlock_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

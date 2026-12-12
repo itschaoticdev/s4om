@@ -1003,6 +1003,34 @@ try:
                 info["restored"] = _o.read_traits(zid) == before and pick not in _sv.get_zone_modifier_service().get_zone_modifiers(zid)
                 res = info
                 network._log("opsdev traits: {}".format(info))
+            elif what == "unlocks":                # a throwaway Sim learns another PC's recipe + named song through sim_state
+                import services as _sv
+                import sims4.resources as _r
+                from multimod import sim_state_sync as _s
+                from sims.sim_spawner import SimSpawner, SimCreator
+                from sims.sim_info_types import Age
+                hh = _sv.active_household()
+                infos, _h = SimSpawner.create_sim_infos((SimCreator(age=Age.ADULT),), household=hh, account=hh.account,
+                                                       zone_id=_sv.current_zone_id(), creation_source="s4om test")
+                x = infos[0]
+                info = {}
+                try:
+                    st = _s.read_state(x)
+                    recipes = list(_sv.get_instance_manager(_r.Types.RECIPE).types.values())[:2]
+                    extra = [[int(_r.Types.RECIPE), int(recipes[0].guid64), ""],
+                             [int(_r.Types.RECIPE), int(recipes[1].guid64), "S4OM Song"]]
+                    info.update(before=st.get("unl"), add=[str(r) for r in recipes])
+                    _s.process_message(dict(st, unl=list(st.get("unl") or []) + extra, type="sim_state", sim_id=int(x.id)))
+                    info["after"] = _s.read_unlocks(x)
+                    info["known"] = [x.unlock_tracker.is_unlocked(r) for r in recipes]
+                    info["again"] = _s.plan(_s.read_state(x), dict(st, unl=info["after"]))["unlocks"]
+                finally:
+                    try:
+                        x.remove_permanently()
+                    except Exception as e:
+                        info["cleanup"] = repr(e)
+                res = info
+                network._log("opsdev unlocks: {}".format(info))
             elif what == "milestones":             # a throwaway Sim gets another PC's milestone through sim_state
                 import services as _sv
                 from multimod import sim_state_sync as _s
