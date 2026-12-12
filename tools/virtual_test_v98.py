@@ -56,6 +56,9 @@ class Net:
     def _send_json(cls, s, p, prio=0): cls.sent.append(p)
     @classmethod
     def _notify(cls, s): pass
+    wait_send_room = staticmethod(lambda *a, **k: True)   # 0.7.6.38 save pacing
+    import threading as _th
+    _clients_lock = _th.Lock()
 lobby.network = Net
 network._broadcast = Net._broadcast
 network._send_json = Net._send_json
