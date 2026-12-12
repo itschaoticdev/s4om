@@ -458,7 +458,12 @@ def host_send_save_file(filename, save_as=None):
             filename, len(raw), total_chunks, file_sha[:12]))
         _notify('Sending save {} ({:.1f}KB)...'.format(filename, len(raw) / 1024))
         t0 = time.time()
+        start_socks = _receiver_socks()
         for i in range(total_chunks):
+            if not receivers_left(start_socks, _receiver_socks()):
+                network._log("lobby: save send stopped at chunk {}/{} - everyone it was going to left".format(
+                    i, total_chunks))
+                return False, "the other player left while it was sending"
             # 12-11: paced - all at once overflowed the send queue and cut every joiner off (see
             # network.OUTBOX_MAX_BYTES); a waiting joiner gets the chunks as fast as they take them
             if not network.wait_send_room():
@@ -488,6 +493,21 @@ def host_send_save_file(filename, save_as=None):
     except Exception as e:
         network._log("lobby send save error: {}".format(e))
         return False, str(e)
+
+
+def _receiver_socks():
+    try:
+        with network._clients_lock:
+            return set(id(entry[0]) for entry in network._clients.values())
+    except Exception:
+        return set()
+
+
+def receivers_left(start, now):
+    """Pure (tested). 12-12 (host bf398261): the joiner dropped mid-save and the host went on sending
+    to nobody and said "Save sent!"; one who reconnects mid-way (new socket, same player id) only gets
+    the second half. False once every connection the save started with is gone."""
+    return not start or bool(set(start) & set(now))
 
 
 # 客户端接收缓存: filename -> {chunks: {}, total, bytes}

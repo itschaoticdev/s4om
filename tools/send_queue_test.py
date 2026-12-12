@@ -159,6 +159,44 @@ def main():
     a.close()
     b.close()
 
+    # 5. 12-12: the joiner drops mid-save -> the host stops and says so (was "Save sent!" to nobody);
+    # a joiner reconnecting mid-way (new socket, same id) doesn't count as still receiving
+    from multimod import lobby
+    import tempfile
+    L = lobby.receivers_left
+    check("save receivers: rule", L({1}, {1, 2}) and not L({1}, {2}) and not L({1}, set()) and L(set(), set()))
+    d = tempfile.mkdtemp()
+    with open(os.path.join(d, "Slot_00000001.save"), "wb") as f:
+        f.write(os.urandom(600 * 1024))
+    old_dir, old_room, old_bc, old_notify = lobby.SAVES_DIR, network.wait_send_room, network._broadcast, lobby._notify
+    sock1, sock2 = object(), object()
+    sent = []
+    try:
+        lobby.SAVES_DIR = d
+        lobby._notify = lambda m: sent.append(("NOTIFY", m))
+        network.wait_send_room = lambda *a, **k: True
+
+        def bc(msg):
+            sent.append(msg.get("type"))
+            if sum(1 for s in sent if s == "save_chunk") == 3:      # joiner drops, reconnects on a new socket
+                network._clients[1] = (sock2, ("x", 2))
+        network._broadcast = bc
+        network._clients.clear()
+        network._clients[1] = (sock1, ("x", 1))
+        ok, desc = lobby.host_send_save_file("Slot_00000001.save")
+        chunks = sum(1 for s in sent if s == "save_chunk")
+        check("save receivers: joiner gone mid-save -> stopped, not 'Save sent!' ({} chunks, {})".format(chunks, desc),
+              ok is False and chunks == 3 and "save_chunk_done" not in sent
+              and not any(isinstance(s, tuple) and "Save sent" in s[1] for s in sent))
+        sent[:] = []
+        network._clients[1] = (sock1, ("x", 1))
+        network._broadcast = lambda msg: sent.append(msg.get("type"))
+        ok, desc = lobby.host_send_save_file("Slot_00000001.save")
+        check("save receivers: joiner stays -> whole save + done", ok is True and "save_chunk_done" in sent)
+    finally:
+        lobby.SAVES_DIR, network.wait_send_room, network._broadcast, lobby._notify = old_dir, old_room, old_bc, old_notify
+        network._clients.clear()
+
     print("SEND QUEUE {} ({}/{})".format("PASS" if all(res) else "FAIL", sum(res), len(res)))
     return 0 if all(res) else 1
 
