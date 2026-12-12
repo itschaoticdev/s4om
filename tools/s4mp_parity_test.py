@@ -182,8 +182,11 @@ def clock_tests():
     fc.set_clock_speed(0, source=1)
     check("hook: joiner's own pop-up pause allowed (no 'controlled by host' notice)",
           len(calls) == n0 + 1 and not notes)
-    fc.set_clock_speed(1, 2)
-    check("hook: joiner pressing play still blocked", len(calls) == n0 + 1 and notes)
+    fc.set_clock_speed(1, 2, "Exited SS3 interaction")
+    check("hook: the game's own speed change on a joiner blocked, no notice", len(calls) == n0 + 1 and not notes)
+    clock_sync._told_at[0] = 0.0
+    fc.set_clock_speed(1, 2, "From Command", immediate=True)
+    check("hook: joiner pressing play still blocked, told", len(calls) == n0 + 1 and notes)
     if real_sh is not None:
         multimod.start_hold = real_sh
 
@@ -629,6 +632,18 @@ def refusal_tests():
           and isy.refusal_note(aff, None, {}) == "")
 
 
+def clocktell_tests():
+    from multimod import clock_sync as cs
+    check("clock: speed buttons/keys count as the player's", cs.player_pressed((2, "From Command"), {"immediate": True})
+          and cs.player_pressed((), {"source": 2, "reason": "x", "immediate": True}))
+    check("clock: the game's own speed changes don't", not cs.player_pressed((), {"reason": "Exited SS3 interaction"})
+          and not cs.player_pressed((), {}))
+    told = [0.0]
+    check("clock: told once, not again within 30 s, again after",
+          cs.tell_now(True, 100.0, told) and not cs.tell_now(True, 120.0, told) and cs.tell_now(True, 131.0, told))
+    check("clock: never told for the game's own change", not cs.tell_now(False, 1000.0, [0.0]))
+
+
 def owner_tests():
     from multimod import dialog_router as dr
     NS = type("NS", (), {})
@@ -744,6 +759,7 @@ def main():
     fold_tests()
     plainpop_tests()
     owner_tests()
+    clocktell_tests()
     refusal_tests()
     work_tests()
     picks_tests()

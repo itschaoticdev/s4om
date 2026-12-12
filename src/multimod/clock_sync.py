@@ -19,6 +19,8 @@ S4MP 反编译确认（2026-08-04）:
 - 命令 mp_clock: 查看/开关时间同步
 """
 
+import time
+
 import sims4.commands
 
 from multimod import network
@@ -75,8 +77,11 @@ def _install_clock_hook():
                         # 来自主机的广播 → 放行
                         return _orig_set_clock_speed(self, speed, *args, **kwargs)
                     # 客机自己点暂停/播放 → 拦截 + 通知
-                    network._log("clock intercept: client tried to change speed={}".format(speed))
-                    network._notify("Time is controlled by the host")
+                    pressed = player_pressed(args, kwargs)
+                    network._log("clock intercept: {} tried to change speed={}".format(
+                        "player" if pressed else "the game", speed))
+                    if tell_now(pressed, time.time()):
+                        network._notify("Time is controlled by the host")
                     return False
                 # 未启用同步 → 原逻辑
                 return _orig_set_clock_speed(self, speed, *args, **kwargs)
@@ -214,6 +219,27 @@ def gameplay_speed(gcs):
     except Exception:
         pass
     return gcs.clock_speed
+
+
+TELL_EVERY = 30.0
+_told_at = [0.0]
+
+
+def player_pressed(args, kwargs):
+    """Pure (tested). 12-12: a joiner got "Time is controlled by the host" 37 times in one session, most
+    when they touched nothing - the game sets speeds itself (super speed ending, a pop-up closing, a lot
+    loading). Speed buttons/keys come through clock.setspeed(_internal) with immediate=True."""
+    imm = kwargs.get("immediate", args[2] if len(args) > 2 else False)
+    return bool(imm)
+
+
+def tell_now(pressed, now, told=None, every=TELL_EVERY):
+    """Pure (tested): the notice for a player's own press, at most once every `every` seconds."""
+    told = _told_at if told is None else told
+    if not pressed or now - told[0] < every:
+        return False
+    told[0] = now
+    return True
 
 
 def is_ui_modal(args, kwargs):
