@@ -349,6 +349,16 @@ def career_tests():
           == (9, 0, 0, 0))
 
 
+def birth_tests():
+    from multimod import birth_sync as bs, network as nw
+    check("birth: sent once naming/bassinet had 2 s", bs.due({1: (5, 6, 0.0), 2: (5, 6, 9.0)}, 10.0) == [1])
+    check("birth: already here -> skip, no mother/household -> re-sync fallback, else make",
+          (bs.what_to_do(True, False, False), bs.what_to_do(False, False, True), bs.what_to_do(False, True, False),
+           bs.what_to_do(False, True, True)) == ("skip", "fail", "fail", "make"))
+    check("birth: newborn relayed to every joiner; failures go to the host only",
+          "sim_born" in nw.PEER_RELAY_TYPES and "born_fail" not in nw.PEER_RELAY_TYPES)
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -362,6 +372,7 @@ def main():
     dig_tests()
     cheat_tests()
     career_tests()
+    birth_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

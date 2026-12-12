@@ -387,6 +387,15 @@ def _broadcast_loop():
             time.sleep(0.05)
 
 
+def _is_baby_bassinet(def_id):
+    """A bassinet WITH a baby in it: its object id is the baby's Sim id, made by birth_sync."""
+    try:
+        from sims.baby.baby_tuning import BabyTuning
+        return any(int(d.id) == int(def_id) for d in BabyTuning.BABY_BASSINET_DEFINITION_MAP)
+    except Exception:
+        return False
+
+
 def _local_obj(remote_id):
     import services
     om = services.object_manager()
@@ -473,6 +482,8 @@ def process_message(data):
         rot, level = float(data.get("rot", 0)), int(data.get("level", 0) or 0)
         obj = _local_obj(rid)
         if t == "object_new" and obj is None:
+            if _is_baby_bassinet(int(data["def_id"])):
+                return                             # the baby's bassinet comes with the baby (birth_sync)
             hit = match_op_made(_op_made, int(data["def_id"]), x, y, z, taken=_local_to_remote)
             if hit is not None:                    # a build op already made it here (12-11)
                 _op_made.pop(hit, None)

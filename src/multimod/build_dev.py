@@ -865,6 +865,72 @@ try:
                     si.career_tracker.remove_career(ct.guid64, post_quit_msg=False)
                 res = {"guard": _ss._branch_guard, **out_}
                 network._log("opsdev branchguard: {}".format(res))
+            elif what == "hhapi":                  # Household methods for adding a Sim (household.py didn't decompile)
+                import inspect as _in
+                import services as _sv
+                hh = _sv.active_household()
+                names = [n for n in dir(type(hh)) if "add" in n.lower() or "sim_info" in n.lower()]
+                sigs = {}
+                for n in names:
+                    f = getattr(type(hh), n, None)
+                    try:
+                        sigs[n] = str(_in.signature(f))
+                    except Exception:
+                        sigs[n] = "?"
+                res = sigs
+                network._log("opsdev hhapi: {}".format(sigs))
+            elif what == "birth":                  # real pregnancy baby -> message -> deleted -> rebuilt from the message
+                import services as _sv
+                from multimod import birth_sync as _b
+                from sims.baby.baby_utils import create_and_place_baby
+                _b.install()
+                hh = _sv.active_household()
+                adults = [x for x in hh.sim_info_gen() if x.is_young_adult_or_older and x.pregnancy_tracker is not None]
+                network._log("opsdev birth: household babies now {}".format(
+                    [(int(x.sim_id), x.first_name, str(x.age)) for x in hh.sim_info_gen() if x.is_baby]))
+                info = {"step": "no adult"}
+                if adults:
+                    mother = adults[0]
+                    partner = adults[1] if len(adults) > 1 else mother
+                    tr = mother.pregnancy_tracker
+                    tr.start_pregnancy(mother, partner, single_sim_is_allowed=True)
+                    tr.create_offspring_data()
+                    tr.assign_random_first_names_to_offspring_data()
+                    off = next(iter(tr.get_offspring_data_gen()))
+                    si = tr.create_sim_info(off)
+                    ms = mother.get_sim_instance()
+                    create_and_place_baby(si, position=ms.position if ms else None)
+                    tr.clear_pregnancy()
+                    sid = int(si.sim_id)
+                    msg = _b.born_msg(sid, int(mother.sim_id), int(partner.sim_id))
+                    name1, bass1 = (si.first_name, si.last_name), _sv.object_manager().get(sid) is not None
+                    # delete it, as if this PC never had it
+                    b = _sv.object_manager().get(sid)
+                    if b is not None:
+                        b.destroy(source=si, cause="opsdev birth test")
+                    si.remove_permanently(household=hh)
+                    gone = _sv.sim_info_manager().get(sid) is None
+                    ok, why = _b.make_born(msg)
+                    si2 = _sv.sim_info_manager().get(sid)
+                    parents = []
+                    try:
+                        parents = [int(x) for x in si2.genealogy.get_parent_sim_ids_gen()]
+                    except Exception as e:
+                        parents = repr(e)
+                    info = {"sent_bytes": len(msg["proto"]), "baby": msg["baby"], "pos": msg["pos"], "name": name1,
+                            "bassinet_before": bass1, "deleted": gone, "make": [ok, why],
+                            "same_name": si2 is not None and (si2.first_name, si2.last_name) == name1,
+                            "in_household": si2 is not None and si2.household is hh,
+                            "bassinet_after": _sv.object_manager().get(sid) is not None,
+                            "parents": parents, "mother": int(mother.sim_id),
+                            "again": _b.make_born(msg)}
+                    b = _sv.object_manager().get(sid)
+                    if b is not None:
+                        b.destroy(source=si2, cause="opsdev birth test cleanup")
+                    if si2 is not None:
+                        si2.remove_permanently(household=hh)
+                res = info
+                network._log("opsdev birth: {}".format(info))
             elif what == "savecheck2":
                 import os as _os
                 path, before = _st.get("savecheck", (None, 0))

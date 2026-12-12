@@ -95,6 +95,7 @@ from multimod import lot_live  # noqa: F401  # the host's builds placed live on 
 from multimod import build_ops  # noqa: F401  # 12-11: wall-by-wall building, each build op live (mp_ops)
 from multimod import club_sync  # noqa: F401  # 12-11: clubs + gatherings (Get Together)
 from multimod import cmd_mirror  # noqa: F401  # 12-11: dynasty / kingdom / small business panels run on every PC
+from multimod import birth_sync  # noqa: F401  # 12-11: live births (no full re-sync)
 from multimod import cheat_guard  # noqa: F401  # 12-11: host setting for joiners' cheats (allow / ask / off)
 from multimod import byos  # noqa: F401  # players bring a Sim from their Library into the host world, mp_byos_*
 
