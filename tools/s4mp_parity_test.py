@@ -533,6 +533,18 @@ def deathguard_tests():
           bs.may_die_here(True, True, False) is True and bs.may_die_here(True, False, True) is True)
 
 
+def fire_tests():
+    from multimod import fire_sync as fs
+    from multimod import network as nw
+    check("fire: alone / host spawn fires; a joiner only the host's", fs.may_spawn(False, False, False)
+          and fs.may_spawn(True, True, False) and not fs.may_spawn(True, False, False) and fs.may_spawn(True, False, True))
+    check("fire: list -> spawn the new, put out the gone", fs.plan_list([1, 2], {2: 9, 3: 8}) == ([1], [3]))
+    check("fire: a joiner's request next to a burning fire is the same accident",
+          fs.already_burning([1.0, 0, 1.0], [(1.5, 1.2)]) and not fs.already_burning([1.0, 0, 1.0], [(9.0, 9.0)]))
+    check("fire: only the host sends fires; requests go to the host",
+          {"fire_new", "fire_out", "fire_list"} <= nw.HOST_ONLY_TYPES and "fire_req" not in nw.PEER_RELAY_TYPES)
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -559,6 +571,7 @@ def main():
     objinv_tests()
     sick_tests()
     deathguard_tests()
+    fire_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

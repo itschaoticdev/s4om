@@ -121,7 +121,7 @@ ZONE_STREAM_TYPES = frozenset(("sim_pos", "sim_state", "mood", "activity", "inte
                                "money_sync", "stats_sync", "state_check"))
 ZONE_EVENT_TYPES = frozenset(("object_state", "sim_look", "inventory", "relationship", "world_state",
                               "event_start", "event_end", "object_pos", "object_new", "object_del", "object_look", "npc_data",
-                              "build_op", "lot_dust", "lot_traits", "club_state", "cmd_mirror", "family_inv", "obj_inv", "obj_inv_up"))
+                              "build_op", "lot_dust", "lot_traits", "club_state", "cmd_mirror", "family_inv", "obj_inv", "obj_inv_up", "fire_new", "fire_out", "fire_list", "fire_req"))
 MAX_LOT_HELD = 3000
 _lot_held = []             # (msg, sender_pid) waiting for the lot
 _lot_held_stats = [0, 0]   # held, skipped - this loading
@@ -146,7 +146,7 @@ HOST_ONLY_TYPES = frozenset([
     "challenge_start", "challenge_update", "challenge_end",
     "resync_start", "resync_ready", "resync_failed", "sim_owners", "world_state",
     "host_left", "host_back", "start_hold", "control_rules", "world_move", "byos_import", "object_state", "npc_data",
-    "lot_live", "lot_rebase", "lot_live_refused", "club_state", "cheat_rules", "cheat_answer", "obj_inv",
+    "lot_live", "lot_rebase", "lot_live_refused", "club_state", "cheat_rules", "cheat_answer", "obj_inv", "fire_new", "fire_out", "fire_list",
 ])
 
 # fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
@@ -867,6 +867,12 @@ def _process_incoming():
                         (cheat_guard.on_rules if mtype == "cheat_rules" else cheat_guard.on_answer)(data)
                 except Exception as e:
                     _log("cheat_guard err: {}".format(e))
+            elif mtype in ("fire_new", "fire_out", "fire_list", "fire_req"):
+                try:
+                    from multimod import fire_sync
+                    fire_sync.on_msg(data, sender_pid)
+                except Exception as e:
+                    _log("fire err: {}".format(e))
             elif mtype in ("obj_inv", "obj_inv_up"):
                 # 12-11: fridge / bookcase / toy box contents (obj_inv_sync.py)
                 try:
@@ -1358,6 +1364,11 @@ def _desync_tick():
         family_inv.tick()
     except Exception as e:
         _log("family_inv tick error: {}".format(e))
+    try:
+        from multimod import fire_sync
+        fire_sync.tick()
+    except Exception as e:
+        _log("fire_sync tick error: {}".format(e))
     try:
         from multimod import obj_inv_sync
         obj_inv_sync.tick()

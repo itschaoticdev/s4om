@@ -1314,6 +1314,58 @@ try:
                     res = {"obj": str(obj), "n_containers": len(cons), "joiner_add": j_add, "joiner_back": j_back,
                            "host_up": h_up, "restored": _iv.collect_inventory(obj) == before}
                 network._log("opsdev objinv: {}".format(res))
+            elif what == "firehost":               # host: a fire sends fire_new, the list, and fire_out when it goes
+                import services as _sv
+                from multimod import fire_sync as _f, buy_sync as _bs
+                _f.install()
+                svc = _sv.get_fire_service()
+                spot = next(iter(_bs._iter_lot_objects()))
+                sent = []
+                real_send = _f._send
+                _f._send = lambda m: sent.append(m)
+                old = (network._is_host, network._clients)
+                try:
+                    network._is_host, network._clients = True, {99: None}
+                    svc.spawn_fire_at_object(spot)
+                    _f._last_list = 0
+                    _f.tick()
+                    svc.kill()
+                finally:
+                    network._is_host, network._clients = old
+                    _f._send = real_send
+                res = {"sent": [(m["type"], m.get("id"), len(m.get("fires") or ())) for m in sent],
+                       "after_kill": len(svc._fire_objects or ())}
+                network._log("opsdev firehost: {}".format(res))
+            elif what == "fire":                   # joiner: own fire -> request; host fire mirrored; out -> gone
+                import services as _sv
+                from multimod import fire_sync as _f, buy_sync as _bs
+                _f.install()
+                svc = _sv.get_fire_service()
+                spot = next((o for o in _bs._iter_lot_objects() if "fridge" in str(o).lower()), None) or                     next(iter(_bs._iter_lot_objects()))
+                sent = []
+                real_send = _f._send
+                _f._send = lambda m: sent.append(m)
+                old = (network._is_host, network._client_socket)
+                info = {}
+                try:
+                    network._is_host, network._client_socket = False, object()
+                    svc.spawn_fire_at_object(spot)
+                    info["joiner_own_fire"] = [len(svc._fire_objects or ()), [m["type"] for m in sent]]
+                    req = next((m for m in sent if m["type"] == "fire_req"), None)
+                    if req:
+                        _f.on_msg(dict(req, type="fire_new", id=424242))
+                        fires = list(svc._fire_objects or ())
+                        info["mirrored"] = [len(fires), 424242 in _f._map,
+                                            any(int(o.id) == _f._map.get(424242) for o in _bs._iter_lot_objects())]
+                        _f.on_msg({"type": "fire_list", "fires": []})
+                        info["list_empty_put_out"] = [len(svc._fire_objects or ()), 424242 in _f._map]
+                finally:
+                    network._is_host, network._client_socket = old
+                    _f._send = real_send
+                    svc.kill()
+                info["after_kill"] = len(svc._fire_objects or ())
+                res = info
+                network._log("opsdev fire: {}".format(info))
             elif what == "deathguard":             # DeathSuperInteraction.test on a non-owned Sim, faked joiner -> refused
                 import services as _sv
                 from multimod import birth_sync as _b

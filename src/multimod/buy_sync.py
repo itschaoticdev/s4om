@@ -250,6 +250,8 @@ def _iter_lot_objects():
                 continue
             if any(t in obj.__class__.__name__ for t in _IGNORED_TYPES):
                 continue
+            if obj.__class__.__name__ == "Fire" or "objects.fire.fire" in getattr(type(obj), "__module__", ""):
+                continue                # fire_sync makes fires with each PC's own fire service
             objs.append(obj)
         return objs
     except Exception as e:
