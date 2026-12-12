@@ -1601,6 +1601,32 @@ try:
                     res["restored"] = tr.get_relationship_score(b.sim_id, track=tt)
                 network._log("opsdev relstuck: {}".format(res))
                 res = None
+            elif what == "relbit":                 # bit removed + added through the joiner path; has_bit agrees
+                import services as _sv, sims4.resources as _r
+                from multimod import relationship_sync as _rs
+                sims = list(_sv.active_household().sim_info_gen())
+                a, b = sims[0], sims[1]
+                tr = a.relationship_tracker
+                tracks, bits = _rs._read_relationship(a, b)
+                res = {"bits": list(bits)}
+                if bits:
+                    g = bits[0]
+                    bit = _sv.get_instance_manager(_r.Types.RELATIONSHIP_BIT).get(int(g))
+                    was_host = network._is_host
+                    network._is_host = False
+                    try:
+                        _rs.process_message({"sim_a": a.sim_id, "sim_b": b.sim_id, "tracks": {}, "bits": [x for x in bits if x != g]})
+                        res["removed"] = not tr.has_bit(b.sim_id, bit)
+                        res["held_after_remove"] = (a.sim_id, b.sim_id, "-" + g) in _rs._stuck
+                        _rs.process_message({"sim_a": a.sim_id, "sim_b": b.sim_id, "tracks": {}, "bits": list(bits)})
+                        res["back"] = bool(tr.has_bit(b.sim_id, bit))
+                    finally:
+                        network._is_host = was_host
+                        if not tr.has_bit(b.sim_id, bit):
+                            tr.add_relationship_bit(b.sim_id, bit, force_add=True)
+                    res["final_same"] = _rs._read_relationship(a, b)[1] == bits
+                network._log("opsdev relbit: {}".format(res))
+                res = None
             elif what == "clockcheck":
                 import services as _sv
                 ts = _sv.time_service()

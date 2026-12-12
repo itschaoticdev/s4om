@@ -190,14 +190,30 @@ def process_message(data):
                                  "not set again for {:.0f} min".format(sim_a, sim_b, g, float(got), float(v), STUCK_HOLD / 60))
                 _stuck[key] = (float(v), now)
         bit_mgr = services.get_instance_manager(sims4.resources.Types.RELATIONSHIP_BIT)
-        for g in add_b:
+
+        def _bit_change(g, add):
+            # 12-12 logs: the same bit added 28x / removed 20x for one pair - the game here undoes it. Held like tracks.
             bit = bit_mgr.get(int(g))
-            if bit is not None:
+            key = (sim_a, sim_b, ("+" if add else "-") + str(g))
+            if bit is None or held_stuck(_stuck, key, 1.0, now):
+                return False
+            if add:
                 tracker.add_relationship_bit(sim_b, bit, force_add=True)
-        for g in rem_b:
-            bit = bit_mgr.get(int(g))
-            if bit is not None:
+            else:
                 tracker.remove_relationship_bit(sim_b, bit)
+            try:
+                kept = bool(tracker.has_bit(sim_b, bit)) == add
+            except Exception:
+                kept = True
+            if not kept:
+                if key not in _stuck:
+                    network._log("relationship_sync: {} -> {} bit {} won't {} here; not tried again for {:.0f} min".format(
+                        sim_a, sim_b, g, "stay" if add else "go", STUCK_HOLD / 60))
+                _stuck[key] = (1.0, now)
+            return True
+
+        add_b = [g for g in add_b if _bit_change(g, True)]
+        rem_b = [g for g in rem_b if _bit_change(g, False)]
         if set_t or add_b or rem_b:
             network._log("relationship_sync: {} -> {} tracks {} +bits {} -bits {}".format(
                 sim_a, sim_b, set_t, add_b, rem_b))
