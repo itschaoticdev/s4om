@@ -1198,6 +1198,54 @@ try:
                 info["cleaned"] = _iv.collect_inventory(sim) == items
                 res = info
                 network._log("opsdev collect: {}".format(info))
+            elif what == "itemdata":               # inventory item rebuilt from the owner's save data keeps its state
+                import base64 as _b64
+                import services as _sv
+                from multimod import inventory_sync as _iv
+                from objects.system import create_object
+                from protocolbuffers import FileSerialization_pb2 as _fs
+
+                def _states(o):
+                    sc = getattr(o, "state_component", None)
+                    return {type(s).__name__ if not hasattr(s, "__name__") else s.__name__:
+                            (v.__name__ if hasattr(v, "__name__") else str(v)) for s, v in (sc.items() if sc else ())}
+                sim = _sv.active_sim_info().get_sim_instance()
+                before = _iv.collect_inventory(sim)
+                src = create_object(int(arg or 33276))
+                src.name_component.set_custom_name("S4OM item") if getattr(src, "name_component", None) else None
+                sd = src.save_object(_fs.ObjectList().objects)
+                b64 = _b64.b64encode(_iv.one_item(sd.SerializeToString())).decode()
+                want = dict(before)
+                want[int(src.definition.id)] = want.get(int(src.definition.id), 0) + 1
+                _iv._apply_inventory(sim, want, {str(int(src.definition.id)): b64})
+                copy = next((o for o in sim.inventory_component if int(o.definition.id) == int(src.definition.id)), None)
+                info = {"def": str(src.definition), "added": copy is not None,
+                        "same_states": copy is not None and _states(copy) == _states(src),
+                        "name": getattr(copy, "custom_name", None) if copy else None,
+                        "stack": _iv._stack(copy) if copy else None}
+                if copy is not None and _states(copy) != _states(src):
+                    info["diff"] = {k: (v, _states(copy).get(k)) for k, v in _states(src).items() if _states(copy).get(k) != v}
+                _iv._apply_inventory(sim, before)
+                src.destroy(source=src, cause="S4OM test")
+                info["cleaned"] = _iv.collect_inventory(sim) == before
+                res = info
+                network._log("opsdev itemdata: {}".format(info))
+            elif what == "itemsend":               # main_tick builds item data for a grown inventory
+                import services as _sv
+                from multimod import inventory_sync as _iv
+                sim = _sv.active_sim_info().get_sim_instance()
+                items = _iv.collect_inventory(sim)
+                got = []
+                orig = _iv._broadcast
+                _iv._broadcast = lambda sid, it, fv=None, data=None: got.append((sid, sorted(it), sorted((data or {}).keys()),
+                                                                               sum(len(v) for v in (data or {}).values())))
+                try:
+                    _iv._pending[int(sim.sim_info.id)] = (items, [], sorted(int(d) for d in items))
+                    _iv.main_tick()
+                finally:
+                    _iv._broadcast = orig
+                res = {"items": items, "sent": got}
+                network._log("opsdev itemsend: {}".format(res))
             elif what == "milestones":             # a throwaway Sim gets another PC's milestone through sim_state
                 import services as _sv
                 from multimod import sim_state_sync as _s

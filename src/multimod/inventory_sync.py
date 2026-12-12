@@ -168,7 +168,11 @@ def _broadcast_loop():
                 prev = _last_items.get(sim_id)
                 if (items, favs) != prev:
                     _last_items[sim_id] = (items, favs)
-                    _broadcast(sim_id, items, favs)
+                    grew = new_defs(prev[0] if prev else None, items)
+                    if grew:
+                        _pending[sim_id] = (items, favs, grew)   # main thread adds the items' save data
+                    else:
+                        _broadcast(sim_id, items, favs)
         except Exception as e:
             # fork 2026-10-26: was a bare pass - this loop failing silently is how several sync
             # features stayed broken unnoticed. Log each new error once.
@@ -181,11 +185,72 @@ def _broadcast_loop():
             time.sleep(0.05)
 
 
-def _broadcast(sim_id, items, favs=None):
+_pending = {}             # sim_id -> (items, favs, grown def ids): waiting for main_tick to add item data
+MAX_DATA = 48 * 1024      # bytes of item save data in one message
+
+
+def new_defs(prev_items, items):
+    """Pure (tested): definition ids whose count went up (first look = nothing - same save)."""
+    if prev_items is None:
+        return []
+    return sorted(int(d) for d, n in items.items() if n > prev_items.get(d, 0))
+
+
+def one_item(raw):
+    """ObjectData bytes of a stack -> the same item as ONE (the receiver creates each item itself)."""
+    from protocolbuffers import FileSerialization_pb2, SimObjectAttributes_pb2
+    od = FileSerialization_pb2.ObjectData()
+    od.ParseFromString(raw)
+    pm = SimObjectAttributes_pb2.PersistenceMaster()
+    pm.ParseFromString(od.attributes)
+    for pd in pm.data:
+        if pd.type == pd.InventoryItemComponent:
+            d = pd.Extensions[SimObjectAttributes_pb2.PersistableInventoryItemComponent.persistable_data]
+            d.stack_count = 1
+    od.attributes = pm.SerializeToString()
+    return od.SerializeToString()
+
+
+def main_tick():
+    """Main thread (network tick): send waiting inventories with the new items' save data, so
+    another PC's copy keeps quality, who made it, freshness, servings... (12-11: it was a plain new
+    object of the same kind - an Excellent painting became Normal, a meal lost its servings)."""
+    if not _pending:
+        return
+    import base64
+    import services
+    from protocolbuffers import FileSerialization_pb2
+    for sim_id in list(_pending):
+        items, favs, grew = _pending.pop(sim_id)
+        data, size = {}, 0
+        try:
+            si = services.sim_info_manager().get(int(sim_id))
+            sim = si.get_sim_instance() if si is not None else None
+            for obj in (sim.inventory_component if sim is not None else ()):
+                d = int(getattr(getattr(obj, "definition", None), "id", 0) or 0)
+                if d not in grew or str(d) in data:
+                    continue
+                ol = FileSerialization_pb2.ObjectList()
+                sd = obj.save_object(ol.objects)
+                if sd is None:
+                    continue
+                b = base64.b64encode(one_item(sd.SerializeToString())).decode()
+                if size + len(b) > MAX_DATA:
+                    break
+                data[str(d)] = b
+                size += len(b)
+        except Exception as e:
+            network._log("inventory_sync: item data failed: {}".format(e))
+        _broadcast(sim_id, items, favs, data)
+
+
+def _broadcast(sim_id, items, favs=None, data=None):
     if network is None:
         return
     try:
         msg = {"type": "inventory", "sim_id": sim_id, "items": items, "favs": favs, "ts": time.time()}
+        if data:
+            msg["data"] = data
         if network._is_host:
             network._broadcast(msg)
         elif network._client_socket is not None:
@@ -204,7 +269,25 @@ def inventory_plan(local, remote, cap=10):
     return add, rem
 
 
-def _apply_inventory(sim, remote_items):
+def _make_item(def_id, b64):
+    """A new item for this inventory: from the owner's save data when it came, else a plain one."""
+    from objects.system import create_object
+    if b64:
+        try:
+            import base64
+            from protocolbuffers import FileSerialization_pb2
+            od = FileSerialization_pb2.ObjectData()
+            od.ParseFromString(base64.b64decode(b64))
+            obj = create_object(def_id)
+            if obj is not None:
+                obj.load_object(od, inline_finalize=True)
+                return obj
+        except Exception as e:
+            network._log("inventory_sync: item from data failed ({}), plain one instead".format(e))
+    return create_object(def_id)
+
+
+def _apply_inventory(sim, remote_items, data=None):
     """Make this Sim's inventory match the owner's PC (fork 2026-10-26 rewrite: the old code called
     object_manager.create_new_object - not a game API - so nothing was ever added, only acted on
     3+ differences, and on smaller ones sent ITS OWN stale bag back, undoing the owner's change)."""
@@ -221,11 +304,11 @@ def _apply_inventory(sim, remote_items):
                     n = min(count, _stack(obj))
                     inv.try_remove_object_by_id(obj.id, count=n)
                     count -= n
-        from objects.system import create_object
         hh_id = int(getattr(getattr(sim, "sim_info", None), "household_id", 0) or 0)
+        data = data or {}
         for def_id, count in add.items():
             for _ in range(count):
-                obj = create_object(def_id)
+                obj = _make_item(def_id, data.get(str(def_id)))
                 if obj is None:
                     break
                 if hh_id:
@@ -267,7 +350,7 @@ def process_message(data):
                 return                  # nobody else decides what's in the bag of the Sim I play
         except Exception:
             pass
-        _apply_inventory(sim, items)
+        _apply_inventory(sim, items, data.get("data"))
         _apply_favs(sim, data.get("favs"))
     except Exception as e:
         if network is not None:

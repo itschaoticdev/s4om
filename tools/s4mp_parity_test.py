@@ -494,6 +494,13 @@ def objname_tests():
     check("object name: diff sends it as a look", any(k == "look" for k, _, _ in ev))
 
 
+def itemdata_tests():
+    from multimod import inventory_sync as iv
+    check("item data: first look sends none", iv.new_defs(None, {1: 2}) == [])
+    check("item data: only kinds whose count went up", iv.new_defs({1: 2, 3: 1}, {1: 3, 3: 1, 5: 1}) == [1, 5])
+    check("item data: fewer items need no data", iv.new_defs({1: 2}, {1: 1}) == [])
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -516,6 +523,7 @@ def main():
     family_inv_tests()
     names_tests()
     objname_tests()
+    itemdata_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 

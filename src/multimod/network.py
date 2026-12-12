@@ -1352,6 +1352,11 @@ def _desync_tick():
     except Exception as e:
         _log("family_inv tick error: {}".format(e))
     try:
+        from multimod import inventory_sync
+        inventory_sync.main_tick()
+    except Exception as e:
+        _log("inventory_sync main tick error: {}".format(e))
+    try:
         from multimod import cheat_guard
         cheat_guard.tick()
     except Exception as e:
