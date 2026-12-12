@@ -33,6 +33,8 @@ MOTIVE_STEP = 5           # needs are sent rounded to 5 (they drift every second
 _last_read = 0.0
 _last_needs = 0.0
 _applying = False
+REFRESH_EVERY = 60.0   # 12-11: resend unchanged too - another PC's own drift (a mirrored "try for baby"
+_sent_at = {}          # rolling a pregnancy there) was never corrected while ours stayed the same
 
 
 # ---------- reading ----------
@@ -236,8 +238,10 @@ def tick(now=None):
         _last_read = now
         for si in _sims_to_send():
             state = read_state(si)
-            if state != _last_sent.get(int(si.id)):
+            stale = now - _sent_at.get(int(si.id), 0) >= REFRESH_EVERY
+            if state != _last_sent.get(int(si.id)) or stale:
                 _last_sent[int(si.id)] = state
+                _sent_at[int(si.id)] = now
                 msg = dict(state, type="sim_state", sim_id=int(si.id), ts=now)
                 if network._is_host:
                     network._broadcast(msg)
