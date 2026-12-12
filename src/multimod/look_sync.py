@@ -24,14 +24,43 @@ def read_look(si):
     cur = si.get_current_outfit()
     look = {"facial": bytes(si.facial_attributes or b""), "physique": str(si.physique or ""),
             "skin": int(si.skin_tone or 0), "skin_shift": float(getattr(si, "skin_tone_val_shift", 0) or 0),
-            "outfits": outfits.SerializeToString(), "current": [int(cur[0]), int(cur[1])]}
+            "outfits": outfits.SerializeToString(), "current": [int(cur[0]), int(cur[1])],
+            "names": read_names(si)}
     return look
+
+
+def read_names(si):
+    """12-11: name, voice and pronouns (CAS / "Change Name") - they only changed on that player's PC."""
+    out = [str(si.first_name or ""), str(si.last_name or ""), float(si.voice_pitch or 0),
+           int(si.voice_actor or 0), int(si.voice_effect or 0)]
+    try:
+        pr = si.packed_pronouns
+        out.append(base64.b64encode(pr).decode() if isinstance(pr, (bytes, bytearray)) else (pr or ""))
+    except Exception:
+        out.append("")
+    return out
+
+
+def apply_names(si, names):
+    if not names or len(names) < 5:
+        return False
+    first, last, pitch, actor, effect = names[:5]
+    changed = (str(si.first_name or ""), str(si.last_name or "")) != (first, last)
+    si.first_name, si.last_name = first, last
+    si.voice_pitch, si.voice_actor, si.voice_effect = float(pitch), int(actor), int(effect)
+    if len(names) > 5 and names[5]:
+        try:
+            cur = si.packed_pronouns
+            si.packed_pronouns = base64.b64decode(names[5]) if isinstance(cur, (bytes, bytearray)) else names[5]
+        except Exception:
+            pass
+    return changed
 
 
 def fingerprint(look):
     """Pure (tested)."""
     h = hashlib.sha1()
-    for k in ("facial", "physique", "skin", "skin_shift", "outfits", "current"):
+    for k in ("facial", "physique", "skin", "skin_shift", "outfits", "current", "names"):
         v = look.get(k)
         h.update(v if isinstance(v, bytes) else repr(v).encode())
     return h.hexdigest()
@@ -59,7 +88,7 @@ def tick(now=None):
             msg = {"type": "sim_look", "sim_id": int(si.id), "fp": fp, "physique": look["physique"],
                    "skin": look["skin"], "skin_shift": look["skin_shift"], "current": look["current"],
                    "facial": base64.b64encode(look["facial"]).decode(),
-                   "outfits": base64.b64encode(look["outfits"]).decode()}
+                   "outfits": base64.b64encode(look["outfits"]).decode(), "names": look["names"]}
             network._broadcast(msg)
             network._log("look_sync: sent new look for sim {}".format(si.id))
     except Exception as e:
@@ -97,6 +126,11 @@ def process_message(data):
         cur = data.get("current")
         if cur:
             si.set_current_outfit((int(cur[0]), int(cur[1])))
+        try:
+            if apply_names(si, data.get("names")):
+                network._log("look_sync: sim {} is now {} {}".format(si.id, si.first_name, si.last_name))
+        except Exception as e:
+            network._log("look_sync names error: {}".format(e))
         si.resend_physical_attributes()
         _sent[int(si.id)] = data.get("fp")      # don't send it back
         network._log("look_sync: applied new look for sim {}".format(si.id))

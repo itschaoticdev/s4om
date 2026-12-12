@@ -1120,6 +1120,35 @@ try:
                 info["restored"] = sorted(_f._ids(hh)) == ids
                 res = info
                 network._log("opsdev famrx: {}".format(info))
+            elif what == "names":                  # throwaway Sim renamed + new voice through a sim_look message
+                import base64 as _b64
+                import services as _sv
+                from multimod import look_sync as _l
+                from sims.sim_spawner import SimSpawner, SimCreator
+                from sims.sim_info_types import Age
+                hh = _sv.active_household()
+                infos, _h = SimSpawner.create_sim_infos((SimCreator(age=Age.ADULT),), household=hh, account=hh.account,
+                                                       zone_id=_sv.current_zone_id(), creation_source="s4om test")
+                x = infos[0]
+                info = {}
+                try:
+                    look = _l.read_look(x)
+                    info["before"] = look["names"]
+                    names = ["S4OM", "Renamed", 0.25, int(look["names"][3]), 0] + look["names"][5:]
+                    look2 = dict(look, names=names)
+                    _l.process_message({"type": "sim_look", "sim_id": int(x.id), "fp": _l.fingerprint(look2),
+                                        "physique": look["physique"], "skin": look["skin"], "skin_shift": look["skin_shift"],
+                                        "current": look["current"], "facial": _b64.b64encode(look["facial"]).decode(),
+                                        "outfits": _b64.b64encode(look["outfits"]).decode(), "names": names})
+                    info["after"] = _l.read_names(x)
+                    info["fp_match"] = _l.fingerprint(_l.read_look(x)) == _l.fingerprint(look2)
+                finally:
+                    try:
+                        x.remove_permanently()
+                    except Exception as e:
+                        info["cleanup"] = repr(e)
+                res = info
+                network._log("opsdev names: {}".format(info))
             elif what == "milestones":             # a throwaway Sim gets another PC's milestone through sim_state
                 import services as _sv
                 from multimod import sim_state_sync as _s

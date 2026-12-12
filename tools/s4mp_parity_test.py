@@ -470,6 +470,20 @@ def family_inv_tests():
           "family_inv" in nw.PEER_RELAY_TYPES and "family_inv" in nw.ZONE_EVENT_TYPES)
 
 
+def names_tests():
+    import types
+    from multimod import look_sync as ls
+    si = types.SimpleNamespace(first_name="Bella", last_name="Goth", voice_pitch=0.0, voice_actor=1, voice_effect=0,
+                               packed_pronouns="")
+    n = ls.read_names(si)
+    check("names: name + voice + pronouns read", n[:5] == ["Bella", "Goth", 0.0, 1, 0])
+    check("names: a rename applies", ls.apply_names(si, ["Bea", "Goth", 0.5, 2, 0, "they"]) is True
+          and (si.first_name, si.voice_pitch, si.voice_actor, si.packed_pronouns) == ("Bea", 0.5, 2, "they"))
+    check("names: old peer (no names) -> nothing", ls.apply_names(si, None) is False and si.first_name == "Bea")
+    check("names: part of the look fingerprint",
+          ls.fingerprint({"names": ["A"]}) != ls.fingerprint({"names": ["B"]}))
+
+
 def main():
     t._install_game_stubs()
     sys.path.insert(0, t.SRC)
@@ -490,6 +504,7 @@ def main():
     preg_tests()
     life_tests()
     family_inv_tests()
+    names_tests()
     print("\n{}/{} passed".format(sum(res), len(res)))
     return 0 if all(res) else 1
 
