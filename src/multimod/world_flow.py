@@ -144,6 +144,11 @@ def on_lot_loaded(zone_id):
         update_check.on_lot(network._notify if _in_session() else network._notify_now)
     except Exception as e:
         network._log("world_flow: update install failed: {}".format(e))
+    try:
+        from multimod import join_request
+        join_request.on_lot_loaded()    # 12-13: drop-in requests that came while this lot loaded
+    except Exception as e:
+        network._log("world_flow: join request ask failed: {}".format(e))
     first_lot_notices()
     if not _in_session():
         start_solo_notice_pump()

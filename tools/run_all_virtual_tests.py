@@ -46,6 +46,7 @@ SUITES = [
     ("howto_tip_test.py", "how to start co-op, for players without the app (3 game starts max)"),
     ("notice_pump_test.py", "first-lot notices + solo notice pump (queue drained without a session)"),
     ("solo_update_install_test.py", "solo lot load installs the update; failed lot loads logged; hook survives game errors"),
+    ("dropin_test.py", "drop-in join requests: let in, own Sim, asked once the lot loads"),
     ("version_warn_test.py", "Sims 4 / S4OM build differences told once; downloaded update -> restart"),
     ("upnp_test.py", "UPnP: router opens the host port; told what friends can do either way"),
 ]

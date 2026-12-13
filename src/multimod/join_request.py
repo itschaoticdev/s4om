@@ -20,6 +20,11 @@ import time
 from multimod import network
 
 _asked = set()
+# 12-13 (Willi + Prim): a request that came while the host's lot was still loading made the dialog fail
+# (no client yet) and was marked asked for good; the app only says "answer in the game", and its lobby
+# button skips the game's part (Sim moved in + fresh save). Kept here and asked when the lot loads.
+_deferred = []          # (data, time received)
+DEFER_MAX_SECS = 900.0
 
 
 def _answer_path():
@@ -94,12 +99,59 @@ def let_in(rid, name, sim, byos_file=None, index=0):
     return True
 
 
+def _game_ready():
+    """A client (and so a Sim to own the dialog) exists only once a lot has loaded."""
+    try:
+        import services
+        cm = services.client_manager()
+        return cm is not None and cm.get_first_client() is not None
+    except Exception:
+        return False
+
+
+def due_deferred(pending, now, max_age=DEFER_MAX_SECS):
+    """Pure (tested). Split kept requests into (ask now, too old to ask) - newest wins per rid."""
+    ask, old, seen = [], [], set()
+    for data, at in reversed(pending):
+        rid = str(data.get("rid") or "")
+        if rid in seen:
+            continue
+        seen.add(rid)
+        (ask if now - at <= max_age else old).append(data)
+    return list(reversed(ask)), old
+
+
+def on_lot_loaded(now=None):
+    """world_flow: the host's lot is up - ask about the requests that came while it loaded."""
+    if not _deferred:
+        return 0
+    now = time.time() if now is None else now
+    ask, old = due_deferred(_deferred, now)
+    del _deferred[:]
+    for data in old:
+        network._log("join request from {} dropped - it waited over {:.0f} min".format(
+            data.get("name"), DEFER_MAX_SECS / 60))
+    for data in ask:
+        network._log("join request: asking about {} now that the lot is loaded".format(data.get("name")))
+        _ask(data)
+    return len(ask)
+
+
 def on_request(data):
     """mp_cmd from the host's launcher: show the question once per request."""
     rid = str(data.get("rid") or "")
     if not rid or rid in _asked or not network._is_host:
         return
     _asked.add(rid)
+    if not _game_ready():
+        _deferred.append((dict(data), time.time()))
+        network._log("join request from {}: the lot is still loading - asking once it's up".format(data.get("name")))
+        return
+    _ask(data)
+
+
+def _ask(data):
+    rid = str(data.get("rid") or "")
     name, sim, sim_name = str(data.get("name") or "")[:32], data.get("sim"), str(data.get("sim_name") or "")[:40]
     byos_file, index = data.get("byos_file"), data.get("index") or 0
     _pause_now()

@@ -85,6 +85,26 @@ jr.on_request({"rid": "rid3", "name": "X", "sim": 1})
 check("a joiner's game ignores join requests", "rid3" not in jr._asked)
 network._is_host = True
 
+print("-- a request while the host's lot still loads is asked once it's up (12-13)")
+asked = []
+real_ask, real_ready = jr._ask, jr._game_ready
+jr._ask = lambda data: asked.append(data.get("rid"))
+jr._game_ready = lambda: False
+del jr._deferred[:]
+jr.on_request({"rid": "ridL", "name": "Prim", "sim": 7, "sim_name": "Lauren"})
+check("loading: not asked yet, kept", asked == [] and len(jr._deferred) == 1 and "ridL" in jr._asked)
+jr.on_request({"rid": "ridL", "name": "Prim", "sim": 7})
+check("same request again is not kept twice", len(jr._deferred) == 1)
+jr._game_ready = lambda: True
+check("lot loaded: asked now", jr.on_lot_loaded() == 1 and asked == ["ridL"] and not jr._deferred)
+check("nothing kept: nothing asked", jr.on_lot_loaded() == 0 and asked == ["ridL"])
+jr.on_request({"rid": "ridR", "name": "Ann", "sim": 8})
+check("lot already up: asked straight away", asked == ["ridL", "ridR"] and not jr._deferred)
+jr._deferred.append(({"rid": "ridOld", "name": "Old"}, 0.0))
+check("waited over 15 min: dropped, not asked", jr.on_lot_loaded(now=1000.0) == 0 and "ridOld" not in asked)
+ask_, old_ = jr.due_deferred([({"rid": "a"}, 100.0), ({"rid": "b"}, 990.0), ({"rid": "a"}, 995.0)], 1000.0)
+check("due_deferred: newest per request, in order", [x["rid"] for x in ask_] == ["b", "a"] and old_ == [])
+jr._ask, jr._game_ready = real_ask, real_ready
 print("-- mid-session hold expects everyone + the newcomer")
 import importlib
 importlib.reload(sh)

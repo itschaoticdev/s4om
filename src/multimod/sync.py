@@ -373,6 +373,13 @@ def _get_active_sim():
         if client is None:
             return None
         return client.active_sim  # 反编译确认: active_sim 返回 Sim 实例
+    except AttributeError as e:
+        if "client_manager" in str(e):
+            return None             # main menu: the game's services aren't up yet - normal, not an error
+        if _get_active_sim.last_err != str(e):
+            _get_active_sim.last_err = str(e)
+            network._log("get_active_sim error: {}".format(e))
+        return None
     except Exception as e:
         if _get_active_sim.last_err != str(e):
             _get_active_sim.last_err = str(e)
