@@ -502,7 +502,7 @@ def on_message(data, sender_pid=None):
     if data.get("type") == "build_op_fail":
         if data.get("builder") == network._my_player_id and time.time() - _st["last_stream"] < PEER_FAIL_WINDOW:
             _st["peer_fail"] = True
-            _log("build_ops: player {} couldn't run my op ({})".format(sender_pid, data.get("why")))
+            _log("build_ops: {} couldn't run my op ({})".format("the host" if sender_pid is None else "player {}".format(sender_pid), data.get("why")))
         return
     if not enabled() or _placing():
         return
