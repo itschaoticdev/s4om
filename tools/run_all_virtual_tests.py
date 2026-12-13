@@ -44,6 +44,7 @@ SUITES = [
     ("virtual_test_lobby.py", "lobby: rooms, ready/ack, kick closes + 60 s block, room full"),
     ("mod_health_test.py", "mod health: script mods that failed to load, told once at the first lot"),
     ("howto_tip_test.py", "how to start co-op, for players without the app (3 game starts max)"),
+    ("notice_pump_test.py", "first-lot notices + solo notice pump (queue drained without a session)"),
     ("upnp_test.py", "UPnP: router opens the host port; told what friends can do either way"),
 ]
 

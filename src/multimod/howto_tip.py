@@ -48,7 +48,7 @@ def _in_session():
 _done = [False]
 
 
-def on_lot(path=None, has_config=None, in_session=None):
+def on_lot(path=None, has_config=None, in_session=None, notify=None):
     """First lot of this game start: maybe show the tip (once)."""
     if _done[0]:
         return False
@@ -63,5 +63,5 @@ def on_lot(path=None, has_config=None, in_session=None):
         return False
     _save(path, shown + 1)
     network._log("howto tip: shown ({} of {})".format(shown + 1, MAX_SHOWN))
-    network._notify(TIP)
+    (notify or network._notify)(TIP)
     return True

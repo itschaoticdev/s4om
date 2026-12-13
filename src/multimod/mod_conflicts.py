@@ -240,14 +240,15 @@ def message(found, moved=(), returned=()):
             "game functions and can end your game - remove it from your Mods folder.".format("Mods\\" + found[0]))
 
 
-def on_lot():
+def on_lot(notify=None):
     """First time in a lot this game: show the warning (once)."""
+    notify = notify or network._notify
     if _found and not _told[0]:
         _told[0] = True
-        network._notify(message(_found, _moved, _returned))
+        notify(message(_found, _moved, _returned))
     if _copies and not _told_copies[0]:
         _told_copies[0] = True
-        network._notify(copies_message(_copies, _me[0]))
+        notify(copies_message(_copies, _me[0]))
 
 
 check()

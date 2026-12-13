@@ -92,7 +92,9 @@ def on_lot_loaded(zone_id):
         update_check.on_lot(network._notify if _in_session() else network._notify_now)
     except Exception as e:
         network._log("world_flow: update install failed: {}".format(e))
+    first_lot_notices()
     if not _in_session():
+        start_solo_notice_pump()
         return
     if network._is_host:
         try:
@@ -102,6 +104,83 @@ def on_lot_loaded(zone_id):
             speed = 1
         network._log("world_flow: host back on lot {} (speed {})".format(zone_id, speed))
         _send({"type": "host_back", "zone": zone_id, "speed": speed})
+
+
+# ---------- first-lot notices, also in a solo game ----------
+# 12-12: mod_conflicts / mod_health / howto_tip ran only from the network tick's "lot status changed",
+# and the notice queue only drained there - neither runs in a solo game, where 200 of 246 sessions were
+# (the how-to tip is for solo players only). Now every lot load calls them (each says its piece once per
+# game start), and in a solo game a 1 s real-time alarm drains the queue for PUMP_SECS, spaced as usual.
+PUMP_MS = 1000
+PUMP_SECS = 120.0
+
+
+class _PumpOwner(object):
+    pass
+
+
+_pump_owner = _PumpOwner()
+_pump = {"handle": None, "until": 0.0}
+
+
+def first_lot_notices():
+    for name in ("mod_conflicts", "mod_health", "howto_tip"):
+        try:
+            mod = __import__("multimod." + name, fromlist=[name])
+            mod.on_lot(notify=network._notify)
+        except Exception as e:
+            network._log("world_flow: {} notice failed: {}".format(name, e))
+
+
+def pump_step(now=None):
+    """One pump tick: pop-ups held back while the lot loaded go into the queue once a Sim is active, then
+    the next one is shown. Returns False when the pump should stop (nothing left, or time is up)."""
+    now = time.time() if now is None else now
+    try:
+        if network._pending_notifs and network._has_active_sim():
+            network._flush_pending_notifs()
+        network._drain_notifs()
+    except Exception as e:
+        network._log("world_flow: notice pump: {}".format(e))
+        return False
+    if now > _pump["until"]:
+        return False
+    return bool(network._notif_q or network._pending_notifs)
+
+
+def _pump_cb(_handle):
+    if not pump_step() or _in_session():      # in a session the network tick drains the queue
+        stop_solo_notice_pump()
+
+
+def start_solo_notice_pump(add_alarm=None):
+    _pump["until"] = time.time() + PUMP_SECS
+    if _pump["handle"] is not None or not (network._notif_q or network._pending_notifs):
+        return False
+    try:
+        if add_alarm is None:
+            import alarms
+            from date_and_time import TimeSpan
+            add_alarm = lambda cb: alarms.add_alarm_real_time(_pump_owner, TimeSpan(PUMP_MS), cb, repeating=True,
+                                                              cross_zone=True)
+        _pump["handle"] = add_alarm(_pump_cb)
+        return True
+    except Exception as e:
+        network._log("world_flow: notice pump not started: {}".format(e))
+        return False
+
+
+def stop_solo_notice_pump(cancel=None):
+    h, _pump["handle"] = _pump["handle"], None
+    if h is None:
+        return
+    try:
+        if cancel is None:
+            import alarms
+            cancel = alarms.cancel_alarm
+        cancel(h)
+    except Exception as e:
+        network._log("world_flow: notice pump stop: {}".format(e))
 
 
 # ---------- messages ----------

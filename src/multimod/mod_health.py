@@ -207,7 +207,7 @@ def scan(sims_dir=None, now=None):
 _told = [False]
 
 
-def on_lot():
+def on_lot(notify=None):
     """First time in a lot this game: log and show the failed mods (once)."""
     if _told[0]:
         return
@@ -220,4 +220,4 @@ def on_lot():
     network._log("mod health: {} script mod(s) failed to load ({:.0f} ms): {}".format(
         len(found), (time.time() - t0) * 1000,
         ", ".join("{} ({}{})".format(k, v[0], " " + v[1] if v[1] else "") for k, v in list(found.items())[:12])))
-    network._notify(message(found))
+    (notify or network._notify)(message(found))
