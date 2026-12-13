@@ -85,6 +85,60 @@ def add_chat(from_name, text):
 ROOM_PASSWORD = ""           # private 房间的加入密码（4-8 位）
 MAX_PLAYERS = 12             # fork: 12 per room (host + 11), same as the relay cap
 
+# 12-12 kick hygiene: mp_kick only sent "kicked" - the host kept the socket open (the player kept
+# getting every broadcast) and the kicked client's reconnect loop / watchdog dialled straight back
+# in. Now the host closes that connection a moment after telling them, the same name is turned away
+# for KICK_BLOCK_SECS, and the kicked client stops reconnecting. Wrong password / full room are
+# closed the same way (the joiner used to sit connected but outside the room).
+KICK_BLOCK_SECS = 60
+KICK_CLOSE_DELAY = 1.0       # seconds: lets the "kicked" / "join_rejected" frame go out first
+_kick_blocks = {}            # name key -> time the block ends
+
+
+def name_key(name):
+    """Pure (tested). The member name as on_hello stores it, lower-cased - the key for a kick block."""
+    n = (name or "").strip()[:16]
+    return "".join(c for c in n if c.isprintable() and ord(c) >= 32).lower()
+
+
+def kick_block_left(blocks, name, now):
+    """Pure (tested). Whole seconds this name is still turned away (0 = may join). Drops ended blocks."""
+    for k in [k for k, t in blocks.items() if t <= now]:
+        del blocks[k]
+    key = name_key(name)
+    t = blocks.get(key) if key else None
+    return int(t - now + 0.999) if t else 0
+
+
+def _close_member_socket(player_id, delay=None):
+    """Host: close player_id's connection after `delay` s, if it is still the same connection.
+    The recv loop then cleans up (on_client_disconnect) as for any drop."""
+    try:
+        sock = network._clients[player_id][0]
+    except Exception:
+        return
+
+    def _close():
+        try:
+            cur = network._clients.get(player_id)
+            if cur is None or cur[0] is not sock:
+                return
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            sock.close()
+        except Exception as e:
+            network._log("lobby: close {} error: {}".format(player_id, e))
+
+    d = KICK_CLOSE_DELAY if delay is None else delay
+    if d <= 0:
+        _close()
+    else:
+        t = threading.Timer(d, _close)
+        t.daemon = True
+        t.start()
+
 
 def _gen_room_code():
     """生成 6 位房间码（去易混淆字符 I/O/0/1）"""
@@ -330,10 +384,11 @@ def on_hello(player_id, name, ip):
         # v9.25: 房间人数上限（防恶意握手内存膨胀/广播风暴）
         if player_id not in _members and len(_members) >= MAX_PLAYERS:
             network._log("lobby: room full, rejected {}".format(player_id))
-            if network._client_socket is not None:
-                network._send_json(network._client_socket,
-                                   {"type": "join_rejected", "reason": "room_full"})
-            return
+            if player_id in network._clients:
+                network._send_json(network._clients[player_id][0],
+                                   {"type": "join_rejected", "reason": "The room is full ({} players)".format(MAX_PLAYERS)})
+                _close_member_socket(player_id)
+            return False
         # v9.25: 昵称清洗（长度 16 + 去控制字符——防刷屏/富文本混淆）
         clean_name = (name or "").strip()[:16]
         clean_name = "".join(c for c in clean_name if c.isprintable() and ord(c) >= 32)
@@ -1050,12 +1105,14 @@ def kick_member(player_id):
     if player_id == 0 or player_id not in _members:
         return False
     name = _members[player_id]["name"]
+    _kick_blocks[name_key(name)] = time.time() + KICK_BLOCK_SECS
     # 通知被踢者
     if player_id in network._clients:
         sock = network._clients[player_id][0]
         network._send_json(sock, {"type": "kicked", "reason": 'The host removed you from the room'})
+        _close_member_socket(player_id)
     del _members[player_id]
-    network._log("lobby: {} kicked".format(name))
+    network._log("lobby: {} kicked (can't rejoin for {} s)".format(name, KICK_BLOCK_SECS))
     _notify('Removed {} from the room'.format(name))
     _broadcast_state()
     return True
@@ -1742,8 +1799,19 @@ def process_message(data, sender_pid=None):
                     network._log("lobby: join rejected (bad password) from {}".format(ip))
                     sock = network._clients[sender_pid][0]
                     network._send_json(sock, {"type": "join_rejected", "reason": 'Wrong room password'})
+                    _close_member_socket(sender_pid)
                     return
-                on_hello(sender_pid, name, ip)
+                left = kick_block_left(_kick_blocks, name, time.time())
+                if left:
+                    network._log("lobby: {} was kicked - turned away ({} s left)".format(name_key(name), left))
+                    if sender_pid in network._clients:
+                        network._send_json(network._clients[sender_pid][0], {
+                            "type": "join_rejected",
+                            "reason": "The host removed you from this room - you can try again in {} s".format(left)})
+                        _close_member_socket(sender_pid)
+                    return
+                if on_hello(sender_pid, name, ip) is False:
+                    return
                 note = game_version_note(_my_game_version(), data.get("game"), name)
                 if note:
                     network._log("lobby: " + note)
@@ -1789,6 +1857,7 @@ def process_message(data, sender_pid=None):
 
         if mtype == "join_rejected":
             # 客户端被拒绝加入（密码错误）
+            network._want_session = False       # 12-12: the host closes us - don't dial straight back
             _notify('Join refused: {}'.format(data.get("reason", "")))
             _members = {}
             _write_state_file()
@@ -1919,6 +1988,7 @@ def process_message(data, sender_pid=None):
 
         if mtype == "kicked":
             # 客户端被房主踢出
+            network._want_session = False       # 12-12: no reconnect loop / watchdog back into the room
             _notify('You were removed from the room: {}'.format(data.get("reason", "")))
             _members = {}
             _write_state_file()

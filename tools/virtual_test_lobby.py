@@ -49,6 +49,7 @@ network._send_json = lambda sock, payload: print("  [send] " + json.dumps(payloa
 network._network_thread = None
 
 from multimod import lobby
+lobby._pick_latest_save = lambda: None   # this test covers the ack path; the box has a real Saves folder
 
 pass_count = 0
 fail_count = 0
@@ -71,7 +72,7 @@ check("房主 is_host=True", lobby._members[0]["is_host"])
 # ---- 测试 2: 客户端 hello 加入 ----
 print("\n[测试2] 客户端加入")
 network._clients[1] = (object(), ("192.168.0.162", 12345))
-lobby.process_message({"type": "hello", "name": "测试机"}, sender_pid=1)
+lobby.process_message({"type": "hello", "name": "测试机", "proto_version": network.PROTO_VERSION}, sender_pid=1)
 check("成员列表含客户端", 1 in lobby._members)
 check("客户端名正确", lobby._members[1]["name"] == "测试机")
 check("客户端 is_host=False", lobby._members[1]["is_host"] == False)
@@ -115,6 +116,60 @@ lobby.on_in_lot(1, False)  # 成员退出
 print("  (房主进图，成员未进 → 应输出等待通知)")
 lobby.report_my_in_lot(True)
 check("成员未进图 → all_clients_in_lot=False", lobby.all_clients_in_lot() == False)
+
+# ---- 12-12: kick hygiene ----
+print("\n[test 8] kick closes the connection, blocks the name 60 s, kicked client stops reconnecting")
+class FakeSock:
+    def __init__(self):
+        self.closed = False
+    def shutdown(self, how):
+        pass
+    def close(self):
+        self.closed = True
+sent = []
+network._send_json = lambda sock, payload: sent.append((sock, payload))
+lobby.KICK_CLOSE_DELAY = 0
+s2 = FakeSock()
+network._clients[2] = (s2, ("10.0.0.9", 5555))
+lobby.process_message({"type": "hello", "name": " Bob ", "proto_version": network.PROTO_VERSION}, sender_pid=2)
+check("Bob joined", 2 in lobby._members)
+ok = lobby.kick_member(2)
+check("kick ok", ok is True and 2 not in lobby._members)
+check("kicked frame sent to Bob", any(p.get("type") == "kicked" and so is s2 for so, p in sent))
+check("Bob's connection closed", s2.closed)
+del network._clients[2]
+s3 = FakeSock()
+network._clients[3] = (s3, ("10.0.0.9", 5556))
+sent[:] = []
+lobby.process_message({"type": "hello", "name": "bob", "proto_version": network.PROTO_VERSION}, sender_pid=3)
+check("Bob back within 60 s -> not in room", 3 not in lobby._members)
+check("Bob told when he can retry", any(p.get("type") == "join_rejected" and "try again in" in p.get("reason", "") for _s, p in sent))
+check("that connection closed too", s3.closed)
+import time as _t
+check("block runs out after 60 s", lobby.kick_block_left(lobby._kick_blocks, "BOB", _t.time() + 61) == 0)
+check("name key matches on_hello cleaning", lobby.name_key("  Bob\x07 ") == "bob")
+check("someone else can still join", lobby.kick_block_left({"bob": _t.time() + 60}, "Ann", _t.time()) == 0)
+check("block left counts up to the whole second", lobby.kick_block_left({"bob": 100.2}, "Bob", 40.0) == 61)
+# room full: the rejection goes to the joiner (was network._client_socket = None on a real host)
+old_max = lobby.MAX_PLAYERS
+lobby.MAX_PLAYERS = len(lobby._members)
+s4 = FakeSock()
+network._clients[4] = (s4, ("10.0.0.10", 1))
+sent[:] = []
+lobby.process_message({"type": "hello", "name": "Cat", "proto_version": network.PROTO_VERSION}, sender_pid=4)
+check("room full -> Cat not added", 4 not in lobby._members)
+check("room full told to Cat's own connection", any(so is s4 and p.get("type") == "join_rejected" for so, p in sent))
+check("room full connection closed", s4.closed)
+lobby.MAX_PLAYERS = old_max
+# the kicked client's side
+network._is_host = False
+network._want_session = True
+lobby.process_message({"type": "kicked", "reason": "x"}, sender_pid=0)
+check("kicked client stops reconnecting", network._want_session is False)
+network._want_session = True
+lobby.process_message({"type": "join_rejected", "reason": "x"}, sender_pid=0)
+check("refused client stops reconnecting", network._want_session is False)
+network._is_host = True
 
 print("\n" + "=" * 40)
 print("结果: {} 通过, {} 失败".format(pass_count, fail_count))
