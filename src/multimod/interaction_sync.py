@@ -586,6 +586,30 @@ def is_terrain_interaction(aff):
         return False
 
 
+def listen_without_station(aff, target, listen_cls=None, stereo_key=None):
+    """Pure-ish (tested): a stereo 'Listen' (ListenSuperInteraction) with no station tuned takes the stereo's
+    current channel - with the stereo OFF on this PC it has none and the game raises "'NoneType' object has no
+    attribute 'state'" into lastException as it runs (12-13: the host turned the radio on + listened, the
+    joiner's copy of the stereo was still off). True = it would run without a station here."""
+    try:
+        if listen_cls is None:
+            from objects.electronics.stereo import ListenSuperInteraction as listen_cls
+        if not (isinstance(aff, type) and issubclass(aff, listen_cls)):
+            return False
+        if getattr(aff, "required_station", None) is not None:
+            return False
+        if target is None:
+            return True
+        if stereo_key is None:
+            from objects.components.types import STEREO_COMPONENT as stereo_key
+        comp = target.get_component(stereo_key)
+        if comp is None:
+            return True
+        return target.get_state(comp.channel_state) == comp.off_state
+    except Exception:
+        return False
+
+
 # ---------------- 接收应用 ----------------
 def process_message(data):
     """收到对端交互 → 在本地执行同款交互"""
@@ -677,6 +701,22 @@ def process_message(data):
         if target is not None and resolve_carer_conflict(sim, target, data.get("auto")) == "skip":
             _applied_ts[sim_id] = time.time()
             return
+        if listen_without_station(aff, target):
+            # 12-13: stereo off here - put it on the sender's station first (its states came with the action)
+            changed = 0
+            if data.get("tstates") and target is not None:
+                try:
+                    from multimod import object_state_sync
+                    changed = object_state_sync.set_states(target, data["tstates"])
+                except Exception as e:
+                    network._log("interaction_sync: matching {}'s states failed: {}".format(target, e))
+            if listen_without_station(aff, target):
+                _applied_ts[sim_id] = time.time()
+                network._log("interaction_sync: {} on sim {} skipped - the stereo is off here ({} state(s) matched)".format(
+                    getattr(aff, "__name__", aff), sim_id, changed))
+                return
+            network._log("interaction_sync: stereo {} put on the sender's station ({} state(s)) before {}".format(
+                getattr(target, "id", target), changed, getattr(aff, "__name__", aff)))
         res = sim.push_super_affordance(aff, target, ctx)
         if state_refusal(res) and data.get("tstates") and target is not None and not getattr(target, "is_sim", False):
             # 12-12: the other PC's plate / toilet / book was in another state than the sender's (eat refused
