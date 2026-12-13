@@ -45,6 +45,7 @@ SUITES = [
     ("mod_health_test.py", "mod health: script mods that failed to load, told once at the first lot"),
     ("howto_tip_test.py", "how to start co-op, for players without the app (3 game starts max)"),
     ("notice_pump_test.py", "first-lot notices + solo notice pump (queue drained without a session)"),
+    ("solo_update_install_test.py", "solo lot load installs the update; failed lot loads logged; hook survives game errors"),
     ("upnp_test.py", "UPnP: router opens the host port; told what friends can do either way"),
 ]
 

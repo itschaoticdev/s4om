@@ -205,6 +205,23 @@ def scan(sims_dir=None, now=None):
 
 
 _told = [False]
+_found = [None]
+
+
+def _scan_once():
+    """Scan + log once per game start; later calls reuse the result."""
+    if _found[0] is not None:
+        return _found[0]
+    t0 = time.time()
+    found = scan()
+    _found[0] = found
+    if not found:
+        network._log("mod health: no script mod failed to load ({:.0f} ms)".format((time.time() - t0) * 1000))
+        return found
+    network._log("mod health: {} script mod(s) failed to load ({:.0f} ms): {}".format(
+        len(found), (time.time() - t0) * 1000,
+        ", ".join("{} ({}{})".format(k, v[0], " " + v[1] if v[1] else "") for k, v in list(found.items())[:12])))
+    return found
 
 
 def on_lot(notify=None):
@@ -212,12 +229,12 @@ def on_lot(notify=None):
     if _told[0]:
         return
     _told[0] = True
-    t0 = time.time()
-    found = scan()
-    if not found:
-        network._log("mod health: no script mod failed to load ({:.0f} ms)".format((time.time() - t0) * 1000))
-        return
-    network._log("mod health: {} script mod(s) failed to load ({:.0f} ms): {}".format(
-        len(found), (time.time() - t0) * 1000,
-        ", ".join("{} ({}{})".format(k, v[0], " " + v[1] if v[1] else "") for k, v in list(found.items())[:12])))
-    (notify or network._notify)(message(found))
+    found = _scan_once()
+    if found:
+        (notify or network._notify)(message(found))
+
+
+def on_failed_load():
+    """12-12: a lot shut down before it finished loading (broken mods often stop the load: 0 lots loaded in 9
+    sessions of one player). No UI exists there, so the failed mods only go to the log, for support."""
+    _scan_once()

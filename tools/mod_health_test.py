@@ -148,17 +148,28 @@ mh.network._log = logged.append
 mh.network._notify = told.append
 orig_scan = mh.scan
 mh.scan = lambda: {"mc_career": (mh.OUTDATED, "")}
-mh._told[0] = False
+mh._told[0], mh._found[0] = False, None
 mh.on_lot()
 mh.on_lot()
 check("notified once", len(told) == 1 and "mc_career" in told[0])
 check("logged", any("mod health: 1 script mod(s) failed to load" in l and "mc_career (outdated)" in l
                     for l in logged))
 mh.scan = lambda: {}
-mh._told[0] = False
+mh._told[0], mh._found[0] = False, None
 told.clear()
 mh.on_lot()
 check("nothing failed: no notice", not told and any("no script mod failed" in l for l in logged))
+# 7. 12-12: a lot that never finished loading -> log only (no UI), the later lot load still shows it once
+scans = []
+mh.scan = lambda: scans.append(1) or {"mc_career": (mh.OUTDATED, "")}
+mh._told[0], mh._found[0] = False, None
+told.clear()
+logged.clear()
+mh.on_failed_load()
+check("failed load: logged, no notice", not told and any("1 script mod(s) failed" in l for l in logged))
+mh.on_failed_load()
+mh.on_lot()
+check("later lot load: notice once, no second scan", len(told) == 1 and scans == [1])
 mh.scan = orig_scan
 
 print("mod_health_test: {}/{} passed".format(PASS, PASS + FAIL))

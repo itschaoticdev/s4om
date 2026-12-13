@@ -21,6 +21,7 @@ from multimod import network
 _hooked = False
 _host_away_since = None
 _following = False          # set while a travel_follow we started is moving us
+_lot_up = False             # a lot finished loading since the last teardown
 
 
 def _my_name():
@@ -51,7 +52,19 @@ def _send(msg):
 
 # ---------- our own lot ----------
 def on_lot_teardown(zone_id):
+    global _lot_up
     network._log("world_flow: lot {} teardown (session={}, host={})".format(zone_id, _in_session(), network._is_host))
+    if not _lot_up:
+        # 12-12: players whose lot never loads (broken mods raise during the load) only ever logged "teardown":
+        # no update install, no notices. Say so, and log what failed to load.
+        network._log("world_flow: lot {} shut down before it finished loading - often a broken script mod "
+                     "(the game's lastException file says which)".format(zone_id))
+        try:
+            from multimod import mod_health
+            mod_health.on_failed_load()
+        except Exception as e:
+            network._log("world_flow: mod health failed: {}".format(e))
+    _lot_up = False
     try:
         from multimod import buy_sync
         buy_sync.lot_down()         # unloading isn't "selling everything" (ticket #4)
@@ -68,8 +81,9 @@ def on_lot_teardown(zone_id):
 
 
 def on_lot_loaded(zone_id):
-    global _following
+    global _following, _lot_up
     _following = False
+    _lot_up = True
     network._log("world_flow: lot {} loaded (session={})".format(zone_id, _in_session()))
     try:
         from multimod import buy_sync
@@ -246,12 +260,15 @@ def install():
         orig_up = Zone.on_loading_screen_animation_finished
 
         def on_loaded(self, *args, **kwargs):
-            res = orig_up(self, *args, **kwargs)
+            # 12-12: ours runs even when the game's (or another mod's wrapper) raises - before, an error there
+            # skipped the update install and every first-lot notice.
             try:
-                on_lot_loaded(int(getattr(self, "id", 0) or 0))
-            except Exception as e:
-                network._log("world_flow loaded: {}".format(e))
-            return res
+                return orig_up(self, *args, **kwargs)
+            finally:
+                try:
+                    on_lot_loaded(int(getattr(self, "id", 0) or 0))
+                except Exception as e:
+                    network._log("world_flow loaded: {}".format(e))
         on_loaded._s4om_patched = True
         Zone.on_loading_screen_animation_finished = on_loaded
     _hooked = True

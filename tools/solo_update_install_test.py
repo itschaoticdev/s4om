@@ -18,6 +18,8 @@ net._log = logs.append
 net._notify = lambda t: ("queued", t)
 net._notify_now = lambda t: ("now", t)
 net._load_launcher_config = lambda: {}
+net._notif_q = []
+net._pending_notifs = []
 sys.modules["multimod.network"] = net
 pkg.network = net
 for name in ("buy_sync",):
@@ -64,6 +66,55 @@ uc.on_lot = lambda notify: (_ for _ in ()).throw(RuntimeError("boom"))
 net._client_socket = None
 wf.on_lot_loaded(789)
 t("an install error is logged, never raised into the game", any("update install failed" in l for l in logs))
+
+# 12-12: a lot that never finished loading (broken mods) is logged with the failed mods
+failed_loads = []
+mh = types.ModuleType("multimod.mod_health")
+mh.on_failed_load = lambda: failed_loads.append(1)
+sys.modules["multimod.mod_health"] = mh
+pkg.mod_health = mh
+uc.on_lot = lambda notify: None
+net._client_socket = None
+wf._lot_up = False
+logs.clear()
+wf.on_lot_teardown(5)
+t("teardown with no load before it: logged + mod health scanned",
+  any("shut down before it finished loading" in l for l in logs) and failed_loads == [1])
+logs.clear()
+wf.on_lot_loaded(5)
+wf.on_lot_teardown(5)
+t("normal load then teardown: no failed-load line", not any("before it finished" in l for l in logs)
+  and failed_loads == [1])
+
+# 12-12: our lot-loaded code runs even when the game's own call raises
+zone_mod = types.ModuleType("zone")
+
+
+class Zone(object):
+    id = 42
+
+    def on_teardown(self, *a):
+        return "down"
+
+    def on_loading_screen_animation_finished(self, *a):
+        raise ValueError("another mod broke")
+
+
+zone_mod.Zone = Zone
+sys.modules["zone"] = zone_mod
+wf._hooked = False
+wf.install()
+seen = []
+real = wf.on_lot_loaded
+wf.on_lot_loaded = lambda zid: seen.append(zid)
+try:
+    Zone().on_loading_screen_animation_finished()
+    raised = False
+except ValueError:
+    raised = True
+wf.on_lot_loaded = real
+t("game error still raised to the game", raised)
+t("our lot-loaded code ran anyway", seen == [42])
 
 print("{}/{} passed".format(ok, total))
 sys.exit(0 if ok == total else 1)
