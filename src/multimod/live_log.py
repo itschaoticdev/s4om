@@ -106,6 +106,18 @@ def take_batch(lines, max_lines, max_bytes=BATCH_BYTES):
     return n
 
 
+def new_exception_lines(prev, body):
+    """Pure (tested). Index of the first line of `body` not sent yet. prev = (mtime, lines sent,
+    first line) from the last send of this file, or None. A file that is shorter now or starts
+    differently was rewritten: everything is new."""
+    if not prev:
+        return 0
+    _m, n, first = prev
+    if n <= len(body) and body and body[0] == first:
+        return n
+    return 0
+
+
 class Shipper:
     """Reads new log lines and sends them. All state on one thread (its own)."""
 
@@ -217,22 +229,31 @@ class Shipper:
                 m = os.path.getmtime(p)
             except OSError:
                 continue
-            if m < self.started - PREV_WINDOW or self.seen_exc.get(n) == m:
+            prev = self.seen_exc.get(n)
+            if m < self.started - PREV_WINDOW or (prev is not None and prev[0] == m):
                 continue
-            self.seen_exc[n] = m
             try:
                 with open(p, "r", encoding="utf-8", errors="replace") as f:
                     text = f.read(400000)
             except OSError:
                 continue
             body = [l for l in text.splitlines() if l.strip()]
-            out.append("[{}] [lastException] the game wrote {} ({} lines){}".format(
-                time.strftime("%H:%M:%S"), n, len(body),
+            # 12-12: the game APPENDS reports to lastException.txt; each change used to send the whole
+            # file again (one live log had the same report 156 times, 570 KB). Send only the new lines;
+            # a file that was rewritten (shorter, or its start changed) goes again whole.
+            start = new_exception_lines(prev, body)
+            self.seen_exc[n] = (m, len(body), body[0] if body else "")
+            new = body[start:]
+            if not new:
+                continue
+            out.append("[{}] [lastException] the game wrote {} ({}){}".format(
+                time.strftime("%H:%M:%S"), n,
+                "{} lines".format(len(body)) if start == 0 else "{} new lines, {} in all".format(len(new), len(body)),
                 ", {} min before this session started (how the last one ended)".format(
                     max(1, int((self.started - m) / 60))) if m < self.started else ""))
-            out += ["[lastException] " + l for l in body[:EXC_MAX_LINES]]
-            if len(body) > EXC_MAX_LINES:
-                out.append("[lastException] ... {} more lines".format(len(body) - EXC_MAX_LINES))
+            out += ["[lastException] " + l for l in new[:EXC_MAX_LINES]]
+            if len(new) > EXC_MAX_LINES:
+                out.append("[lastException] ... {} more lines".format(len(new) - EXC_MAX_LINES))
         return out
 
     # ----- sending -----

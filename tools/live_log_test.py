@@ -121,6 +121,31 @@ try:
     sh.tick()
     check("same lastException not sent twice", len(sent) == before)
 
+    # 12-12: the game appends to lastException.txt - only the new report goes, not the file again.
+    with open(os.path.join(d, "lastException.txt"), "a", encoding="utf-8") as f:
+        f.write("<report>\nValueError: 9\n</report>\n")
+    st = os.stat(os.path.join(d, "lastException.txt"))
+    os.utime(os.path.join(d, "lastException.txt"), (st.st_atime, st.st_mtime + 5))
+    clock[0] += 120
+    sh.tick()
+    lines = sent[-1][2]["lines"]
+    check("appended lastException: only the new lines go", "[lastException] ValueError: 9" in lines
+          and "[lastException] KeyError: 5" not in lines and any("3 new lines, 8 in all" in l for l in lines))
+    with open(os.path.join(d, "lastException.txt"), "w", encoding="utf-8") as f:
+        f.write("<report>\nIndexError: 1\n</report>\n")
+    os.utime(os.path.join(d, "lastException.txt"), (st.st_atime, st.st_mtime + 10))
+    clock[0] += 120
+    sh.tick()
+    lines = sent[-1][2]["lines"]
+    check("rewritten lastException: sent whole again", "[lastException] IndexError: 1" in lines
+          and any("lastException.txt (3 lines)" in l for l in lines))
+    from multimod import live_log as _ll
+    check("new_exception_lines: none / grown / shorter / other start",
+          _ll.new_exception_lines(None, ["a"]) == 0
+          and _ll.new_exception_lines((1, 2, "a"), ["a", "b", "c"]) == 2
+          and _ll.new_exception_lines((1, 5, "a"), ["a", "b"]) == 0
+          and _ll.new_exception_lines((1, 1, "x"), ["a", "b"]) == 0)
+
     # A crash / error file from just before this session (the last game's end) is sent once;
     # an old one is not.
     recent = os.path.join(d, "lastCrash_2026.txt")
