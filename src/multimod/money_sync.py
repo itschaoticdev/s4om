@@ -20,6 +20,28 @@ SYNC_INTERVAL = 5.0  # 资金检查间隔（秒）
 _last_funds = None
 _running = False
 _err = None
+# 12-13 (Ruslan/Inna): a joiner coming from the main menu got the host's funds before its game could apply
+# them (no client yet) - dropped. Once its lot loaded it sent ITS OWN funds, still the save file's, and the
+# host took them: +3838 out of nothing. Now the host's funds wait here until they can be applied, and a
+# joiner sends nothing until it has the host's funds.
+_pending = None
+_await_host = False
+_pending_logged = None
+
+
+def reset(is_host):
+    """A session (re)started: send the next change again; a joiner waits for the host's funds first."""
+    global _last_funds, _pending, _await_host, _pending_logged
+    _last_funds = None
+    _pending = None
+    _pending_logged = None
+    _await_host = not is_host
+
+
+def may_send(is_host, pending, await_host):
+    """Pure (tested): may this PC send its funds now? The host always; a joiner only after the host's
+    funds reached it (nothing held back, no wait)."""
+    return bool(is_host) or (pending is None and not await_host)
 
 
 def _get_funds():
@@ -36,8 +58,16 @@ def _get_funds():
 
 def _broadcast_funds():
     """广播当前资金（变化时）"""
-    global _last_funds
+    global _last_funds, _pending, _await_host
     try:
+        if network is not None and not network._is_host and _pending is not None:
+            if not _apply(_pending):
+                return
+            network._log("money sync: applied the host's funds {} now that the household is loaded".format(_pending))
+            _pending = None
+            _await_host = False
+        if network is not None and not may_send(network._is_host, _pending, _await_host):
+            return
         funds = _get_funds()
         if funds is None:
             return
@@ -68,30 +98,53 @@ def money_delta(have, want, tol=1):
     return d if abs(d) >= tol else 0
 
 
+def _household_funds():
+    """The played household's funds object, or None while the game has no household (main menu, loading)."""
+    try:
+        import services  # v9.21.1: 真实游戏无 sims4.services，顶层 services 才是游戏模块
+        # fork: was the household of whichever sim_info came first (often an NPC family)
+        household = services.active_household()
+    except AttributeError:
+        return None                             # no client yet (main menu): services.client_manager() is None
+    if household is None:
+        return None
+    return getattr(household, "funds", None)
+
+
+def _apply(funds):
+    """Show these funds here. False = the game can't take them yet (kept for later by the caller)."""
+    global _last_funds
+    funds_obj = _household_funds()
+    if funds_obj is None:
+        return False
+    delta = money_delta(int(funds_obj.money), int(funds))
+    _last_funds = int(funds)                    # don't send the same value back
+    if delta:
+        if delta > 0:
+            funds_obj.add(delta, _REASON)
+        else:
+            funds_obj.try_remove(-delta, _REASON, require_full_amount=False)
+        network._log("money sync: {:+d} -> {}".format(delta, funds))
+    return True
+
+
 def process_message(data):
     """处理金钱同步消息（客机应用资金）"""
+    global _pending, _await_host, _pending_logged
     try:
         if data.get("type") != "money_sync":
             return
         funds = data.get("funds")
         if funds is None:
             return
-        import services  # v9.21.1: 真实游戏无 sims4.services，顶层 services 才是游戏模块
-        # fork: was the household of whichever sim_info came first (often an NPC family)
-        household = services.active_household()
-        if household is None:
-            return
-        funds_obj = getattr(household, "funds", None)
-        if funds_obj is not None:
-            delta = money_delta(int(funds_obj.money), int(funds))
-            if delta:
-                global _last_funds
-                _last_funds = int(funds)        # don't send the same change back
-                if delta > 0:
-                    funds_obj.add(delta, _REASON)
-                else:
-                    funds_obj.try_remove(-delta, _REASON, require_full_amount=False)
-                network._log("money sync: {:+d} -> {}".format(delta, funds))
+        if _apply(funds):
+            _pending = None
+            _await_host = False
+        else:
+            _pending = int(funds)
+            if _pending_logged is None and network:
+                _pending_logged = _pending
+                network._log("money sync: funds {} kept until this game's household is loaded".format(_pending))
     except Exception as e:
         if network:
             network._log("money sync error: {}".format(e))

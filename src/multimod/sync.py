@@ -351,7 +351,12 @@ def reset_pos_baseline(reason=""):
         activity_sync.reset()
     except Exception:
         pass
-    for mod, field in (("money_sync", "_last_funds"), ("mood_sync", "_last_broadcast_mood")):
+    try:
+        from multimod import money_sync
+        money_sync.reset(bool(network._is_host))
+    except Exception:
+        pass
+    for mod, field in (("mood_sync", "_last_broadcast_mood"),):
         try:
             setattr(__import__("multimod." + mod, fromlist=[mod]), field, None)
         except Exception:

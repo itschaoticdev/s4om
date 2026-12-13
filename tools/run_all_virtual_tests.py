@@ -47,6 +47,7 @@ SUITES = [
     ("notice_pump_test.py", "first-lot notices + solo notice pump (queue drained without a session)"),
     ("solo_update_install_test.py", "solo lot load installs the update; failed lot loads logged; hook survives game errors"),
     ("dropin_test.py", "drop-in join requests: let in, own Sim, asked once the lot loads"),
+    ("money_hold_test.py", "money: a joiner keeps the host's funds until its household loads, never sends the save's"),
     ("version_warn_test.py", "Sims 4 / S4OM build differences told once; downloaded update -> restart"),
     ("upnp_test.py", "UPnP: router opens the host port; told what friends can do either way"),
 ]

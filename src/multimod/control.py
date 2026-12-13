@@ -202,6 +202,14 @@ def _member_rules(now):
 
 
 # ---------- rules in / out ----------
+def _log_fail(what, e):
+    """At the main menu / while loading there is no client yet; the rules are kept and tick() applies them once
+    the lot is up, so that case is not an error (12-13: logged 3x per join from the menu)."""
+    if isinstance(e, AttributeError) and "client_manager" in str(e):
+        return
+    network._log("{}: {}".format(what, e))
+
+
 def set_rules(rules):
     """Host (from the launcher): new rules - keep, send to everyone, apply here."""
     global _rules, _last_send
@@ -214,7 +222,7 @@ def set_rules(rules):
     try:
         network._log("control: {}".format(apply()))
     except Exception as e:
-        network._log("control apply failed: {}".format(e))
+        _log_fail("control apply failed", e)
 
 
 def on_rules(data):
@@ -228,7 +236,7 @@ def on_rules(data):
         try:
             network._log("control: {}".format(apply()))
         except Exception as e:
-            network._log("control apply failed: {}".format(e))
+            _log_fail("control apply failed", e)
 
 
 def tick(now=None):
@@ -272,4 +280,4 @@ def tick(now=None):
         try:
             apply()
         except Exception as e:
-            network._log("control re-apply failed: {}".format(e))
+            _log_fail("control re-apply failed", e)
