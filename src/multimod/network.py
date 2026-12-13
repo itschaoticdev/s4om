@@ -2506,9 +2506,10 @@ def connect_hint(err, host):
             # 12-12: FedUpWizardPC dialled 192.168.1.158 from another country 20 times
             return ("Couldn't reach {}: that is a home-network address - it only works on the same router or "
                     "VPN as the host. Over the internet, join with the host's room code instead.".format(host))
-        return ("Couldn't reach {}: that PC didn't answer. Over the internet, join with the room code instead "
-                "of an IP. On the same network or a VPN: is the host hosting, and does Windows Firewall allow "
-                "The Sims 4 on their PC?".format(host))
+        return ("Couldn't reach {}: that PC didn't answer. Over the internet an IP only works when the host's "
+                "game said their router opened the port (UPnP) - otherwise join with the room code. On the same "
+                "network or a VPN: is the host hosting, and does Windows Firewall allow The Sims 4 on their "
+                "PC?".format(host))
     if code == 10061:
         return "{} answered, but nothing is hosting there yet - start hosting first, then join.".format(host)
     if code in (11001, 11004) or "getaddrinfo" in s:
