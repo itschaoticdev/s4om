@@ -1219,6 +1219,12 @@ def on_host_zone_changed(new_zone_id):
     if _travel_active:
         network._log("lobby: travel already active, skip zone change")
         return
+    # 12-12: a host alone in the room (waiting for a friend) locked travel for good: nobody
+    # could report in, the 30/60/90 s checks returned early with nobody missing, and the lock
+    # stayed on - position sync paused, every later trip "already active" (live log 26124335).
+    if not travelers(_members):
+        network._log("lobby: host travelled - nobody else in the room to follow")
+        return
     _travel_active = True
     _travel_arrived = {0}  # 房主已在路上
     _travel_go_ts = time.time()
@@ -1482,6 +1488,11 @@ def on_travel_arrived(player_id, zone_id=None):
     _check_travel_all_arrived()
 
 
+def travelers(members):
+    """Pure (tested). Ids of the room's players other than the host (0) - the ones a trip waits for."""
+    return [pid for pid in (members or {}) if pid != 0]
+
+
 def _check_travel_all_arrived():
     """房主：全员抵达 → 广播 travel_all_arrived（解除旅行锁定）"""
     global _travel_active
@@ -1526,6 +1537,10 @@ def _travel_progress_check(final, gen=None):
                for pid, m in list(_members.items())
                if m.get("player_id", pid) not in _travel_arrived]
     if not missing:
+        # 12-12: everyone is in (or the ones still out left the room) - end the trip here;
+        # this used to return with the lock still on.
+        if network._is_host:
+            _check_travel_all_arrived()
         return
     if not final:
         _notify('⏳ Travelling: waiting for {} ({}s)'.format(

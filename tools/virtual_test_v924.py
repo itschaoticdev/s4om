@@ -160,6 +160,24 @@ network._last_zone_id = 99
 lobby.reset_room_state()
 check('zone 基线被重置', network._last_zone_id is None)
 
+# ============ G: 12-12 host alone in the room ============
+print('[G] host alone: no travel lock; a trip whose players left ends at the next check')
+lobby.reset_room_state()
+_BCAST.clear()
+lobby._travel_active = False
+lobby._members = {0: {"player_id": 0, "name": "host"}}
+lobby.on_host_zone_changed(44)
+check('alone: no travel lock', lobby._travel_active is False)
+check('alone: nothing broadcast', not any(p.get("type") == "travel_follow" for p in _BCAST))
+lobby._members = {0: {"player_id": 0, "name": "host"}, 5: {"player_id": 5, "name": "Ann"}}
+lobby.on_host_zone_changed(45)
+check('with a player: travel locks', lobby._travel_active is True)
+del lobby._members[5]                       # Ann left mid-trip
+lobby._travel_progress_check(False, gen=lobby._travel_gen)
+check('player left mid-trip: lock released at the 30 s check', lobby._travel_active is False)
+check('players told the trip is over', any(p.get("type") == "travel_all_arrived" for p in _BCAST))
+check('travelers() leaves out the host', lobby.travelers({0: {}, 2: {}, 7: {}}) == [2, 7] and lobby.travelers({}) == [])
+
 # ============ 结果 ============
 print()
 print("=" * 50)
