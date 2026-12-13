@@ -66,6 +66,64 @@ def paused(fails, sim_id, now):
     return fails.get(sim_id, (0, 0.0))[1] > now
 
 
+def queued_blocker(entries):
+    """Pure (tested). entries = (name, visible, finishing, is_super, collapsible) for the Sim's QUEUED
+    super interactions in order. The game collapses two collapsible SIs next to each other by cancelling
+    the EARLIER one (InteractionQueue._resolve_collapsible_interaction), and our Go Here goes in NEXT -
+    in front of anything queued. 12-13: 65 of 97 "refused Go Here" in real logs were exactly that
+    ("Interaction finished during append ... INTERACTION_QUEUE"), then the Sim slid for 30 s.
+    Returns (name, is_go_here) of the first queued SI that would cancel ours, or None."""
+    for name, visible, finishing, is_super, collapsible in entries:
+        if visible and not finishing and is_super and collapsible:
+            n = str(name or "")
+            return n, "gohere" in n.lower().replace("_", "").replace("-", "")
+    return None
+
+
+def _queued_entries(sim):
+    out = []
+    try:
+        for si in sim.queue.queued_super_interactions_gen():
+            out.append((getattr(getattr(si, "affordance", None), "__name__", type(si).__name__),
+                        bool(getattr(si, "visible", False)), bool(getattr(si, "is_finishing", False)),
+                        bool(getattr(si, "is_super", False)), bool(getattr(si, "collapsible", False))))
+    except Exception:
+        pass
+    return out
+
+
+_queued_told = {}       # sim id -> last time "waits for its queued action" was logged
+
+
+def queued_action(sim, sim_id, now):
+    """Game side: a queued action that would cancel a new Go Here. An older Go Here of ours is cancelled
+    here (the new one replaces it) and None is returned; another action (mirrored from its owner, it
+    routes the Sim itself) is returned by name - don't push, it isn't a refusal."""
+    b = queued_blocker(_queued_entries(sim))
+    if b is None:
+        return None
+    name, is_go_here = b
+    if is_go_here:
+        try:
+            from interactions.interaction_finisher import FinishingType
+        except Exception:
+            try:
+                from interactions import FinishingType
+            except Exception:
+                FinishingType = None
+        try:
+            for si in list(sim.queue.queued_super_interactions_gen()):
+                if getattr(getattr(si, "affordance", None), "__name__", "") == name and FinishingType is not None:
+                    si.cancel(FinishingType.INTERACTION_QUEUE, cancel_reason_msg="S4OM: a newer Go Here replaces it")
+        except Exception as e:
+            network._log("walk: couldn't cancel the older Go Here: {}".format(e))
+        return None
+    if now - _queued_told.get(sim_id, 0.0) >= 60.0:
+        _queued_told[sim_id] = now
+        network._log("walk: sim {} has {} queued - it walks there itself; no Go Here".format(sim_id, name))
+    return name
+
+
 def pick_go_here(affs):
     """The plain adult Go Here among the game's Go Here interactions (pure, tested):
     not the toddler/bike/ocean/pool/rally/debug variants; shortest name wins."""
@@ -200,6 +258,8 @@ def handle(sim, sim_id, pos, dest=None, has_dest=False, srf=None, dsrf=None):
     r = route_action(_routes.get(sim_id), dest, has_dest, now, cur, target)
     if r == "go":
         d = (float(dest[0]), float(dest[1]), float(dest[2]))
+        if _d(cur, target) < TELEPORT_DIST and queued_action(sim, sim_id, now):
+            return True         # its queued action takes it there; a Go Here would only be collapsed away
         ok = push_go_here(sim, d, dsrf or srf)
         if note_push(_fails, sim_id, ok, now):
             network._log("walk: sim {} refused Go Here {} times - sliding it for {:.0f}s ({})".format(
@@ -226,6 +286,8 @@ def handle(sim, sim_id, pos, dest=None, has_dest=False, srf=None, dsrf=None):
     if what == "walking":
         return True
     if what == "walk":
+        if queued_action(sim, sim_id, now):
+            return True
         ok = push_go_here(sim, target, srf)
         note_push(_fails, sim_id, ok, now)
         if ok:

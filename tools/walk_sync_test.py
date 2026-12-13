@@ -206,5 +206,45 @@ isync._retry.append((200, {"type": "interaction", "_tries": 1}))
 isync.tick(100)
 check("due retry runs, later one waits", len(seen_) == 1 and len(isync._retry) == 1)
 isync.process_message = real
+print("-- Go Here isn't collapsed away by a queued action (12-13)")
+QB = walk.queued_blocker
+check("nothing queued -> push", QB([]) is None)
+check("invisible / finishing / not collapsible queued -> push",
+      QB([("a", False, False, True, True), ("b", True, True, True, True), ("c", True, False, True, False)]) is None)
+check("mirrored action queued -> it blocks", QB([("sit_Chair", True, False, True, True)]) == ("sit_Chair", False))
+check("older Go Here queued -> replace it", QB([("terrain-gohere", True, False, True, True)]) == ("terrain-gohere", True))
+class _SI(object):
+    def __init__(self, name):
+        self.affordance = type(name, (), {})
+        self.affordance.__name__ = name
+        self.visible, self.is_finishing, self.is_super, self.collapsible = True, False, True, True
+        self.cancelled = False
+    def cancel(self, *a, **k):
+        self.cancelled = True
+class _Q(object):
+    def __init__(self, sis):
+        self.sis = sis
+    def queued_super_interactions_gen(self):
+        return iter(self.sis)
+class _Sim(object):
+    def __init__(self, sis):
+        self.queue = _Q(sis)
+import types as _types
+_fin = _types.ModuleType("interactions.interaction_finisher")
+_fin.FinishingType = type("FinishingType", (), {"INTERACTION_QUEUE": 5})
+sys.modules.setdefault("interactions", _types.ModuleType("interactions"))
+_saved_fin = sys.modules.get("interactions.interaction_finisher")
+sys.modules["interactions.interaction_finisher"] = _fin
+old_si = _SI("terrain-gohere")
+walk._queued_told.clear()
+r1 = walk.queued_action(_Sim([old_si]), 7, 1000.0)
+check("older Go Here is cancelled and the new one may go", r1 is None and old_si.cancelled)
+if _saved_fin is not None:
+    sys.modules["interactions.interaction_finisher"] = _saved_fin
+chair = _SI("sit_Chair")
+check("queued mirrored action -> no Go Here", walk.queued_action(_Sim([chair]), 8, 1000.0) == "sit_Chair" and not chair.cancelled)
+check("logged once a minute", walk._queued_told.get(8) == 1000.0 and walk.queued_action(_Sim([chair]), 8, 1010.0) == "sit_Chair"
+      and walk._queued_told.get(8) == 1000.0)
+check("a sim without a queue is fine", walk.queued_action(object(), 9, 1000.0) is None)
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)
