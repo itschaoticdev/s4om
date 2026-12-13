@@ -1716,7 +1716,11 @@ def _ensure_alarm():
     except Exception as e:
         if not _alarm_error_logged:
             _alarm_error_logged = True
-            _log("alarm error (will retry until in-lot): {}".format(e))
+            # 12-13: every host start at the main menu logged "alarm error" - normal there (no game clock yet).
+            if "time_service" in str(e):
+                _log("alarm: the game clock isn't running yet (main menu); it starts when a lot loads")
+            else:
+                _log("alarm error (will retry until in-lot): {}".format(e))
 
 
 # alarm 延迟到命令执行时注册（游戏加载早期 TimeService 未初始化，会报 NoneType 错误）
