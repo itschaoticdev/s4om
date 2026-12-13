@@ -138,7 +138,7 @@ def outcome_notice(external_ip, port):
     kind = address_kind(external_ip)
     if kind == "public":
         return ("S4OM: your router opened port {0} - friends over the internet can join you at "
-                "{1}".format(port, external_ip))
+                "{1} (in the S4OM app's host IP box, or mp_join {1} in the cheat console)".format(port, external_ip))
     if kind in ("private", "cgnat"):
         return ("S4OM: your router opened port {}, but your connection sits behind another router or your "
                 "internet provider's shared address ({}) - friends outside can't reach it. Use an S4OM room "
