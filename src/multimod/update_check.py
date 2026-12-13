@@ -22,6 +22,10 @@ import sys
 import importlib
 import threading
 import time
+try:   # 12-13: imported here, not from the update thread (an import there met another mod's import
+    import winreg as _winreg   # hook mid-change: "dictionary changed size during iteration" - cache not seeded)
+except Exception:
+    _winreg = None
 
 from multimod import userdir as _userdir
 
@@ -182,9 +186,8 @@ def installed_app_version():
     only takes a cached mod whose "launcher" is exactly its own version, so it put its packed 0.7.5.8 back."""
     if sys.platform != "win32":
         return ""
-    try:
-        import winreg
-    except Exception:
+    winreg = _winreg
+    if winreg is None:
         return ""
     for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         try:
@@ -203,7 +206,7 @@ def seed_launcher_cache(latest, data, log, cache_dir=None):
     packed inside the app - so a mod that updated itself was put back to the app's older one each time. The
     verified new file goes into the app's cache too, with the app version the cache already names (else the
     app version from latest.json), so the app's next start installs this one. Returns True when written."""
-    import json as _json
+    _json = json
     d = cache_dir or launcher_cache_dir()
     try:
         meta_p = os.path.join(d, "mod.json")
@@ -226,7 +229,7 @@ def seed_launcher_cache(latest, data, log, cache_dir=None):
         os.replace(tmp, os.path.join(d, "S4OM.ts4script"))
         with open(meta_p + ".tmp", "w", encoding="utf-8") as f:
             _json.dump({"sha256": str(latest.get("mod_sha256") or "").lower(), "launcher": app,
-                        "mod_version": latest.get("mod_version", ""), "at": int(__import__("time").time()),
+                        "mod_version": latest.get("mod_version", ""), "at": int(time.time()),
                         "by": "mod self-update"}, f)
         os.replace(meta_p + ".tmp", meta_p)
         log("self-update: the S4OM app's mod cache now has {} too (app {})".format(latest.get("mod_version"), app))
@@ -248,7 +251,9 @@ def prepare_update(latest, log, archive=None, get_bytes=_get_bytes):
         return None
     log("self-update: {} downloaded and verified ({} bytes); installed at the next lot entry".format(
         latest.get("mod_version"), len(data)))
-    seed_launcher_cache(latest, data, log)
+    if not seed_launcher_cache(latest, data, log):
+        time.sleep(1.0)   # 12-13: one retry - a passing RuntimeError (another mod's import hook) left the app's cache old
+        seed_launcher_cache(latest, data, log)
     save_pending(latest, data, _state.get("mine"), log)
     return (latest, data, archive)
 
