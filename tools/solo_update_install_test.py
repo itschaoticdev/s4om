@@ -116,5 +116,28 @@ wf.on_lot_loaded = real
 t("game error still raised to the game", raised)
 t("our lot-loaded code ran anyway", seen == [42])
 
+# 12-13: lot load start / slow / done / gave up are logged
+logs.clear()
+wf.on_lot_loading(9, now=1000.0)
+t("load start logged", any("lot 9 starts loading" in l for l in logs))
+t("no warning before 60 s", wf.loading_watch(now=1059.0) is None)
+t("warning at 60 s", wf.loading_watch(now=1061.0) == 61.0 and any("still loading after 61 s" in l for l in logs))
+t("not twice for the same step", wf.loading_watch(now=1100.0) is None)
+t("next at 180 s", wf.loading_watch(now=1181.0) is not None)
+wf._lot_up = False
+wf.on_lot_teardown(9)
+t("teardown during a load: gave up logged", any("gave up loading" in l for l in logs))
+t("watch stops after teardown", wf.loading_watch(now=5000.0) is None)
+logs.clear()
+wf.on_lot_loading(10)
+wf.on_lot_loaded(10)
+t("load done: time logged", any("took" in l and "to load" in l for l in logs))
+Zone.start_services = lambda self, *a: "started"
+wf._hooked = False
+wf.install()
+logs.clear()
+t("start_services hook returns the game's result", Zone().start_services(1, 2) == "started")
+t("start_services hook logs the start", any("lot 42 starts loading" in l for l in logs))
+
 print("{}/{} passed".format(ok, total))
 sys.exit(0 if ok == total else 1)

@@ -375,6 +375,12 @@ def start(version="?"):
                     sh.tick()
                 except Exception as e:      # never let the log take the game down
                     _log_line("S4OM live log error: {}".format(e))
+                try:
+                    # 12-13: this thread runs on while a lot loads - it says when a load takes minutes.
+                    from multimod import world_flow
+                    world_flow.loading_watch()
+                except Exception:
+                    pass
                 time.sleep(INTERVAL)
 
         threading.Thread(target=run, name="s4om-live-log", daemon=True).start()

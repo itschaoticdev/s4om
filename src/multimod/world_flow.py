@@ -22,6 +22,36 @@ _hooked = False
 _host_away_since = None
 _following = False          # set while a travel_follow we started is moving us
 _lot_up = False             # a lot finished loading since the last teardown
+# 12-13: a lot that starts loading and never finishes (hang, or the player gives up) logged nothing at all -
+# one player restarted 5 times in an hour, every log ended at the main menu. Start, slow and done are logged.
+_loading = {"zone": 0, "since": 0.0, "told": 0}
+LOAD_WARN_SECS = (60, 180, 600)
+
+
+def on_lot_loading(zone_id, now=None):
+    now = time.time() if now is None else now
+    _loading.update(zone=zone_id, since=now, told=0)
+    network._log("world_flow: lot {} starts loading".format(zone_id))
+
+
+def _load_secs(now=None):
+    if not _loading["since"]:
+        return None
+    return (time.time() if now is None else now) - _loading["since"]
+
+
+def loading_watch(now=None):
+    """Live-log thread, every few seconds: a load that takes long is logged at 1, 3 and 10 minutes."""
+    secs = _load_secs(now)
+    if secs is None:
+        return None
+    told = _loading["told"]
+    if told < len(LOAD_WARN_SECS) and secs >= LOAD_WARN_SECS[told]:
+        _loading["told"] = told + 1
+        network._log("world_flow: lot {} still loading after {:.0f} s (stuck on the loading screen? a broken "
+                     "script mod often stops it - see mod health)".format(_loading["zone"], secs))
+        return secs
+    return None
 
 
 def _my_name():
@@ -64,6 +94,10 @@ def on_lot_teardown(zone_id):
             mod_health.on_failed_load()
         except Exception as e:
             network._log("world_flow: mod health failed: {}".format(e))
+    secs = _load_secs()
+    if secs is not None and not _lot_up:
+        network._log("world_flow: lot {} gave up loading after {:.0f} s".format(_loading["zone"], secs))
+    _loading.update(zone=0, since=0.0, told=0)
     _lot_up = False
     try:
         from multimod import buy_sync
@@ -84,6 +118,10 @@ def on_lot_loaded(zone_id):
     global _following, _lot_up
     _following = False
     _lot_up = True
+    secs = _load_secs()
+    if secs is not None:
+        network._log("world_flow: lot {} took {:.0f} s to load".format(zone_id, secs))
+    _loading.update(zone=0, since=0.0, told=0)
     network._log("world_flow: lot {} loaded (session={})".format(zone_id, _in_session()))
     try:
         from multimod import buy_sync
@@ -256,6 +294,18 @@ def install():
             return orig_down(self, *args, **kwargs)
         on_teardown._s4om_patched = True
         Zone.on_teardown = on_teardown
+    # (skipped if a game patch renames it: the other two hooks don't depend on it)
+    if hasattr(Zone, "start_services") and not getattr(Zone.start_services, "_s4om_patched", False):
+        orig_start = Zone.start_services
+
+        def start_services(self, *args, **kwargs):
+            try:
+                on_lot_loading(int(getattr(self, "id", 0) or 0))
+            except Exception as e:
+                network._log("world_flow loading: {}".format(e))
+            return orig_start(self, *args, **kwargs)
+        start_services._s4om_patched = True
+        Zone.start_services = start_services
     if not getattr(Zone.on_loading_screen_animation_finished, "_s4om_patched", False):
         orig_up = Zone.on_loading_screen_animation_finished
 
