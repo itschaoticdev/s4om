@@ -107,6 +107,38 @@ def download_verified(url, want_sha, get_bytes):
     return data
 
 
+def _raw_http_get(url, host=HOST_HEADER, timeout=60):
+    """12-13 Willi: some game installs have neither _ssl ("unknown url type: https") nor the idna codec, so even
+    the plain-http fallback died in getaddrinfo ("unknown encoding: idna" - a str host name is idna-encoded).
+    This one resolves the name as BYTES (no codec) and speaks HTTP/1.0 over a bare socket. Returns the body."""
+    import socket
+    if not url.startswith("http://"):
+        raise ValueError("http only")
+    rest = url[len("http://"):]
+    name, _, path = rest.partition("/")
+    addr = socket.getaddrinfo(name.encode("ascii"), 80, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+    # not create_connection: it looks the address up again as a str (idna); connect() takes an ASCII IP as is
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.settimeout(timeout)
+        s.connect(addr)
+        s.sendall("GET /{} HTTP/1.0\r\nHost: {}\r\nUser-Agent: {}\r\nConnection: close\r\n\r\n".format(
+            path, host, UA).encode("ascii"))
+        chunks = []
+        while True:
+            c = s.recv(65536)
+            if not c:
+                break
+            chunks.append(c)
+    finally:
+        s.close()
+    head, _, body = b"".join(chunks).partition(b"\r\n\r\n")
+    status = head.split(b"\r\n", 1)[0].split()
+    if len(status) < 2 or status[1] != b"200":
+        raise IOError("HTTP {}".format(status[1].decode("ascii", "replace") if len(status) > 1 else "?"))
+    return body
+
+
 def _get_bytes(url):
     import urllib.request
     try:
@@ -121,6 +153,10 @@ def _get_bytes(url):
                                          headers={"User-Agent": UA, "Host": HOST_HEADER})
             with urllib.request.urlopen(req, timeout=60) as r:
                 return r.read()
+        except Exception:
+            pass
+        try:
+            return _raw_http_get("http://relay.s4om.gg/" + url[len("https://s4om.gg/"):])
         except Exception:
             return None
     return None
@@ -343,6 +379,12 @@ def _fetch(https_url, http_fallback=None):
         return _get(http_fallback, HOST_HEADER)
     except Exception as e:
         _last_error[0] += "; http: {}".format(" ".join(str(e).split())[:120])
+    try:
+        data = json.loads(_raw_http_get(http_fallback, HOST_HEADER, timeout=15).decode("utf-8"))
+        _last_error[0] = ""
+        return data
+    except Exception as e:
+        _last_error[0] += "; raw: {}".format(" ".join(str(e).split())[:120])
         return None
 
 
