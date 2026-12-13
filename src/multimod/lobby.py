@@ -315,9 +315,20 @@ def _restart_version():
 def build_note(mine, theirs, who, restart_version="", mine_is_joiner=False):
     """12-13: two S4OM builds in one room (67 releases this month) - nothing said so; a feature one side
     lacks just did nothing. Say it once; when this PC already downloaded an update, a restart is all it
-    takes. "" when they match or either is unknown (old builds send none). Pure."""
-    mine, theirs = str(mine or "").strip().lower(), str(theirs or "").strip().lower()
-    if not mine or not theirs or mine == theirs:
+    takes. theirs None = the message had no "build" at all = a build before 0.7.6.68 (the first to send
+    it; 12-13 a 0.7.6.37 joiner whose update check failed at every start played with a 0.7.6.66 host).
+    "" when they match, or ours / theirs is unknown (source tree sends ""). Pure."""
+    mine = str(mine or "").strip().lower()
+    if not mine:
+        return ""
+    if theirs is None:
+        if mine_is_joiner:
+            return ("The host runs an older S4OM (before 0.7.6.68). If something doesn't sync, ask them to "
+                    "update: open the S4OM app once, or get it from s4om.gg.")
+        return ("{} runs an older S4OM (before 0.7.6.68). If something doesn't sync, they should update: "
+                "open the S4OM app once, or get it from s4om.gg.").format(who)
+    theirs = str(theirs).strip().lower()
+    if not theirs or mine == theirs:
         return ""
     if mine_is_joiner:
         text = "The host runs another S4OM build ({}, yours {}).".format(theirs[:6], mine[:6])
@@ -1881,7 +1892,7 @@ def process_message(data, sender_pid=None):
                 if note:
                     network._log("lobby: " + note)
                     _notify(note)
-                note = build_note(_my_build(), data.get("build"), name, _restart_version())
+                note = build_note(_my_build(), data["build"] if "build" in data else None, name, _restart_version())
                 if note:
                     network._log("lobby: " + note)
                     _notify(note)
@@ -1964,7 +1975,9 @@ def process_message(data, sender_pid=None):
             if note:
                 network._log("lobby: " + note)
                 _notify(note)
-            note = build_note(_my_build(), data.get("build"), "the host", _restart_version(), mine_is_joiner=True)
+            # only the lobby's welcome (it always has "game"); network's early welcome has neither field
+            note = build_note(_my_build(), data["build"] if "build" in data else None, "the host",
+                              _restart_version(), mine_is_joiner=True) if "game" in data else ""
             if note:
                 network._log("lobby: " + note)
                 _notify(note)

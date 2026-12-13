@@ -29,7 +29,11 @@ check("joiner is told to update", "Update The Sims 4" in j and "1.128.90.1030" i
 # 12-13: S4OM build differences (hello/welcome "build")
 B = lobby.build_note
 check("same S4OM build -> silent", B("d6912244b187", "D6912244B187", "Ani") == "")
-check("old build sends none -> silent", B("d6912244b187", None, "Ani") == "" and B("", "abc123abc123", "Ani") == "")
+check("source tree / empty -> silent", B("d6912244b187", "", "Ani") == "" and B("", "abc123abc123", "Ani") == ""
+      and B("", None, "Ani") == "")
+o = B("d6912244b187", None, "Ani")
+check("no build field = older than 0.7.6.68", "Ani runs an older S4OM (before 0.7.6.68)" in o and "s4om.gg" in o)
+check("joiner: host older", B("d6912244b187", None, "the host", mine_is_joiner=True).startswith("The host runs an older S4OM"))
 h = B("d6912244b187", "9a4e6ec16105", "Ani")
 check("host told who differs, short ids", "Ani" in h and "9a4e6e" in h and "d69122" in h and "restart the game" in h)
 j = B("9a4e6ec16105", "d6912244b187", "the host", mine_is_joiner=True)
