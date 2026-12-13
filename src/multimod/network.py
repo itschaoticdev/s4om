@@ -454,6 +454,25 @@ def lan_connect_timeout(host):
     return None
 
 
+# 12-13: a joiner typed 198.168.88.10 for their host's 192.168.88.10 and waited out a 21 s timeout with no clue.
+_HOME_TYPOS = {(198, 168), (192, 186), (129, 168), (912, 168), (168, 192), (192, 169), (193, 168), (191, 168),
+               (19, 168), (92, 168), (192, 16), (192, 1680)}
+
+
+def ip_typo_fix(host):
+    """Pure (tested): the home-network address a mistyped one most likely meant (198.168.1.5 -> 192.168.1.5),
+    or None. Only for digit-swaps of 192.168 - every other address is left alone."""
+    p = str(host or "").strip().split(".")
+    if len(p) != 4 or not all(x.isdigit() for x in p):
+        return None
+    a, b = int(p[0]), int(p[1])
+    if (a, b) not in _HOME_TYPOS:
+        return None
+    if int(p[2]) > 255 or int(p[3]) > 255:
+        return None
+    return "192.168.{}.{}".format(int(p[2]), int(p[3]))
+
+
 def drop_failed_notices(pending=None, queue=None):
     """12-09 (Ptitlu): the first port timed out, the next one connected, and the player still got
     "Connection failed" (held until they were in a lot) next to "Connected". Once connected, a held
@@ -2516,6 +2535,9 @@ def connect_hint(err, host):
     s = str(err)
     code = getattr(err, "winerror", None) or getattr(err, "errno", None)
     if code == 10060 or isinstance(err, socket.timeout) or "timed out" in s.lower():
+        if ip_typo_fix(host):
+            return ("Couldn't reach {}: did you mean {}? Home-network addresses start with 192.168 - type "
+                    "mp_join {} (or fix it in the S4OM app).".format(host, ip_typo_fix(host), ip_typo_fix(host)))
         if lan_connect_timeout(host) and not str(host).startswith("127."):
             # 12-12: FedUpWizardPC dialled 192.168.1.158 from another country 20 times
             return ("Couldn't reach {}: that is a home-network address - it only works on the same router or "
@@ -2798,6 +2820,13 @@ def mp_join(host=None, port=None, _connection=None):
         return
     host, port = split_host_port(host, port, DEFAULT_PORT)
     _unreached_fails.pop(host, None)
+    fix = ip_typo_fix(host)
+    if fix:
+        msg = ("S4OM: {} is not a home-network address - did you mean {}? (home addresses start with 192.168) "
+               "Trying {} anyway.".format(host, fix, host))
+        _log("mp_join: {} looks like a typo of {}".format(host, fix))
+        output(msg)
+        _notify(msg)
     # fork 2026-11-27: typed again while already in that game (a player's log: 19 times in one
     # evening) it opened a second connection - new key, the host dropped the old one as a
     # duplicate and the joiner went through a full reconnect each time. Stay connected instead.

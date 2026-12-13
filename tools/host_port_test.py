@@ -3,8 +3,11 @@ import ast, os, sys
 here = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(here, "..", "src", "multimod", "network.py"), encoding="utf-8").read()
 fns = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)
-       and n.name in ("split_host_port", "lan_connect_timeout", "drop_failed_notices")]
+       and n.name in ("split_host_port", "lan_connect_timeout", "drop_failed_notices", "ip_typo_fix")]
 ns = {"_pending_notifs": [], "_notif_q": []}
+for n in ast.parse(src).body:
+    if isinstance(n, ast.Assign) and any(getattr(t_, "id", "") == "_HOME_TYPOS" for t_ in n.targets):
+        ns["_HOME_TYPOS"] = eval(compile(ast.Expression(n.value), "typos", "eval"), ns)
 try:
     mod = ast.Module(fns, [])
 except TypeError:
@@ -35,4 +38,11 @@ q = ["Connection failed: x", "Connected to host 192.168.1.85:7655"]
 ns["drop_failed_notices"](pend, q)
 t("a held 'Connection failed' goes once connected, other notices stay",
   pend == [(2.0, "Room code: ABC")] and q == ["Connected to host 192.168.1.85:7655"])
+F = ns["ip_typo_fix"]
+t("198.168 typo -> 192.168 (12-13)", F("198.168.88.10") == "192.168.88.10")
+t("192.186 / 129.168 swaps -> 192.168", F("192.186.1.5") == "192.168.1.5" and F("129.168.0.2") == "192.168.0.2")
+t("a real home address: no hint", F("192.168.88.10") is None)
+t("internet / Hamachi / names: no hint", F("25.23.196.185") is None and F("41.193.82.183") is None
+  and F("myhost.local") is None and F("") is None and F(None) is None)
+t("out-of-range parts: no hint", F("198.168.300.1") is None)
 print("%d/%d passed" % (ok, ok))
