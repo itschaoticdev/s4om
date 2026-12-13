@@ -2416,6 +2416,11 @@ def _server_thread(port=DEFAULT_PORT):
         _server_socket.listen(5)  # 支持多客户端
         _log("server listening on :{}".format(port))
         _notify('S4OM: hosting on port {} - waiting for players...'.format(port))
+        try:
+            from multimod import upnp          # 12-12: ask the home router to open the port
+            upnp.start(port)
+        except Exception as e:
+            _log("upnp start error: {}".format(e))
         while True:
             try:
                 conn, addr = _server_socket.accept()
