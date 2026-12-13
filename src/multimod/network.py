@@ -2636,8 +2636,13 @@ def _client_thread(host, port=DEFAULT_PORT):
             _game = _engine.game_version()
         except Exception:
             _game = ""
+        try:
+            from multimod import lobby as _lobby_b
+            _build = _lobby_b._my_build()
+        except Exception:
+            _build = ""
         _send_json(sock, {"type": "hello", "name": player_name, "password": room_password,
-                          "proto_version": PROTO_VERSION, "game": _game,
+                          "proto_version": PROTO_VERSION, "game": _game, "build": _build,
                           "client_nonce": _my_nonce.decode("utf-8")}, prio=0)
         # 同主机侧：连接后确保 alarm（防止 auto-apply 主菜单注册失败后没人处理消息）
         _ensure_alarm()

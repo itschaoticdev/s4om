@@ -294,6 +294,41 @@ def _my_game_version():
         return ""
 
 
+def _my_build():
+    """Our S4OM build as the 12-hex sha256 start ("" for a source tree / unknown)."""
+    try:
+        import multimod
+        from multimod import update_check
+        return update_check.own_hash(getattr(multimod, "_BUILD", "")) or ""
+    except Exception:
+        return ""
+
+
+def _restart_version():
+    try:
+        from multimod import update_check
+        return update_check.installed_version()
+    except Exception:
+        return ""
+
+
+def build_note(mine, theirs, who, restart_version="", mine_is_joiner=False):
+    """12-13: two S4OM builds in one room (67 releases this month) - nothing said so; a feature one side
+    lacks just did nothing. Say it once; when this PC already downloaded an update, a restart is all it
+    takes. "" when they match or either is unknown (old builds send none). Pure."""
+    mine, theirs = str(mine or "").strip().lower(), str(theirs or "").strip().lower()
+    if not mine or not theirs or mine == theirs:
+        return ""
+    if mine_is_joiner:
+        text = "The host runs another S4OM build ({}, yours {}).".format(theirs[:6], mine[:6])
+    else:
+        text = "{} runs another S4OM build ({}, yours {}).".format(who, theirs[:6], mine[:6])
+    if restart_version:
+        return text + " S4OM {} is already downloaded here - restart the game to use it.".format(restart_version)
+    return text + (" Most things still sync; if something doesn't, both restart the game - "
+                   "S4OM updates itself at the start.")
+
+
 def game_version_note(mine, theirs, who, mine_is_joiner=False):
     """Two Sims 4 builds in one game desync in odd ways (objects, interactions, saves). Say so
     once, in plain words. "" when they match or either build is unknown (an old mod doesn't send it). Pure."""
@@ -370,13 +405,14 @@ def add_host_self(visibility="public", password=""):
         "is_host": True,
         "online": True,
         "last_seen": time.time(),
+        "build": _my_build(),
     }
     _write_state_file()
     network._log("lobby: host {} created room, code={}, visibility={}".format(
         _members[0]["name"], ROOM_CODE, ROOM_VISIBILITY))
 
 
-def on_hello(player_id, name, ip):
+def on_hello(player_id, name, ip, build=""):
     """客户端发来 hello → 加入成员列表 + 广播"""
     global _members
     # v9.26: 成员 dict 检查-修改原子化（socket 线程 vs 主线程竞态——Gemini 架构审查 #3）
@@ -401,6 +437,7 @@ def on_hello(player_id, name, ip):
             "is_host": False,
             "online": True,
             "last_seen": time.time(),
+            "build": str(build or "")[:12],
         }
         joined_name = _members[player_id]["name"]
     network._log("lobby: {} joined room".format(joined_name))
@@ -1838,9 +1875,13 @@ def process_message(data, sender_pid=None):
                             "reason": "The host removed you from this room - you can try again in {} s".format(left)})
                         _close_member_socket(sender_pid)
                     return
-                if on_hello(sender_pid, name, ip) is False:
+                if on_hello(sender_pid, name, ip, data.get("build")) is False:
                     return
                 note = game_version_note(_my_game_version(), data.get("game"), name)
+                if note:
+                    network._log("lobby: " + note)
+                    _notify(note)
+                note = build_note(_my_build(), data.get("build"), name, _restart_version())
                 if note:
                     network._log("lobby: " + note)
                     _notify(note)
@@ -1863,7 +1904,8 @@ def process_message(data, sender_pid=None):
                     network._send_json(sock, {"type": "welcome", "player_id": sender_pid,
                                               "host_nonce": _h_nonce.decode("utf-8"),
                                               "pw": bool(ROOM_PASSWORD),
-                                              "game": _my_game_version()})
+                                              "game": _my_game_version(),
+                                              "build": _my_build()})
                     network._send_json(sock, {"type": "lobby", "members": list(_members.values()),
                                               "save_sync_phase": _save_sync_phase,
                                               "start_granted": _start_granted,
@@ -1922,6 +1964,10 @@ def process_message(data, sender_pid=None):
             if note:
                 network._log("lobby: " + note)
                 _notify(note)
+            note = build_note(_my_build(), data.get("build"), "the host", _restart_version(), mine_is_joiner=True)
+            if note:
+                network._log("lobby: " + note)
+                _notify(note)
             # 把本机加入本地成员列表（显示自己）
             _members[network._my_player_id] = {
                 "player_id": network._my_player_id,
@@ -1932,6 +1978,7 @@ def process_message(data, sender_pid=None):
                 "is_host": False,
                 "online": True,
                 "last_seen": time.time(),
+                "build": _my_build(),
             }
             # 向主机上报自己的进图状态（若已在家庭地段）
             _write_state_file()
@@ -2142,12 +2189,19 @@ def mp_lobby(_connection=None):
     """查看房间状态"""
     output = sims4.commands.CheatOutput(_connection)
     output('=== Room ({} players) code: {} ==='.format(len(_members), ROOM_CODE or 'none'))
+    mine = _my_build()
     for pid, m in list(_members.items()):
-        output('  [{}] {} ready={} in_lot={} online={} {}'.format(
-            'host' if m.get("is_host") else 'member', m.get("name", 'Player {}'.format(pid)),
+        # 12-13: mp_kick says "see IDs with mp_lobby" - the ID was never shown; builds side by side
+        b = str(m.get("build") or "")
+        output('  id {} [{}] {} ready={} in_lot={} online={} build={}{} {}'.format(
+            m.get("player_id", pid), 'host' if m.get("is_host") else 'member',
+            m.get("name", 'Player {}'.format(pid)),
             "✅" if m.get("ready") else "❌", "✅" if m.get("in_lot") else "❌",
-            "🟢" if m.get("online") else "⚫",
+            "🟢" if m.get("online") else "⚫", b[:6] or "?",
+            " (differs)" if b and mine and b[:12] != mine[:12] else "",
             '(you)' if m.get("player_id", pid) == network._my_player_id else ""))
+    if _restart_version():
+        output('S4OM {} is downloaded here - restart the game to use it'.format(_restart_version()))
     output('Save sync: {} | can start: {}'.format(_save_sync_phase, _start_granted))
     network._log("mp_lobby: {} members".format(len(_members)))
 

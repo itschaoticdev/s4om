@@ -405,6 +405,11 @@ def start(build, log):
     threading.Thread(target=go, name="s4om-update-check", daemon=True).start()
 
 
+def installed_version():
+    """The S4OM version installed this run for the next game start ("" if none)."""
+    return str(_state.get("installed") or "")
+
+
 def on_menu(build, installer=install_update, cache_dir=None, archive=None):
     """Main menu (main thread): install this session's download, or the one kept from an earlier start.
     True when installed."""
@@ -418,6 +423,7 @@ def on_menu(build, installer=install_update, cache_dir=None, archive=None):
                 log("self-update: {} kept from an earlier start; installing it now".format(pending[0].get("mod_version")))
         if pending and installer(pending, log):
             clear_pending(cache_dir)
+            _state["installed"] = pending[0].get("mod_version") or "a newer version"
             _state["message"] = updated_message(pending[0])
             _state["told"] = False
             return True
@@ -434,6 +440,7 @@ def on_lot(notify, installer=install_update):
         try:
             if installer(pending, log):
                 clear_pending()
+                _state["installed"] = pending[0].get("mod_version") or "a newer version"
                 _state["message"] = updated_message(pending[0])
                 _state["told"] = False
         except Exception as e:
