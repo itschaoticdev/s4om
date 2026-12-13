@@ -705,7 +705,9 @@ def process_message(data):
     except Exception as e:
         if network is not None:
             try:
-                network._log("interaction_sync apply error: {}".format(e))
+                # 12-13: say which action (after 30 received, "got" lines are sampled, so the name was lost)
+                network._log("interaction_sync apply error: {} ({} on sim {}, target {})".format(
+                    e, data.get("affordance"), data.get("sim_id"), data.get("target_id")))
             except Exception:
                 pass
 
