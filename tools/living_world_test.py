@@ -131,7 +131,7 @@ check("...and Ani is a member of this world (by token)", lw.load_members()["keyA
 tom.friends.add(102); jerry.friends.add(101)               # Tom and Jerry become friends
 
 inst = jerry.instance
-lw.player_left("Ani")
+lw.player_left("Ani", grace=0)
 lw.tick()
 check("Ani leaves: Jerry moves OUT of the household", jerry.household is not kam_hh)
 check("...into his own household, kept in the save (protected from clean-up)", jerry.household.played is True
@@ -142,7 +142,7 @@ check("...everyone's game moves him out too", sent[-1] == {"type": "world_move",
 
 lw.move_in(103, "Chaotic", "keyBob")
 tom.friends.add(103)
-lw.player_left("Chaotic"); lw.tick()
+lw.player_left("Chaotic", grace=0); lw.tick()
 check("Chaotic joins as Bob and leaves the same way", bob.household is not kam_hh and bob.household.played)
 check("The save still has Tom friends with Jerry and Bob", tom.friends == {102, 103} and jerry.sim_id in infos and bob.sim_id in infos)
 
@@ -151,9 +151,40 @@ check("Ani comes back: the SAME Jerry moves back in", ok and jerry.household is 
 home_before = lw.load_members()["keyAni"].get("home")
 lw._moved_out_home.clear()                                   # new session: memory gone
 n_hh = len(all_hh)
-lw.player_left("Ani"); lw.tick()
+lw.player_left("Ani", grace=0); lw.tick()
 check("next session: Jerry goes back to the SAME place, no new household",
       jerry.household.id == home_before and len(all_hh) == n_hh)
+
+print("-- held seat (12-12)")
+import time as _time
+out, wait, back = lw.due_departures([["Ani", 100.0], ["Bob", 300.0], ["Cy", 50.0]], 200.0, {"Cy"})
+check("held seat: due name moves out, early one waits, one back in the room is dropped",
+      out == ["Ani"] and wait == [["Bob", 300.0]] and back == ["Cy"])
+lw.move_in(102, "Ani", "keyAni")
+lw.player_left("Ani")                                        # dropped: default 120 s grace
+check("dropped player: entry waits LEAVE_GRACE", lw._left and lw._left[-1][0] == "Ani"
+      and lw._left[-1][1] >= _time.time() + lw.LEAVE_GRACE - 1)
+lw.tick()
+check("...nothing moved during the grace", jerry.household is kam_hh)
+lw._left[-1][1] = _time.time() - 1                           # grace over, not back
+lw.tick()
+check("...after the grace Jerry moves out", jerry.household is not kam_hh and not lw._left)
+lw.move_in(102, "Ani", "keyAni")
+lw.player_left("Ani")
+lobby_mod = types.ModuleType("multimod.lobby")
+lobby_mod._members = {0: {"name": "Kam"}, 1: {"name": "Ani"}}  # she reconnected
+sys.modules["multimod.lobby"] = lobby_mod
+import multimod as _mm
+_had = getattr(_mm, "lobby", None)
+_mm.lobby = lobby_mod
+lw._left[-1][1] = _time.time() - 1
+lw.tick()
+check("reconnected within the grace: Jerry stayed in", jerry.household is kam_hh and not lw._left)
+if _had is not None:
+    _mm.lobby = _had
+else:
+    del _mm.lobby
+del sys.modules["multimod.lobby"]
 
 print("-- edge cases")
 solo = Household(50, "Solo")

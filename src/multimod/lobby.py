@@ -325,7 +325,7 @@ def on_client_disconnect(player_id):
                 from multimod import living_world
                 # two players can type the same name - the one who's still here keeps their Sim
                 if not any(m.get("name") == name for m in _members.values()):
-                    living_world.player_left(name)      # their Sim moves out, kept in the world
+                    living_world.player_left(name)      # their Sim moves out (after the held-seat wait)
             except Exception:
                 pass
             _notify('{} left the room'.format(name))
@@ -1093,8 +1093,20 @@ def on_leave(player_id):
         name = _members[player_id]["name"]
         del _members[player_id]
         network._log("lobby: {} left".format(name))
+        _sim_moves_out(name)
         _notify('{} left the room'.format(name))
         _broadcast_state()
+
+
+def _sim_moves_out(name):
+    """12-12: leaving on purpose / kicked: their Sim moves out now. (Only a dropped connection
+    used to move it out - these kept it in the household until the next session start.)"""
+    try:
+        from multimod import living_world
+        if not any(m.get("name") == name for m in _members.values()):
+            living_world.player_left(name, grace=0)
+    except Exception:
+        pass
 
 
 def kick_member(player_id):
@@ -1112,6 +1124,7 @@ def kick_member(player_id):
         network._send_json(sock, {"type": "kicked", "reason": 'The host removed you from the room'})
         _close_member_socket(player_id)
     del _members[player_id]
+    _sim_moves_out(name)
     network._log("lobby: {} kicked (can't rejoin for {} s)".format(name, KICK_BLOCK_SECS))
     _notify('Removed {} from the room'.format(name))
     _broadcast_state()

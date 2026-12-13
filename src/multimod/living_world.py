@@ -26,12 +26,30 @@ HOUSEHOLD_MAX = 8
 
 _moved_out_home = {}        # sim id -> household id we parked them in (this PC, this session)
 _cleaned_slot = None
-_left = []                  # names of players who left - handled on the main thread in tick()
+_left = []                  # [name, due] of players who left - handled on the main thread in tick()
+# 12-12 held seat: a player whose connection DROPPED keeps their Sim in for LEAVE_GRACE s - a
+# reconnect (3 s blips in live logs) used to move the Sim out and straight back in. Leaving on
+# purpose / being kicked moves it out at once (grace 0).
+LEAVE_GRACE = 120.0
 _joined = []                # [name, give-up time] of players who connected - members get their Sim back
 JOIN_WAIT = 12.0            # the launcher's roster can lag the game's hello by a few seconds
 
 
 # ---------- pure helpers (tested) ----------
+def due_departures(left, now, present):
+    """Split [name, due] entries: (names to move out now, entries still waiting, names that came
+    back - their seat was held). Pure."""
+    out, wait, back = [], [], []
+    for name, due in left:
+        if name in present:
+            back.append(name)
+        elif now >= due:
+            out.append(name)
+        else:
+            wait.append([name, due])
+    return out, wait, back
+
+
 def can_move_in(household_size, already_member):
     """(ok, reason). The game won't hold more than 8 Sims in one household."""
     if already_member:
@@ -290,10 +308,11 @@ def on_player_left(key=None, name=None):
             return
 
 
-def player_left(name):
-    """Any thread (network): remember it; tick() moves their Sim out on the main thread."""
+def player_left(name, grace=LEAVE_GRACE):
+    """Any thread (network): remember it; tick() moves their Sim out on the main thread once
+    `grace` s have passed and they aren't back in the room."""
     if name:
-        _left.append(str(name))
+        _left.append([str(name), time.time() + max(0.0, float(grace))])
 
 
 def player_joined(name):
@@ -385,12 +404,22 @@ def tick():
                 move_in(m["sim"], name, key)
             except Exception as e:
                 network._log("living_world: move in for {} failed: {}".format(name, e))
-    while _left:
-        name = _left.pop(0)
+    if _left:
+        present = set()
         try:
-            on_player_left(name=name)
-        except Exception as e:
-            network._log("living_world: move out for {} failed: {}".format(name, e))
+            from multimod import lobby
+            present = {str(m.get("name", "")) for m in lobby._members.values()}
+        except Exception:
+            pass
+        out, wait, back = due_departures(list(_left), time.time(), present)
+        _left[:] = wait
+        for name in back:
+            network._log("living_world: {} is back in the room - their Sim stayed in".format(name))
+        for name in out:
+            try:
+                on_player_left(name=name)
+            except Exception as e:
+                network._log("living_world: move out for {} failed: {}".format(name, e))
 
 
 def session_cleanup(present_keys):
