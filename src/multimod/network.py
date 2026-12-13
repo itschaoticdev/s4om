@@ -1629,6 +1629,11 @@ def _check_lot_status():
                 except Exception as e:
                     _log("mod check notify error: {}".format(e))
                 try:
+                    from multimod import mod_health
+                    mod_health.on_lot()
+                except Exception as e:
+                    _log("mod health error: {}".format(e))
+                try:
                     from multimod import update_check
                     update_check.on_lot(_notify)
                 except Exception as e:

@@ -42,6 +42,7 @@ SUITES = [
     ("virtual_test_v925.py", "v9.25旅行代次: 连续旅行定时器竞态(集中取消+代次守卫)"),
     ("virtual_test_api_shape.py", "API形状校验: 反编译pyc名单比对+源码静态扫描(防虚拟绿/游戏炸)"),
     ("virtual_test_lobby.py", "lobby: rooms, ready/ack, kick closes + 60 s block, room full"),
+    ("mod_health_test.py", "mod health: script mods that failed to load, told once at the first lot"),
 ]
 
 
