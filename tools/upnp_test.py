@@ -136,7 +136,16 @@ PERMANENT_ONLY[0] = False
 
 upnp._discover = lambda: None
 run()
-check("no router: one log line, nothing else", not calls and not notes and any("no router answered" in l for l in logs))
+check("no router: no SOAP call, logged", not calls and any("no router answered" in l and "stays closed" in l
+                                                             for l in logs))
+check("no router: the host is told what friends can do", len(notes) == 1 and "did not open it" in notes[0]
+      and "room code" in notes[0] and "mp_join" in notes[0])
+
+# The notice: a home-network address is shown as is; anything else as a placeholder.
+n = upnp.closed_notice(7655, "192.168.1.20")
+check("closed notice: LAN join line + TCP port", "mp_join 192.168.1.20" in n and "TCP port 7655" in n)
+check("closed notice: no LAN address", "mp_join <this PC's IP>" in upnp.closed_notice(7655, None)
+      and "mp_join <this PC's IP>" in upnp.closed_notice(7655, "8.8.8.8"))
 
 network._load_launcher_config = lambda: {"upnp": False}
 check("upnp: false in the launcher config -> not started", upnp.start(7655) is False)

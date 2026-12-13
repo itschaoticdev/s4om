@@ -146,6 +146,32 @@ def outcome_notice(external_ip, port):
     return None
 
 
+def closed_notice(port, lan_ip):
+    """Pure (tested). What the host is told when the router did not open the port (12-12: they were told
+    nothing, so a host who typed mp_host had no idea what to give a friend)."""
+    home = "mp_join {}".format(lan_ip) if lan_ip and address_kind(lan_ip) == "private" else "mp_join <this PC's IP>"
+    return ("S4OM: hosting on port {0}, but your router did not open it (UPnP off or not supported). Friends on "
+            "your home network join with {1}. Over the internet: use an S4OM room code (S4OM app), forward TCP "
+            "port {0} on your router, or Hamachi/Radmin.".format(port, home))
+
+
+def _lan_ip():
+    """This PC's address on its network (no packet is sent), or None."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 9))   # TEST-NET: only picks the route
+        return s.getsockname()[0]
+    except Exception:
+        return None
+    finally:
+        s.close()
+
+
+def _closed(port, why):
+    network._log("upnp: {} - port {} stays closed".format(why, port))
+    network._notify(closed_notice(port, _state.get("local_ip") or _lan_ip()))
+
+
 # ---------- network (background thread) ----------
 def _discover():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
@@ -219,11 +245,11 @@ def _run(port):
     try:
         loc = _discover()
         if not loc:
-            network._log("upnp: no router answered (UPnP off or not supported) - port {} stays closed".format(port))
+            _closed(port, "no router answered (UPnP off or not supported)")
             return
         found = find_service(_http_get(loc), loc)
         if not found:
-            network._log("upnp: the router at {} has no WAN connection service".format(loc.split("/")[2]))
+            _closed(port, "the router at {} has no WAN connection service".format(loc.split("/")[2]))
             return
         _state["service"], _state["control"] = found
         _state["local_ip"] = _local_ip_towards(loc)
@@ -232,7 +258,7 @@ def _run(port):
         _state["external_ip"] = ext
         ok, err = _add_mapping(port)
         if not ok:
-            network._log("upnp: the router refused to open port {}: {}".format(port, err))
+            _closed(port, "the router refused to open it: {}".format(err))
             return
         _state["port"] = port
         network._log("upnp: port {} open on the router -> {}:{} (lease {} s, public address {} = {})".format(
