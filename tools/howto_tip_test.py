@@ -28,6 +28,7 @@ check("third time still", ht.should_show(False, False, ht.MAX_SHOWN - 1))
 check("after MAX_SHOWN: never", not ht.should_show(False, False, ht.MAX_SHOWN))
 check("tip names both commands, the console keys and the app", all(k in ht.TIP for k in
       ("mp_host", "mp_join", "Ctrl+Shift+C", "s4om.gg")))
+check("Mac console keys", ht.CONSOLE_KEYS in ("Ctrl+Shift+C", "Cmd+Shift+C") and ht.CONSOLE_KEYS in ht.TIP)
 check("state file next to mp_debug.log", os.path.basename(ht.STATE_PATH) == "mp_tips_state.json")
 
 logs, notes = [], []

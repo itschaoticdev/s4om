@@ -8,13 +8,15 @@ game starts in all (counted in a small file next to mp_debug.log), so solo playe
 """
 import json
 import os
+import sys
 
 from multimod import network
 
 MAX_SHOWN = 3
 STATE_PATH = os.path.join(os.path.dirname(network.LOG_PATH), "mp_tips_state.json")
 
-TIP = ("S4OM is on. To play together: one of you types mp_host in the cheat console (Ctrl+Shift+C) and "
+CONSOLE_KEYS = "Cmd+Shift+C" if sys.platform == "darwin" else "Ctrl+Shift+C"
+TIP = ("S4OM is on. To play together: one of you types mp_host in the cheat console (" + CONSOLE_KEYS + ") and "
        "S4OM says which address to give your friend, who types mp_join and that address. "
        "Easier: the free S4OM app from s4om.gg - Host / Join buttons and room codes.")
 
