@@ -3,7 +3,7 @@ import ast, os, sys
 here = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(here, "..", "src", "multimod", "network.py"), encoding="utf-8").read()
 fns = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)
-       and n.name in ("split_host_port", "lan_connect_timeout", "drop_failed_notices", "ip_typo_fix", "port_typed_as_host", "looks_like_room_code")]
+       and n.name in ("split_host_port", "lan_connect_timeout", "drop_failed_notices", "ip_typo_fix", "port_typed_as_host", "looks_like_room_code", "room_code_after_lookup_miss")]
 ns = {"_pending_notifs": [], "_notif_q": []}
 for n in ast.parse(src).body:
     if isinstance(n, ast.Assign) and any(getattr(t_, "id", "") == "_HOME_TYPOS" for t_ in n.targets):
@@ -54,6 +54,14 @@ t("room code typed into mp_join (12-14 vta5zu)", R("vta5zu") and R("VTA5ZU") and
 t("not room codes: addresses, names, ports, I/O/0/1", not R("192.168.1.5") and not R("25.15.1.33") and not R("7655")
   and not R("GAMING") and not R("desktop") and not R("abc123") and not R("pc2024") and not R("288-780-276.local")
   and not R("ABCDEF") and not R("") and not R(None))
+M = ns["room_code_after_lookup_miss"]
+import socket as _sk
+_miss = _sk.gaierror(11001, "getaddrinfo failed")
+_refused = ConnectionRefusedError(10061, "refused")
+t("lookup miss on a room code -> join the room", M(_miss, "vta5zu", False) == "VTA5ZU")
+t("no fallback: found PCs, other errors, reached hosts, non-codes", M(_refused, "vta5zu", False) == ""
+  and M(_miss, "vta5zu", True) == "" and M(_miss, "myhost", False) == "" and M(_miss, "192.168.1.5", False) == ""
+  and M(TimeoutError("timed out"), "desk42", False) == "")
 P = ns["port_typed_as_host"]
 t("port typed as address + one game found -> that game", P("7655", {"192.168.254.141": {}}) == "192.168.254.141")
 t("port typed as address, no game found -> ''", P(" 7655 ", {}) == "" and P("7655", None) == "")
