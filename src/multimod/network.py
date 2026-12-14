@@ -2810,6 +2810,15 @@ def already_joined(host, port, sock=None, is_host=None):
     return peer[0] == want and int(peer[1]) == int(port)
 
 
+def looks_like_room_code(host, alphabet="ABCDEFGHJKLMNPQRSTUVWXYZ23456789"):
+    """Pure (tested). 12-14: a joiner typed the room code "vta5zu" into mp_join: getaddrinfo failed 5 times, then
+    "S4OM stopped trying vta5zu". A room code (lobby._gen_room_code: 6 of these characters, no I/O/0/1) with a
+    letter and a digit and no dot is joined through the relay instead; a PC name rarely fits all of that."""
+    h = str(host or "").strip().upper()
+    return (len(h) == 6 and all(c in alphabet for c in h) and any(c.isdigit() for c in h)
+            and any(c.isalpha() for c in h))
+
+
 def split_host_port(host, port=None, default=None):
     """Pure (tested): "192.168.1.158:7655" -> ("192.168.1.158", 7655). 12-08 FedUpWizardPC typed the host's
     IP with the port in the launcher's LAN box, the mod added its own and tried "192.168.1.158:7655:7655"
@@ -2849,7 +2858,25 @@ def mp_join(host=None, port=None, _connection=None):
     if not host:
         output('Usage: mp_join 192.168.1.20  (the host PC\'s address, no brackets; a port after it is optional)')
         return
+    typed_port = port
     host, port = split_host_port(host, port, DEFAULT_PORT)
+    if looks_like_room_code(host) and typed_port in (None, ""):
+        code = host.strip().upper()
+        _log("mp_join: {} is a room code, not an address - joining it through the relay".format(code))
+        if _network_thread and _network_thread.is_alive():
+            output("MP is already running")
+            return
+        try:
+            from multimod import lobby
+            lobby.cancel_reconnect()
+        except Exception as e:
+            _log("cancel reconnect failed: {}".format(e))
+        ok, desc = _join_via_relay(code)
+        msg = ("S4OM: {} is a room code - {}".format(code, desc) if ok
+               else "S4OM: {} looks like a room code, but {} - type the host's address instead".format(code, desc))
+        output(msg)
+        _notify(msg)
+        return
     lan = port_typed_as_host(host, get_discovered_rooms())
     if lan is not None:
         if lan:
