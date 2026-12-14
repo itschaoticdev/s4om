@@ -120,6 +120,15 @@ def expand_report_lines(lines):
     return out
 
 
+_XML_WRAPPER = re.compile(r"^\s*(<\?xml[^>]*\?>|</?root>)\s*$")
+
+
+def report_content(lines):
+    """Pure (tested). The lines that say something: the game's xml wrapper lines (<?xml ...?>, <root>,
+    </root>) don't. 12-14: each rewrite of lastException.txt added one lone </root>, logged as 4 reports."""
+    return [l for l in lines if not _XML_WRAPPER.match(l)]
+
+
 def new_exception_lines(prev, body):
     """Pure (tested). Index of the first line of `body` not sent yet. prev = (mtime, lines sent,
     first line) from the last send of this file, or None. A file that is shorter now or starts
@@ -258,6 +267,8 @@ class Shipper:
             start = new_exception_lines(prev, body)
             self.seen_exc[n] = (m, len(body), body[0] if body else "")
             new = expand_report_lines(body[start:])
+            if start and not report_content(new):
+                continue        # 12-14: only a closing </root> was added: no "1 new lines" report each time
             if not new:
                 continue
             out.append("[{}] [lastException] the game wrote {} ({}){}".format(

@@ -131,6 +131,17 @@ try:
     lines = sent[-1][2]["lines"]
     check("appended lastException: only the new lines go", "[lastException] ValueError: 9" in lines
           and "[lastException] KeyError: 5" not in lines and any("3 new lines, 8 in all" in l for l in lines))
+    # 12-14: a rewrite that only adds a closing </root> is not a new report.
+    with open(os.path.join(d, "lastException.txt"), "a", encoding="utf-8") as f:
+        f.write("</root>\n")
+    os.utime(os.path.join(d, "lastException.txt"), (st.st_atime, st.st_mtime + 7))
+    clock[0] += 120
+    before = len(sent)
+    sh.tick()
+    check("lone </root> added: nothing sent",
+          not any("[lastException]" in l for x in sent[before:] for l in x[2]["lines"]))
+    check("report_content drops xml wrapper lines",
+          L.report_content(["<?xml version=\"1.0\" ?>", "<root>", " </root> ", "KeyError: 1"]) == ["KeyError: 1"])
     with open(os.path.join(d, "lastException.txt"), "w", encoding="utf-8") as f:
         f.write("<report>\nIndexError: 1\n</report>\n")
     os.utime(os.path.join(d, "lastException.txt"), (st.st_atime, st.st_mtime + 10))
