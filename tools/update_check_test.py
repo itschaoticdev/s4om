@@ -73,6 +73,22 @@ def bad_imp(n):
     raise ImportError("nope")
 t("a module that won't import -> not replaced", not uc.install_update(pend, lg.append, {"multimod": 1}, bad_imp)
   and zipfile.is_zipfile(arch))
+# 12-14: the game's own ctypes package (no util in it) shadows ours -> ctypes.util is skipped, not a blocker
+import types as _types
+with zipfile.ZipFile(arch, "w") as z:
+    z.writestr("multimod/__init__.pyc", b"x"); z.writestr("ctypes/__init__.pyc", b"x"); z.writestr("ctypes/util.pyc", b"x")
+game_ct = _types.ModuleType("ctypes"); game_ct.__path__ = [os.path.join(os.path.dirname(arch), "GamePython", "ctypes")]
+ours_mm = _types.ModuleType("multimod"); ours_mm.__path__ = [os.path.join(arch, "multimod")]
+t("shadowed: game's own ctypes -> True", uc.shadowed("ctypes.util", arch, {"ctypes": game_ct}))
+t("shadowed: our package -> False", not uc.shadowed("multimod.sync", arch, {"multimod": ours_mm}))
+t("shadowed: top not loaded -> False", not uc.shadowed("ctypes.util", arch, {}))
+t("shadowed: no path info -> False", not uc.shadowed("multimod.x", arch, {"multimod": 1}))
+tried = []
+def imp_fail(n):
+    tried.append(n); raise ImportError("No module named " + n)
+t("install: shadowed ctypes.util skipped, file replaced",
+  uc.install_update(pend, lg.append, {"multimod": ours_mm, "ctypes": game_ct}, imp_fail) and tried == []
+  and open(arch, "rb").read() == NEW)
 uc._state.update(message=None, told=False, pending=None)
 m = uc.run("S4OM.ts4script sha256 aa09ba654d08", lg.append, lambda u, f=None: LAT, lambda: False, lambda l, log: (LAT, NEW, arch))
 t("run: download pending, out-of-date notice set for now", uc._state["pending"] and "out of date" in m)

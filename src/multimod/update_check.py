@@ -100,6 +100,23 @@ def not_loaded(names, loaded=None):
     return [n for n in names if n not in loaded]
 
 
+def shadowed(name, archive, loaded=None):
+    """Pure (tested): is this module's top package already loaded from somewhere other than our archive?
+    12-13/12-14: games whose own Python has a ctypes package (no util module in it) loaded that one, so our
+    bundled ctypes.util could never be imported ("No module named 'ctypes.util'") and every self-update was
+    refused as "still not loaded: ctypes.util" (build 2a788055: 10 starts in a night). A module that can't come
+    from our file is never read from it, so replacing the file can't break it."""
+    loaded = sys.modules if loaded is None else loaded
+    top = loaded.get(name.split(".")[0])
+    if top is None:
+        return False
+    where = [str(w) for w in (list(getattr(top, "__path__", None) or []) or [getattr(top, "__file__", None)]) if w]
+    if not where:
+        return False        # nothing tells where it came from: treat it as ours
+    arch = os.path.normcase(os.path.abspath(archive))
+    return not any(os.path.normcase(os.path.abspath(w)).startswith(arch) for w in where)
+
+
 def download_verified(url, want_sha, get_bytes):
     """Pure-ish (tested): the bytes at url if their sha256 is want_sha (full, 64 hex), else None."""
     want = str(want_sha or "").lower()
@@ -332,12 +349,15 @@ def install_update(pending, log, loaded=None, import_module=importlib.import_mod
     except Exception as e:
         log("self-update: can't read our own file: {}".format(e))
         return False
+    loaded = sys.modules if loaded is None else loaded
     for n in not_loaded(names, loaded):
+        if shadowed(n, archive, loaded):
+            continue
         try:
             import_module(n)
         except Exception as e:
             log("self-update: importing {} first failed: {}".format(n, e))
-    missing = not_loaded(names, loaded)
+    missing = [n for n in not_loaded(names, loaded) if not shadowed(n, archive, loaded)]
     if missing:
         log("self-update: not installed - still not loaded: {}".format(", ".join(missing[:8])))
         return False
