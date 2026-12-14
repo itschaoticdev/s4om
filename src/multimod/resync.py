@@ -57,6 +57,17 @@ def _sig(path):
         return None
 
 
+def usable_slot_id(value):
+    """Pure (tested). A slot id the game's save can take: 1..0xFFFFFFFF (its save message's slot_id is
+    a uint32). 12-14 live log: a PC host's slot proto held 396342753711292424 (a 64-bit id), and saving
+    with it threw "ValueError: Value out of range" in save_game_gen - while the joiner was told "saved"."""
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        return None
+    return v if 0 < v <= 0xFFFFFFFF else None
+
+
 def _current_slot():
     """(slot_id, slot_name) of the save the host is playing, or (None, None)."""
     try:
@@ -64,7 +75,12 @@ def _current_slot():
         slot = services.get_persistence_service().get_save_slot_proto_buff()
         if slot is None:
             return None, None
-        return int(slot.slot_id), str(slot.slot_name or "S4OM game")
+        sid = usable_slot_id(slot.slot_id)
+        if sid is None:
+            network._log("resync: this game's save slot id {} is not one the game can save to "
+                         "(not saved yet with Save As?)".format(slot.slot_id))
+            return None, None
+        return sid, str(slot.slot_name or "S4OM game")
     except Exception as e:
         network._log("resync: slot lookup failed: {}".format(e))
         return None, None

@@ -123,5 +123,9 @@ check("keeps the newest 3 backups of a save, only that save's", resync.backups_t
       ["Slot_00000005.save.s4om-20261026-100000.bak"])
 check("backup name carries the time", resync.backup_name("Slot_00000005.save", 0).startswith("Slot_00000005.save.s4om-")
       and resync.backup_name("Slot_00000005.save", 0).endswith(".bak"))
+check("usable slot id: a normal slot", resync.usable_slot_id(5) == 5 and resync.usable_slot_id(0xFFFFFFFF) == 0xFFFFFFFF)
+check("usable slot id: 64-bit id from the 12-14 log is refused", resync.usable_slot_id(396342753711292424) is None)
+check("usable slot id: 0 / None / junk refused", resync.usable_slot_id(0) is None and resync.usable_slot_id(None) is None
+      and resync.usable_slot_id("x") is None)
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)

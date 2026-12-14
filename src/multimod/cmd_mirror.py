@@ -410,6 +410,10 @@ def on_save_req(data, sender_pid=None):
         from multimod import resync
         slot_id, slot_name = resync._current_slot()
         if slot_id is None:
+            _last_save_req = now
+            network._notify("S4OM: a player pressed Save, but this game has no save slot yet - "
+                            "save once with Esc > Save As, then their Save saves the shared world too.")
+            network._log("cmd_mirror: save request from player {} skipped (no usable save slot)".format(sender_pid))
             return
         _last_save_req = now
         resync._start_save(slot_id, slot_name)
