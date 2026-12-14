@@ -3,7 +3,7 @@ import ast, os, sys
 here = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(here, "..", "src", "multimod", "network.py"), encoding="utf-8").read()
 fns = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)
-       and n.name in ("split_host_port", "lan_connect_timeout", "drop_failed_notices", "ip_typo_fix")]
+       and n.name in ("split_host_port", "lan_connect_timeout", "drop_failed_notices", "ip_typo_fix", "port_typed_as_host")]
 ns = {"_pending_notifs": [], "_notif_q": []}
 for n in ast.parse(src).body:
     if isinstance(n, ast.Assign) and any(getattr(t_, "id", "") == "_HOME_TYPOS" for t_ in n.targets):
@@ -45,4 +45,9 @@ t("a real home address: no hint", F("192.168.88.10") is None)
 t("internet / Hamachi / names: no hint", F("25.23.196.185") is None and F("41.193.82.183") is None
   and F("myhost.local") is None and F("") is None and F(None) is None)
 t("out-of-range parts: no hint", F("198.168.300.1") is None)
+P = ns["port_typed_as_host"]
+t("port typed as address + one game found -> that game", P("7655", {"192.168.254.141": {}}) == "192.168.254.141")
+t("port typed as address, no game found -> ''", P(" 7655 ", {}) == "" and P("7655", None) == "")
+t("port typed as address, two games -> ''", P("7655", {"192.168.1.2": {}, "192.168.1.3": {}}) == "")
+t("a real address -> None", P("192.168.1.5", {"192.168.1.9": {}}) is None and P("myhost", {}) is None and P("", {}) is None)
 print("%d/%d passed" % (ok, ok))

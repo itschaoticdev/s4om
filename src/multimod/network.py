@@ -459,6 +459,35 @@ _HOME_TYPOS = {(198, 168), (192, 186), (129, 168), (912, 168), (168, 192), (192,
                (19, 168), (92, 168), (192, 16), (192, 1680)}
 
 
+def port_typed_as_host(host, rooms):
+    """Pure (tested). 12-14 (a LAN joiner typed 7655 into the address box: 20 reconnects to "7655:7655" while
+    the host's game had already been found on the same network): None when host is not a bare number, else
+    the one home-network game found (its address), or "" when there isn't exactly one."""
+    h = str(host or "").strip()
+    if not h.isdigit():
+        return None
+    ips = sorted((rooms or {}).keys())
+    return ips[0] if len(ips) == 1 else ""
+
+
+def _tell_lan_rooms_later(typed, wait_s=30):
+    """After a port was typed as the address: watch for home-network games and say where they are."""
+    def _watch():
+        end = time.time() + wait_s
+        while time.time() < end:
+            rooms = get_discovered_rooms()
+            if rooms:
+                found = ", ".join(sorted(rooms))
+                msg = ("S4OM found a game on your home network at {} - join with that address "
+                       "(not {}, that is the port).".format(found, typed))
+                _log(msg)
+                _notify(msg)
+                return
+            time.sleep(1.0)
+        _log("mp_join: no game found on the home network in {} s".format(wait_s))
+    threading.Thread(target=_watch, daemon=True).start()
+
+
 def ip_typo_fix(host):
     """Pure (tested): the home-network address a mistyped one most likely meant (198.168.1.5 -> 192.168.1.5),
     or None. Only for digit-swaps of 192.168 - every other address is left alone."""
@@ -2819,6 +2848,28 @@ def mp_join(host=None, port=None, _connection=None):
         output('Usage: mp_join <host IP> [port]')
         return
     host, port = split_host_port(host, port, DEFAULT_PORT)
+    lan = port_typed_as_host(host, get_discovered_rooms())
+    if lan is not None:
+        if lan:
+            msg = ("S4OM: {} is the port, not the host's address - joining the game found on your home "
+                   "network at {}.".format(host, lan))
+            _log(msg)
+            output(msg)
+            _notify(msg)
+            host = lan
+        else:
+            msg = ("S4OM: {} is the port number, not the host's address. Type the host's address instead "
+                   "(at home it starts with 192.168 - the host's S4OM shows it). Looking for games on your "
+                   "network now.".format(host))
+            _log("mp_join: {} is a port number, not an address; not connecting".format(host))
+            output(msg)
+            _notify(msg)
+            try:
+                start_client_discovery()
+                _tell_lan_rooms_later(host)
+            except Exception as e:
+                _log("discovery start error: {}".format(e))
+            return
     _unreached_fails.pop(host, None)
     fix = ip_typo_fix(host)
     if fix:
