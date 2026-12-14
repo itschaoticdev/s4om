@@ -144,8 +144,8 @@ check("no router: the host is told what friends can do", len(notes) == 1 and "di
 # The notice: a home-network address is shown as is; anything else as a placeholder.
 n = upnp.closed_notice(7655, "192.168.1.20")
 check("closed notice: LAN join line + TCP port", "mp_join 192.168.1.20" in n and "TCP port 7655" in n)
-check("closed notice: no LAN address", "mp_join <this PC's IP>" in upnp.closed_notice(7655, None)
-      and "mp_join <this PC's IP>" in upnp.closed_notice(7655, "8.8.8.8"))
+check("closed notice: no LAN address", "mp_join followed by this PC's IP" in upnp.closed_notice(7655, None)
+      and "mp_join followed by this PC's IP" in upnp.closed_notice(7655, "8.8.8.8"))
 
 network._load_launcher_config = lambda: {"upnp": False}
 check("upnp: false in the launcher config -> not started", upnp.start(7655) is False)

@@ -2814,7 +2814,9 @@ def split_host_port(host, port=None, default=None):
     """Pure (tested): "192.168.1.158:7655" -> ("192.168.1.158", 7655). 12-08 FedUpWizardPC typed the host's
     IP with the port in the launcher's LAN box, the mod added its own and tried "192.168.1.158:7655:7655"
     (getaddrinfo failed, 20 reconnects). Also strips spaces, a scheme and a trailing slash; [IPv6]:port works."""
-    h = str(host or "").strip()
+    # 12-14: a joiner typed "<25.15.3.230>" (the help text's mp_join <ip>, brackets and all): getaddrinfo failed,
+    # 20 reconnects. Wrapping quotes / brackets and a trailing full stop or comma come off.
+    h = str(host or "").strip().strip("<>\"'`()").strip().rstrip(".,;")
     for scheme in ("tcp://", "http://", "https://"):
         if h.lower().startswith(scheme):
             h = h[len(scheme):]
@@ -2845,7 +2847,7 @@ def mp_join(host=None, port=None, _connection=None):
     _log("mp_join called: {}:{}".format(host, port))
     output = sims4.commands.CheatOutput(_connection)
     if not host:
-        output('Usage: mp_join <host IP> [port]')
+        output('Usage: mp_join 192.168.1.20  (the host PC\'s address, no brackets; a port after it is optional)')
         return
     host, port = split_host_port(host, port, DEFAULT_PORT)
     lan = port_typed_as_host(host, get_discovered_rooms())

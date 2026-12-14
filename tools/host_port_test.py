@@ -45,6 +45,10 @@ t("a real home address: no hint", F("192.168.88.10") is None)
 t("internet / Hamachi / names: no hint", F("25.23.196.185") is None and F("41.193.82.183") is None
   and F("myhost.local") is None and F("") is None and F(None) is None)
 t("out-of-range parts: no hint", F("198.168.300.1") is None)
+t("<ip> brackets typed from the help text (12-14)", S("<25.15.3.230>") == ("25.15.3.230", None)
+  and S("<192.168.1.5:7655>") == ("192.168.1.5", 7655) and S('"10.0.0.2"', 7655) == ("10.0.0.2", 7655))
+t("trailing full stop / comma off; [v6] untouched", S("192.168.1.5.") == ("192.168.1.5", None)
+  and S("192.168.1.5,") == ("192.168.1.5", None) and S("[::1]:7700") == ("::1", 7700))
 P = ns["port_typed_as_host"]
 t("port typed as address + one game found -> that game", P("7655", {"192.168.254.141": {}}) == "192.168.254.141")
 t("port typed as address, no game found -> ''", P(" 7655 ", {}) == "" and P("7655", None) == "")

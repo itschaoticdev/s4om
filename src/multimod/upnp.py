@@ -149,7 +149,7 @@ def outcome_notice(external_ip, port):
 def closed_notice(port, lan_ip):
     """Pure (tested). What the host is told when the router did not open the port (12-12: they were told
     nothing, so a host who typed mp_host had no idea what to give a friend)."""
-    home = "mp_join {}".format(lan_ip) if lan_ip and address_kind(lan_ip) == "private" else "mp_join <this PC's IP>"
+    home = "mp_join {}".format(lan_ip) if lan_ip and address_kind(lan_ip) == "private" else "mp_join followed by this PC's IP"
     return ("S4OM: hosting on port {0}, but your router did not open it (UPnP off or not supported). Friends on "
             "your home network join with {1}. Over the internet: use an S4OM room code (S4OM app), forward TCP "
             "port {0} on your router, or Hamachi/Radmin.".format(port, home))
