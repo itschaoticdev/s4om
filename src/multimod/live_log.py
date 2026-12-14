@@ -273,7 +273,7 @@ class Shipper:
                 continue
             out.append("[{}] [lastException] the game wrote {} ({}){}".format(
                 time.strftime("%H:%M:%S"), n,
-                "{} lines".format(len(body)) if start == 0 else "{} new lines, {} in all".format(len(new), len(body)),
+                "{} lines".format(len(body)) if start == 0 else "{} new lines, {} in all".format(len(body) - start, len(body)),
                 ", {} min before this session started (how the last one ended)".format(
                     max(1, int((self.started - m) / 60))) if m < self.started else ""))
             out += ["[lastException] " + l for l in new[:EXC_MAX_LINES]]
