@@ -198,6 +198,11 @@ try:
           "discovered room at 192.168.1.2: PC (2 players) code=<room>" and L.redact("exit code 0") == "exit code 0")
     check("redact pure", L.redact("C:/Users/bob/x ab-0123456789abcdef", ["ZZZZ"]) == "C:/Users/<user>/x <token>")
     check("role", L.role_of({"mode": "join"}) == "guest" and L.role_of({}) == "solo")
+    rep = "<report><desyncdata>Exception (TypeError: x)&#13;&#10;Traceback:&#13;&#10;&#13;&#10;  File a.py&#13;&#10;  File " + "b" * 3000 + ".py</desyncdata></report>"
+    ex = L.expand_report_lines(["<?xml?><root>", rep, "</root>"])
+    check("game report: one line per traceback line", ex[1] == "<report><desyncdata>Exception (TypeError: x)" and
+          ex[2] == "Traceback:" and ex[3] == "  File a.py" and ex[4].endswith(".py</desyncdata></report>"))
+    check("game report: plain lines untouched", ex[0] == "<?xml?><root>" and ex[-1] == "</root>" and len(ex) == 6)
 finally:
     shutil.rmtree(d, ignore_errors=True)
 

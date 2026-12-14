@@ -106,6 +106,20 @@ def take_batch(lines, max_lines, max_bytes=BATCH_BYTES):
     return n
 
 
+def expand_report_lines(lines):
+    """Pure (tested). The game writes each report as ONE xml line with its traceback's line breaks escaped
+    (&#13;&#10;); cut at MAX_LINE that lost the deepest frames and the error itself (12-13: a 'must be
+    _resourceman.Key' report ended at transition_sequence.py). One line per traceback line instead."""
+    out = []
+    for l in lines:
+        if "&#10;" in l or "&#13;" in l:
+            l = l.replace("&#13;&#10;", "\n").replace("&#10;", "\n").replace("&#13;", "")
+            out += [x for x in l.split("\n") if x.strip()]
+        else:
+            out.append(l)
+    return out
+
+
 def new_exception_lines(prev, body):
     """Pure (tested). Index of the first line of `body` not sent yet. prev = (mtime, lines sent,
     first line) from the last send of this file, or None. A file that is shorter now or starts
@@ -243,7 +257,7 @@ class Shipper:
             # a file that was rewritten (shorter, or its start changed) goes again whole.
             start = new_exception_lines(prev, body)
             self.seen_exc[n] = (m, len(body), body[0] if body else "")
-            new = body[start:]
+            new = expand_report_lines(body[start:])
             if not new:
                 continue
             out.append("[{}] [lastException] the game wrote {} ({}){}".format(
