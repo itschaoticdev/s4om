@@ -189,4 +189,44 @@ t("prepare_update keeps the file with the build it replaces",
 # 12-15: the bundled ctypes/util.py failed to import whenever the game's own ctypes won (31 sessions wrote an
 # exception report at every start); nothing in S4OM uses it, so it must not come back into the ts4script.
 t("ctypes/util.py not bundled", not os.path.exists(os.path.join(here, "..", "src", "ctypes", "util.py")))
+# 12-15: a download cut part-way resumes with a Range request instead of failing the whole update
+class _R:
+    def __init__(self, status, headers, body, cut=None, boom=False):
+        self.status, self.headers, self.boom = status, headers, boom
+        self.left = body[:cut] if cut is not None else body
+    def read(self, n):
+        if not self.left and self.boom:
+            raise OSError("timed out")
+        c, self.left = self.left[:n], self.left[n:]
+        return c
+    def close(self):
+        pass
+BODY = bytes(range(256)) * 40          # 10240 bytes
+def _server(cuts, honour_range=True):
+    opened = []
+    def open_at(off):
+        opened.append(off)
+        cut = cuts.pop(0) if cuts else None
+        if off and honour_range:
+            return _R(206, {"Content-Range": "bytes %d-%d/%d" % (off, len(BODY) - 1, len(BODY))}, BODY[off:], cut)
+        return _R(200, {"Content-Length": str(len(BODY))}, BODY, cut)
+    return open_at, opened
+o, seen = _server([3000, 4000])
+t("resume: cut twice -> whole file, Range from where it stopped",
+  uc.read_resumable(o, chunk=512) == BODY and seen == [0, 3000, 7000])
+o, seen = _server([3000], honour_range=False)
+t("resume: server ignores Range -> starts over, still whole", uc.read_resumable(o, chunk=512) == BODY and seen == [0, 3000])
+o, seen = _server([0, 0, 0, 0])
+t("resume: no progress twice -> gives up", uc.read_resumable(o, chunk=512) is None and len(seen) == 2)
+def _seq(*rs):
+    it = iter(rs)
+    return lambda off: next(it)
+t("resume: timeout mid-read keeps what came",
+  uc.read_resumable(_seq(_R(200, {"Content-Length": "10240"}, BODY, 5000, boom=True),
+                         _R(206, {"Content-Range": "bytes 5000-10239/10240"}, BODY[5000:])), chunk=512) == BODY)
+t("resume: wrong range back -> None",
+  uc.read_resumable(_seq(_R(200, {"Content-Length": "10240"}, BODY, 5000),
+                         _R(206, {"Content-Range": "bytes 0-10239/10240"}, BODY)), chunk=512) is None)
+t("resume: no length + clean end -> body", uc.read_resumable(lambda off: _R(200, {}, b"abc"), chunk=2) == b"abc")
+t("resume: open fails every time -> None", uc.read_resumable(lambda off: 1 / 0) is None)
 print("%d/%d passed" % (ok, ok))

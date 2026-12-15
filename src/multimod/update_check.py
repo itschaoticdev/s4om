@@ -160,24 +160,76 @@ def _raw_http_get(url, host=HOST_HEADER, timeout=60):
     return body
 
 
-def _get_bytes(url):
-    import urllib.request
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return r.read()
-    except Exception:
-        pass
-    if url.startswith("https://s4om.gg/"):          # no _ssl in some game installs: the grey-cloud name
+def read_resumable(open_at, chunk=65536, max_opens=12, max_stalls=2):
+    """Pure (tested): the whole body, resuming with a Range request when the connection drops mid-file.
+    12-15: players on slow links (China) hit the 60 s read timeout part-way through the mod (131072 of 430860
+    bytes), so the self-update said "download failed" and they stayed on an old build (nginx log: 5 cut
+    downloads since 12-13, all 128 KiB multiples). open_at(offset) opens the URL - with "Range: bytes=offset-"
+    when offset > 0 - and returns a response (status, headers.get, read, close). None when it never completes."""
+    import re
+    buf = bytearray()
+    stalls = 0
+    for _ in range(max_opens):
+        start = len(buf)
+        total = None
+        clean = False
         try:
-            req = urllib.request.Request("http://relay.s4om.gg/" + url[len("https://s4om.gg/"):],
-                                         headers={"User-Agent": UA, "Host": HOST_HEADER})
-            with urllib.request.urlopen(req, timeout=60) as r:
-                return r.read()
+            r = open_at(start)
+            try:
+                status = getattr(r, "status", None) or r.getcode()
+                if status == 206:
+                    m = re.match(r"bytes (\d+)-\d+/(\d+)", r.headers.get("Content-Range") or "")
+                    if not m or int(m.group(1)) != start:
+                        return None         # a range we didn't ask for: don't stitch it on
+                    total = int(m.group(2))
+                elif status == 200:
+                    del buf[:]              # server ignored the Range: the whole file again
+                    n = str(r.headers.get("Content-Length") or "")
+                    total = int(n) if n.isdigit() else None
+                else:
+                    return None
+                while True:
+                    c = r.read(chunk)
+                    if not c:
+                        break
+                    buf += c
+                clean = True
+            finally:
+                try:
+                    r.close()
+                except Exception:
+                    pass
         except Exception:
             pass
+        if total is not None and len(buf) >= total:
+            return bytes(buf[:total])
+        if total is None and clean:
+            return bytes(buf)               # no length to check against: a clean end is the end
+        stalls = 0 if len(buf) > start else stalls + 1
+        if stalls >= max_stalls:
+            return None
+    return None
+
+
+def _open_at(url, headers, offset, timeout=60):
+    import urllib.request
+    h = dict(headers)
+    if offset:
+        h["Range"] = "bytes={}-".format(offset)
+    return urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout)
+
+
+def _get_bytes(url):
+    data = read_resumable(lambda o: _open_at(url, {"User-Agent": UA}, o))
+    if data is not None:
+        return data
+    if url.startswith("https://s4om.gg/"):          # no _ssl in some game installs: the grey-cloud name
+        http_url = "http://relay.s4om.gg/" + url[len("https://s4om.gg/"):]
+        data = read_resumable(lambda o: _open_at(http_url, {"User-Agent": UA, "Host": HOST_HEADER}, o))
+        if data is not None:
+            return data
         try:
-            return _raw_http_get("http://relay.s4om.gg/" + url[len("https://s4om.gg/"):])
+            return _raw_http_get(http_url)
         except Exception:
             return None
     return None
