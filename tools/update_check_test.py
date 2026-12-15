@@ -186,4 +186,7 @@ uc.launcher_cache_dir = lambda: pc
 pd = uc.prepare_update(dict(LP, mod_url="https://s4om.gg/download/x"), logs.append, arch2, lambda u: NEWB)
 t("prepare_update keeps the file with the build it replaces",
   pd is not None and _j.load(open(os.path.join(pc, uc.PENDING_META)))["replaces"] == "ce78f9d7cf78")
+# 12-15: the bundled ctypes/util.py failed to import whenever the game's own ctypes won (31 sessions wrote an
+# exception report at every start); nothing in S4OM uses it, so it must not come back into the ts4script.
+t("ctypes/util.py not bundled", not os.path.exists(os.path.join(here, "..", "src", "ctypes", "util.py")))
 print("%d/%d passed" % (ok, ok))
