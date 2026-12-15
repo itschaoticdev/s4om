@@ -191,6 +191,7 @@ def lot_down():
     with _lock:
         _zone_down = True
         _baseline_done = False
+    _limbo_since.clear()
 
 
 def lot_up():
@@ -423,6 +424,10 @@ def _send(msg):
         pass
 
 
+LIMBO_HOLD_S = 12.0   # an object at the origin keeps its last place this long, then counts as gone
+_limbo_since = {}     # object id -> when it was first seen at the origin
+
+
 def at_origin(x, z, slotted=False):
     """Pure (tested). True for a free-standing object at the world origin (0, 0): an object in limbo - leaving or
     entering an inventory, being made - not a place on any lot. 12-14: 179 of 3155 placements/moves went there
@@ -470,15 +475,22 @@ def poll_once():
     current = {}
     with _lock:
         last = dict(_last_objs)
+    seen = set()
     for obj in _iter_lot_objects():
         st = _obj_state(obj)
         if st is not None:
             oid = int(getattr(obj, "id", 0))
+            seen.add(oid)
             if at_origin(st[0], st[2], len(st) > 9 and st[9] is not None):
-                if oid in last:
+                since = _limbo_since.setdefault(oid, time.time())
+                if oid in last and time.time() - since < LIMBO_HOLD_S:
                     current[oid] = last[oid]   # in limbo for a moment: keep its last real place, send nothing
-                continue                       # a new one waits until it stands somewhere
+                continue    # a new one waits until it stands somewhere; one still in limbo after LIMBO_HOLD_S is
+                            # left out, so the other PCs remove their copy (no ghost at its old place - review 12-14)
+            _limbo_since.pop(oid, None)
             current[oid] = st
+    for k in [k for k in _limbo_since if k not in seen]:
+        _limbo_since.pop(k, None)
     with _lock:
         if _zone_down:
             return

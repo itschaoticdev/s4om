@@ -128,6 +128,19 @@ def part_a():
     buy_sync.poll_once()
     check("buy: ...and is sent once it stands somewhere", [m["type"] for m in sent] == ["object_new"]
           and sent[0]["obj_id"] == 998 and sent[0]["x"] == 4)
+    # review 12-14: still at the origin after LIMBO_HOLD_S -> removed for the others (no ghost at its old place)
+    del sent[:]
+    real_hold = buy_sync.LIMBO_HOLD_S
+    buy_sync.LIMBO_HOLD_S = 0.0
+    live["objs"][998] = (0.0, 0, 0.0, 0, 0, 56)
+    buy_sync.poll_once()
+    check("buy: stuck at the origin past the hold -> removed for the others",
+          [(m["type"], m["obj_id"]) for m in sent] == [("object_del", 998)])
+    del sent[:]
+    live["objs"][998] = (6, 0, 7, 0, 0, 56)
+    buy_sync.poll_once()
+    check("buy: ...and sent again as new once it stands somewhere", [m["type"] for m in sent] == ["object_new"])
+    buy_sync.LIMBO_HOLD_S = real_hold
     buy_sync._send, buy_sync._iter_lot_objects, buy_sync._obj_state = real_send, real_iter, real_state
     n_made = len(made)
     buy_sync.process_message({"type": "object_new", "obj_id": 556, "def_id": 78, "x": 0.0, "y": 0, "z": 0.0, "rot": 0, "level": 0})
