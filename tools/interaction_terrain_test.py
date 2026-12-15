@@ -21,6 +21,12 @@ t("Terrain-GoHere style too", isync.is_terrain_interaction(T("terrain-GoHere")))
 for n in ("superInteraction_FairyOccult_Wings_HoldWingProxyObject_Back", "sim_Chat", "sit", "stereo_Dance"):
     t("not a ground interaction: " + n, not isync.is_terrain_interaction(T(n)))
 t("odd input is not", not isync.is_terrain_interaction(None) and not isync.is_terrain_interaction(42))
+# 12-14 Damian: mopping a puddle that isn't on this PC is skipped; other actions still go without a target
+for n in ("Puddle_Mop_Small", "puddle_Mop_Large", "Puddle_Clean_Mop_Medium"):
+    t("needs its object: " + n, isync.needs_object_target(T(n)))
+for n in ("sim_Chat", "phone_Call", "sit", "stereo_Dance", "computer_PlayGame_Blicblock"):
+    t("no object needed: " + n, not isync.needs_object_target(T(n)))
+t("odd input: no", not isync.needs_object_target(None))
 print("%d/%d passed" % (ok, ok))
 # 12-07: the fairy's wing proxy is the game's own business on every machine
 t("wing proxy hold is local only", isync.is_local_only(T("superInteraction_FairyOccult_Wings_HoldWingProxyObject_Back")))

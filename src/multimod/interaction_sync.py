@@ -573,6 +573,17 @@ def already_doing(sim, aff, target):
     return False
 
 
+def needs_object_target(aff):
+    """Pure (tested). An interaction that can only run on its object (a puddle to mop): skipped when that object
+    isn't on this PC. 12-14 Damian: Puddle_Mop_Small pushed with no target (puddles aren't synced) -> the game
+    threw privacy.py build_privacy 'NoneType' object has no attribute 'is_sim'."""
+    name = str(getattr(aff, "__name__", "") or "").lower()
+    return any(k in name for k in ("puddle", "mop_"))
+
+
+_no_target_told = {}   # affordance name -> last time "target not found here" was logged
+
+
 def is_terrain_interaction(aff):
     """Pure-ish (tested): an interaction aimed at a spot on the ground (terrain_* tuning, or the game's
     terrain interaction classes) - it can't run without that spot."""
@@ -668,6 +679,16 @@ def process_message(data):
             network._log("interaction_sync: {} on sim {} skipped - the game runs it itself".format(
                 getattr(aff, "__name__", aff), sim_id))
             return
+        if target is None and target_id and not is_terrain_interaction(aff):
+            aname = getattr(aff, "__name__", str(aff))
+            if needs_object_target(aff):
+                network._log("interaction_sync: {} on sim {} skipped - its target {} isn't on this PC".format(
+                    aname, sim_id, target_id))
+                return
+            if time.time() - _no_target_told.get(aname, 0) > 300:
+                _no_target_told[aname] = time.time()
+                network._log("interaction_sync: target {} not found here - {} pushed without one".format(
+                    target_id, aname))
         if target is None and is_terrain_interaction(aff):
             # 12-07 (Ruslan + dora): a fairy's "terrain_putdown_wings" (the game's own step when the wings
             # are put away) came with no target - a spot on the ground isn't sent - so the game raised
