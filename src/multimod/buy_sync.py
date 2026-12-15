@@ -423,6 +423,16 @@ def _send(msg):
         pass
 
 
+def at_origin(x, z, slotted=False):
+    """Pure (tested). True for a free-standing object at the world origin (0, 0): an object in limbo - leaving or
+    entering an inventory, being made - not a place on any lot. 12-14: 179 of 3155 placements/moves went there
+    (34 sessions); brook's game then threw 26 pool/posture errors ('NoneType' has no attribute 'secondary_id')."""
+    try:
+        return not slotted and abs(float(x)) < 0.01 and abs(float(z)) < 0.01
+    except Exception:
+        return False
+
+
 def _slot_fields(st):
     if len(st) > 9 and st[9] is not None and not st[9][2]:
         return {"parent": st[9][0], "slot": st[9][1]}
@@ -458,10 +468,17 @@ def poll_once():
     if _zone_down or not _zone_running():
         return
     current = {}
+    with _lock:
+        last = dict(_last_objs)
     for obj in _iter_lot_objects():
         st = _obj_state(obj)
         if st is not None:
-            current[int(getattr(obj, "id", 0))] = st
+            oid = int(getattr(obj, "id", 0))
+            if at_origin(st[0], st[2], len(st) > 9 and st[9] is not None):
+                if oid in last:
+                    current[oid] = last[oid]   # in limbo for a moment: keep its last real place, send nothing
+                continue                       # a new one waits until it stands somewhere
+            current[oid] = st
     with _lock:
         if _zone_down:
             return
@@ -679,6 +696,11 @@ def process_message(data):
             return
         x, y, z = float(data.get("x", 0)), float(data.get("y", 0)), float(data.get("z", 0))
         rot, level = float(data.get("rot", 0)), int(data.get("level", 0) or 0)
+        if at_origin(x, z, bool(data.get("parent"))):
+            # 12-14: an older build sends objects in limbo at the world origin; never place or move one there
+            network._log("buy_sync: {} {} at the world origin ignored (in limbo on the other PC)".format(
+                "new object" if t == "object_new" else "move of", rid))
+            return
         obj = _local_obj(rid)
         if t == "object_new" and obj is None:
             if _is_baby_bassinet(int(data["def_id"])):

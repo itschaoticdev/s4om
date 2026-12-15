@@ -111,7 +111,27 @@ def part_a():
     buy_sync.poll_once()
     check("buy: a real purchase after all that still syncs",
           [m["type"] for m in sent] == ["object_new"] and sent[0]["obj_id"] == 999)
+    # 12-14 (brook): an object in limbo (out of an inventory) reads (0, 0): nothing is sent for it
+    check("buy: at_origin", buy_sync.at_origin(0, 0) and buy_sync.at_origin(0.004, -0.003) and not buy_sync.at_origin(0, 5)
+          and not buy_sync.at_origin(0, 0, slotted=True))
+    del sent[:]
+    live["objs"][999] = (0.0, 0, 0.0, 0, 0, 55)
+    buy_sync.poll_once()
+    check("buy: known object at the origin for a moment -> no move sent", sent == [])
+    live["objs"][999] = (9, 0, 9, 0, 0, 55)
+    buy_sync.poll_once()
+    check("buy: back where it was -> still nothing sent", sent == [])
+    live["objs"][998] = (0.0, 0, 0.0, 0, 0, 56)
+    buy_sync.poll_once()
+    check("buy: a new object at the origin waits", sent == [])
+    live["objs"][998] = (4, 0, 5, 0, 0, 56)
+    buy_sync.poll_once()
+    check("buy: ...and is sent once it stands somewhere", [m["type"] for m in sent] == ["object_new"]
+          and sent[0]["obj_id"] == 998 and sent[0]["x"] == 4)
     buy_sync._send, buy_sync._iter_lot_objects, buy_sync._obj_state = real_send, real_iter, real_state
+    n_made = len(made)
+    buy_sync.process_message({"type": "object_new", "obj_id": 556, "def_id": 78, "x": 0.0, "y": 0, "z": 0.0, "rot": 0, "level": 0})
+    check("buy: an object sent at the world origin is not placed here", len(made) == n_made and 556 not in buy_sync._remote_ids)
 
     # --- ticket #4: Documents moved to another drive / OneDrive -> use the folder the game loaded us from
     from multimod import userdir
