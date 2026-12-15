@@ -161,6 +161,21 @@ def part_a():
                 {"traits": [], "careers": [], "sat": 0, "stats": {"1": 10, "2": 9, "3": 4}})
     check("stats: followers/ranks/points differences only", p["stats"] == {"2": 9, "3": 4})
 
+    # 12-14 dihandbawls: between lots the game's business_service() raises (no service manager) - no error, no business
+    def _no_zone():
+        raise AttributeError("'NoneType' object has no attribute 'business_service'")
+    real_bs = getattr(sys.modules["services"], "business_service", None)
+    sys.modules["services"].business_service = _no_zone
+    logged = []
+    real_log, network._log = network._log, logged.append
+    real_host, network._is_host = network._is_host, True
+    check("business: between lots -> no business, no error", w.read_business() is None and w._business_manager() is None)
+    w.on_request(1, {"what": "business", "open": True})
+    check("business: a joiner's request between lots is not an error", not any("request failed" in m for m in logged))
+    network._log, network._is_host = real_log, real_host
+    if real_bs is not None:
+        sys.modules["services"].business_service = real_bs
+
 
 def run_peer(role):
     t._install_game_stubs()

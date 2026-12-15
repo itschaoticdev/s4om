@@ -101,9 +101,19 @@ def read_trends():
     return {str(int(st.guid64)): float(st.get_value()) for st in tracker}
 
 
+def _business_manager():
+    """This lot's business manager, or None - also between lots, where the game's own services.business_service()
+    raises (its service manager is None): 12-14 dihandbawls "world_sync request failed: 'NoneType' object has no
+    attribute 'business_service'" while the host changed lots."""
+    try:
+        import services
+        return services.business_service().get_business_manager_for_zone()
+    except Exception:
+        return None
+
+
 def read_business():
-    import services
-    bm = services.business_service().get_business_manager_for_zone()
+    bm = _business_manager()
     if bm is None:
         return None
     try:
@@ -308,8 +318,7 @@ def _apply_civic(host):
 
 
 def _apply_business(b):
-    import services
-    bm = services.business_service().get_business_manager_for_zone()
+    bm = _business_manager()
     if bm is None or int(bm.business_zone_id) != int(b["zone"]):
         return
     global _mirroring
@@ -343,7 +352,7 @@ def on_request(sender_pid, data):
                     if inst is not None:
                         p.vote_by_instance(inst, int(data.get("count", 1)), user_directed=True)
         elif data.get("what") == "business":
-            bm = services.business_service().get_business_manager_for_zone()
+            bm = _business_manager()
             if bm is not None:
                 if "open" in data:
                     bm.set_open(bool(data["open"]))
