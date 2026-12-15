@@ -232,6 +232,8 @@ _reached_hosts = set() # direct hosts that welcomed us at least once this game r
 _unreached_fails = {}  # host -> failed dials before it ever answered
 UNREACHED_MAX_TRIES = 5
 _relay_stop = False
+_relay_gen = 0     # 12-14 (.87): bumped per relay host start - an older host thread sees it is stale and ends
+                   # (a re-host during the ERR AUTH token wait left two threads opening rooms)
 
 
 def _relay_cfg():
@@ -325,11 +327,16 @@ def _relay_accept(host, port, code, cid):
     _handle_client(sock, ("relay:" + cid, 0))
 
 
-def _relay_host_thread(host, port, token, code):
+def _relay_live(gen):
+    """This relay host thread should keep going: still hosting, not stopped, and no newer host thread started."""
+    return _is_host and not _relay_stop and (gen is None or gen == _relay_gen)
+
+
+def _relay_host_thread(host, port, token, code, gen=None):
     """Keep the host's control link to the relay open; spawn a DATA link per joiner."""
     backoff = 2
     announced = False
-    while _is_host and not _relay_stop:
+    while _relay_live(gen):
         try:
             ctl = _relay_connect(host, port, "S4OM HOST {} {}".format(code, token))
             _log("relay: room {} open on {}:{}".format(code, host, port))
@@ -343,7 +350,7 @@ def _relay_host_thread(host, port, token, code):
             except Exception:
                 pass
             last_stat = 0
-            while not _relay_stop:
+            while not _relay_stop and (gen is None or gen == _relay_gen):
                 line = _relay_readline(ctl)
                 if not line:
                     raise RuntimeError("relay control link closed")
@@ -360,13 +367,20 @@ def _relay_host_thread(host, port, token, code):
                 if line.startswith("CONN "):
                     cid = line.split(" ", 1)[1].strip()
                     threading.Thread(target=_relay_accept, args=(host, port, code, cid), daemon=True).start()
+            if gen is not None and gen != _relay_gen:   # a newer host thread took over: let go of this room
+                _log("relay: room {} handed to a newer host link".format(code))
+                try:
+                    ctl.close()
+                except Exception:
+                    pass
+                return
         except Exception as e:
             msg = str(e)
             _log("relay host error: {}".format(msg))
             if msg.startswith("ERR AUTH"):
                 # 12-14 Damia: hosted 2 min after signing in to the free trial, before the S4OM app had written
                 # the new relay token (17:04:45); the room stayed closed until they hosted again. Wait for it.
-                newtok = _wait_new_relay_token(token, RELAY_TOKEN_WAIT_S)
+                newtok = _wait_new_relay_token(token, RELAY_TOKEN_WAIT_S, gen=gen)
                 if newtok:
                     _log("relay: a new relay token arrived - opening room {} again".format(code))
                     token = newtok
@@ -381,15 +395,17 @@ def _relay_host_thread(host, port, token, code):
 RELAY_TOKEN_WAIT_S = 600  # after ERR AUTH: how long the host waits for the app to write a new relay token
 
 
-def _wait_new_relay_token(old, wait_s, every_s=10.0, cfg=None, sleep=None, clock=None):
+def _wait_new_relay_token(old, wait_s, every_s=10.0, cfg=None, sleep=None, clock=None, gen=None):
     """The launcher config's relay token once it differs from old (signed in / renewed meanwhile), or None after
     wait_s or when hosting stopped. cfg/sleep/clock are for the test."""
     cfg = cfg or _relay_cfg
     sleep = sleep or time.sleep
     clock = clock or time.time
     end = clock() + wait_s
-    while _is_host and not _relay_stop and clock() < end:
+    while _relay_live(gen) and clock() < end:
         sleep(every_s)
+        if not _relay_live(gen):
+            return None
         rc = cfg()
         tok = rc[2] if rc else ""
         if tok and tok not in ("-", old):
@@ -451,7 +467,9 @@ def _start_relay_host():
     if not code:
         _log("relay: no room code yet, not starting")
         return False
-    threading.Thread(target=_relay_host_thread, args=(rc[0], rc[1], rc[2], code), daemon=True).start()
+    global _relay_gen
+    _relay_gen += 1
+    threading.Thread(target=_relay_host_thread, args=(rc[0], rc[1], rc[2], code, _relay_gen), daemon=True).start()
     return True
 
 

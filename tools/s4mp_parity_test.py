@@ -664,8 +664,8 @@ def hint_tests():
     from multimod import network as net
     e = OSError(10060, "Se produjo un error durante el intento de conexión")
     e.winerror = 10060
-    h = net.connect_hint(e, "26.1.2.3")
-    check("join hint: no answer -> room code / firewall, in plain words", "room code" in h and "Firewall" in h and "26.1.2.3" in h)
+    h = net.connect_hint(e, "85.1.2.3")   # .87: 26.x is Radmin VPN now (vpn_kind) - a public address
+    check("join hint: no answer -> room code / firewall, in plain words", "room code" in h and "Firewall" in h and "85.1.2.3" in h)
     check("join hint: socket timeout counts too", "didn't answer" in net.connect_hint(_s.timeout("timed out"), "h"))
     r = OSError(10061, "refused"); r.winerror = 10061
     check("join hint: refused -> nothing hosting there yet", "nothing is hosting" in net.connect_hint(r, "h"))
@@ -673,7 +673,7 @@ def hint_tests():
     check("join hint: home-network address explained",
           "home-network address" in net.connect_hint(_s.timeout("timed out"), "192.168.1.158"))
     check("join hint: public address keeps the generic text",
-          "didn't answer" in net.connect_hint(_s.timeout("timed out"), "26.1.2.3"))
+          "didn't answer" in net.connect_hint(_s.timeout("timed out"), "85.1.2.3"))
     _to = OSError(10060, "timed out"); _to.winerror = 10060
     _rf = OSError(10061, "refused"); _rf.winerror = 10061
     check("stop dialling: never-reached host stops after the limit",
