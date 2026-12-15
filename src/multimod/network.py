@@ -1544,6 +1544,7 @@ def _desync_tick():
     try:
         from multimod import buy_sync
         buy_sync.data_tick()
+        buy_sync.scrub_dry_pools()      # 12-15: every 10 s, a pool without its water surface
     except Exception as e:
         _log("buy_sync data tick error: {}".format(e))
     try:

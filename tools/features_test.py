@@ -146,6 +146,78 @@ def part_a():
     buy_sync.process_message({"type": "object_new", "obj_id": 556, "def_id": 78, "x": 0.0, "y": 0, "z": 0.0, "rot": 0, "level": 0})
     check("buy: an object sent at the world origin is not placed here", len(made) == n_made and 556 not in buy_sync._remote_ids)
 
+    # --- 12-15 (Damian + brook): pools are build mode's water pieces, never furniture
+    class FakePool(Obj):
+        def __init__(self, oid, provided=None, on_water=False, block=None):
+            Obj.__init__(self, oid)
+            self._provided_routing_surface, self.position, self.on_water, self.block = provided, (1, 0, 1), on_water, block
+            self.definition = types.SimpleNamespace(id=4242)
+
+        @property
+        def provided_routing_surface(self):
+            return self._provided_routing_surface
+
+        @property
+        def block_id(self):
+            return self.block if self._provided_routing_surface is not None else None
+
+        def _build_routing_surfaces(self):
+            self._provided_routing_surface = "pool-surface"
+
+        def _create_bounding_polygon(self):
+            pass
+    buy_sync._WATER_KINDS = (FakePool,)
+    check("pool: a pool is a water piece, a chair isn't", buy_sync.is_water_piece(FakePool(1)) and not buy_sync.is_water_piece(Obj(2))
+          and buy_sync.is_water_piece(FakePool) and not buy_sync.is_water_piece(None))
+    real_om = sys.modules["services"].object_manager
+
+    class Lot:
+        def __init__(self, o):
+            self.o = o
+
+        def get_valid_objects_gen(self):
+            return iter(self.o)
+    pool_o, chair_o = FakePool(31), Obj(32)
+    for o in (pool_o, chair_o):
+        o.is_on_active_lot = lambda: True
+    sys.modules["services"].object_manager = lambda: Lot([pool_o, chair_o])
+    check("pool: never listed as lot furniture", buy_sync._iter_lot_objects() == [chair_o])
+    sys.modules["services"].object_manager = real_om
+    sys.modules["services"].definition_manager = lambda: types.SimpleNamespace(
+        get=lambda d: types.SimpleNamespace(cls=FakePool) if int(d) == 4242 else types.SimpleNamespace(cls=Obj))
+    n_made = len(made)
+    buy_sync.process_message({"type": "object_new", "obj_id": 557, "def_id": 4242, "x": 5.0, "y": 0, "z": 5.0, "rot": 0, "level": 0})
+    check("pool: a pool sent by an older build is not made here", len(made) == n_made and 557 not in buy_sync._remote_ids)
+    real_pool = FakePool(9500, provided="pool-surface")
+    store[9500] = real_pool
+    buy_sync.process_message({"type": "object_del", "obj_id": 9500})
+    buy_sync.process_message({"type": "object_pos", "obj_id": 9500, "x": 7, "y": 0, "z": 7, "rot": 0, "level": 0})
+    check("pool: a delete/move of our real pool is refused", not real_pool.destroyed and real_pool.location is None)
+    check("pool: dry pool actions", buy_sync.dry_pool_action(False, False, False) == "remove"
+          and buy_sync.dry_pool_action(False, True, False) == "rebuild"
+          and buy_sync.dry_pool_action(True, False, False) == "rebuild"
+          and buy_sync.dry_pool_action(False, True, True) == "remove")
+    junk = FakePool(9501)
+    buy_sync._dry_since.clear()
+    buy_sync._last_scrub[0] = 0
+    n = buy_sync.scrub_dry_pools(now=1000.0, pools=[real_pool, junk])
+    check("pool: a dry pool waits out its grace first", n == 0 and not junk.destroyed)
+    n = buy_sync.scrub_dry_pools(now=1011.0, pools=[real_pool, junk])
+    check("pool: a dry copy off pool water is removed, the real pool kept", n == 1 and junk.destroyed and not real_pool.destroyed)
+    real_bb = sys.modules["build_buy"]
+    sys.modules["build_buy"] = types.SimpleNamespace(is_location_pool=lambda pos, level: True)
+    lone = FakePool(9502, block=7)
+    n = buy_sync.scrub_dry_pools(now=2000.0, force=True, pools=[lone])
+    check("pool: the only pool object for real water is rebuilt, not removed", n == 1 and not lone.destroyed
+          and lone.provided_routing_surface == "pool-surface")
+    healthy, twin = FakePool(9503, provided="pool-surface", block=8), FakePool(9504, block=8)
+    n = buy_sync.scrub_dry_pools(now=3000.0, force=True, pools=[healthy, twin])
+    check("pool: a second object for water that has its pool is removed", n == 1 and twin.destroyed and not healthy.destroyed)
+    n = buy_sync.scrub_dry_pools(now=3001.0, pools=[healthy])
+    check("pool: no check sooner than every 10 s", n == 0 and buy_sync._last_scrub[0] == 3000.0)
+    sys.modules["build_buy"] = real_bb
+    buy_sync._WATER_KINDS = None
+
     # --- ticket #4: Documents moved to another drive / OneDrive -> use the folder the game loaded us from
     from multimod import userdir
     real = {os.path.normpath(p) for p in ("D:/Docs/Electronic Arts/The Sims 4/Mods",

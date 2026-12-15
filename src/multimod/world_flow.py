@@ -129,6 +129,12 @@ def on_lot_loaded(zone_id):
     except Exception as e:
         network._log("world_flow: buy baseline failed: {}".format(e))
     try:
+        # 12-15: a pool copy without water kept in the save (Damian + brook) - solo too, where no tick runs
+        from multimod import buy_sync
+        buy_sync.scrub_dry_pools(force=True)
+    except Exception as e:
+        network._log("world_flow: pool check failed: {}".format(e))
+    try:
         # fork 2026-10-26: test rig - read mp_cmd.json before any session (dev_console only;
         # players' behaviour unchanged: the tick still starts when they host or join)
         if (network._load_launcher_config() or {}).get("dev_console") is True:

@@ -34,6 +34,18 @@ SYNC_INTERVAL = 1.0
 MOVE_THRESHOLD = 0.05      # metres
 ROT_THRESHOLD = 0.035      # ~2 degrees
 _IGNORED_TYPES = ("Floor", "Wall", "Stairs", "Roof", "Fence", "Column")   # build mode pieces
+# 12-15 (Damian + brook, 0.7.6.92): pools, pool seats and ponds are build-mode water pieces with their own
+# routing surface. Sent like furniture, the other PC made a bare copy (create_object + a WORLD-surface location),
+# so the game never built its water surface; that copy joined the game's pool list with provided_routing_surface
+# None, and every reach check (social groups, autonomy) then raised "'NoneType' object has no attribute
+# 'secondary_id'" (constraints.py 1158) - 76 to 350 times a session, on both PCs, saved into their lot.
+# An object_del for a rebuilt pool also destroyed the other PC's REAL pool (both PCs load one save = same ids).
+_WATER_KINDS = None        # the game's water classes, looked up once (see _water_kinds)
+_water_told = [0]
+POOL_SCRUB_EVERY = 10.0    # seconds between checks of the game's pool list (in a session)
+POOL_DRY_GRACE = 5.0       # a pool must be seen without water this long before it is fixed/removed
+_dry_since = {}            # pool id -> when first seen without its water surface
+_last_scrub = [0.0]
 
 _running = False
 _thread = None
@@ -278,6 +290,8 @@ def _iter_lot_objects():
                 continue
             if any(t in obj.__class__.__name__ for t in _IGNORED_TYPES):
                 continue
+            if is_water_piece(obj):
+                continue                # pools/ponds: build mode's own, never sent as furniture (12-15)
             if obj.__class__.__name__ == "Fire" or "objects.fire.fire" in getattr(type(obj), "__module__", ""):
                 continue                # fire_sync makes fires with each PC's own fire service
             objs.append(obj)
@@ -614,6 +628,191 @@ def _id_taken(oid):
     return sm is not None and sm.get(oid) is not None
 
 
+def _water_kinds():
+    """The game's water-piece classes: pools (and the ocean: SwimmingMixin), pool seats, ponds. Looked up once."""
+    global _WATER_KINDS
+    if _WATER_KINDS is None:
+        import importlib
+        kinds = []
+        for mod, name in (("objects.pools.swimming_mixin", "SwimmingMixin"),
+                          ("objects.pools.pool_seat", "PoolSeat"),
+                          ("objects.pools.pond", "Pond")):
+            try:
+                kinds.append(getattr(importlib.import_module(mod), name))
+            except Exception:
+                pass
+        _WATER_KINDS = tuple(kinds)
+    return _WATER_KINDS
+
+
+def is_water_piece(obj_or_cls):
+    """True for a pool / pool seat / pond object (or class): build mode's own, never synced as furniture."""
+    if obj_or_cls is None:
+        return False
+    kinds = _water_kinds()
+    if not kinds:
+        return False
+    try:
+        cls = obj_or_cls if isinstance(obj_or_cls, type) else type(obj_or_cls)
+        return issubclass(cls, kinds)
+    except Exception:
+        return False
+
+
+def _def_is_water(def_id):
+    try:
+        import services
+        d = services.definition_manager().get(int(def_id))
+        return d is not None and is_water_piece(d.cls)
+    except Exception:
+        return False
+
+
+def _water_msg(t, rid, data):
+    """True when a message from another player is about a pool/pond piece: never applied (12-15). Older builds
+    still send them: a new pool made a bare copy here, a delete removed our real pool (same save = same ids)."""
+    try:
+        obj = _local_obj(rid)
+    except Exception:
+        obj = None
+    water = is_water_piece(obj) or (t in ("object_new", "object_look") and bool(data.get("def_id"))
+                                    and _def_is_water(data["def_id"]))
+    if water:
+        _water_told[0] += 1
+        if _water_told[0] <= 5 or _water_told[0] % 50 == 0:
+            network._log("buy_sync: {} of pool/pond piece {} (def {}) ignored - build mode's own, not furniture #{}".format(
+                t, rid, data.get("def_id"), _water_told[0]))
+    return water
+
+
+def dry_pool_action(on_pool_surface, on_pool_water, twin_of_healthy):
+    """Pure (tested). What to do with a pool object the game lists without its water surface:
+    'rebuild' - it stands on real pool water (or on a pool surface) and no healthy pool object covers that water,
+                so it becomes that water's pool (an older build may have deleted the real one here);
+    'remove'  - a leftover copy: not on pool water, or a second object for water that already has one."""
+    if twin_of_healthy:
+        return "remove"
+    if on_pool_surface or on_pool_water:
+        return "rebuild"
+    return "remove"
+
+
+def scrub_dry_pools(now=None, force=False, pools=None):
+    """Main thread. 12-15: a pool object in the game's pool list without a water surface (provided_routing_surface
+    None) makes the game's reach checks raise "'NoneType' object has no attribute 'secondary_id'" on every
+    social-group / autonomy pass (Damian + brook: 76-350 a session, on both PCs, kept in their save).
+    Rebuild it when it sits on real pool water, else remove it. force = right after a lot load (no grace:
+    every real pool is set up by then). Returns how many were fixed."""
+    now = now or time.time()
+    if not force and now - _last_scrub[0] < POOL_SCRUB_EVERY:
+        return 0
+    _last_scrub[0] = now
+    cache = None
+    if pools is None:
+        try:
+            from objects.pools import pool_utils
+            cache = pool_utils.cached_pool_objects
+            pools = list(cache)
+        except Exception:
+            return 0
+    healthy, dry = [], []
+    for p in pools:
+        try:
+            (dry if p.provided_routing_surface is None else healthy).append(p)
+        except Exception:
+            continue
+    seen = set()
+    fixed = 0
+    for p in dry:
+        pid = int(getattr(p, "id", 0) or 0)
+        seen.add(pid)
+        first = _dry_since.setdefault(pid, now)
+        if not force and now - first < POOL_DRY_GRACE:
+            continue
+        if _fix_dry_pool(p, healthy, cache):
+            fixed += 1
+            _dry_since.pop(pid, None)
+    for k in list(_dry_since):
+        if k not in seen:
+            _dry_since.pop(k, None)
+    return fixed
+
+
+def _pool_block(p):
+    try:
+        return p.block_id
+    except Exception:
+        return None
+
+
+def _fix_dry_pool(p, healthy, cache):
+    pid = int(getattr(p, "id", 0) or 0)
+    x = z = 0.0
+    level = 0
+    on_surface = on_water = False
+    try:
+        import routing
+        loc = p._location
+        pos = loc.transform.translation
+        x, z = float(pos.x), float(pos.z)
+        surf = loc.routing_surface
+        level = int(surf.secondary_id) if surf is not None else 0
+        on_surface = surf is not None and surf.type == routing.SurfaceType.SURFACETYPE_POOL
+    except Exception:
+        pass
+    try:
+        import build_buy
+        on_water = bool(build_buy.is_location_pool(p.position, level))
+    except Exception:
+        on_water = False
+    twin = False
+    if on_surface or on_water:
+        try:
+            p._build_routing_surfaces()            # needed to read its block id; undone below if it's a twin
+            block = _pool_block(p)
+            twin = block is not None and any(_pool_block(h) == block for h in healthy)
+        except Exception as e:
+            network._log("pool_guard: rebuilding pool {} failed: {}".format(pid, e))
+            on_surface = on_water = False
+    action = dry_pool_action(on_surface, on_water, twin)
+    made_here = pid in _local_to_remote
+    try:
+        def_id = int(p.definition.id)
+    except Exception:
+        def_id = 0
+    where = "def {}, at {:.1f},{:.1f} level {}, {}".format(def_id, x, z, level,
+                                                           "made by S4OM" if made_here else "came with the save")
+    if action == "rebuild":
+        try:
+            p._create_bounding_polygon()
+        except Exception:
+            pass
+        network._log("pool_guard: pool {} stood on pool water without its water surface ({}) - rebuilt".format(pid, where))
+        return True
+    try:
+        p._provided_routing_surface = None     # (a twin got one above only to read its block id)
+    except Exception:
+        pass
+    how = "removed"
+    try:
+        p.destroy(source=p, cause="S4OM: pool copy without water")
+    except Exception as e:
+        how = "taken off the game's pool list ({})".format(e)
+    try:
+        if cache is not None:
+            cache.discard(p)
+    except Exception:
+        pass
+    rid = _local_to_remote.pop(pid, None)
+    if rid is not None:
+        _remote_ids.pop(rid, None)
+    with _lock:
+        _last_objs.pop(pid, None)
+    network._log("pool_guard: pool copy {} without water ({}{}) {} - the game's reach checks crashed on it".format(
+        pid, where, ", a second one for that water" if twin else "", how))
+    return True
+
+
 def _local_obj(remote_id):
     import services
     om = services.object_manager()
@@ -686,6 +885,8 @@ def process_message(data):
         t = data.get("type", "object_pos")
         rid = int(data.get("obj_id", 0))
         if not rid:
+            return
+        if _water_msg(t, rid, data):
             return
         if t == "object_del":
             obj = _local_obj(rid)
