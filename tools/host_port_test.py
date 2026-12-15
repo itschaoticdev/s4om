@@ -71,4 +71,23 @@ t("port typed as address + one game found -> that game", P("7655", {"192.168.254
 t("port typed as address, no game found -> ''", P(" 7655 ", {}) == "" and P("7655", None) == "")
 t("port typed as address, two games -> ''", P("7655", {"192.168.1.2": {}, "192.168.1.3": {}}) == "")
 t("a real address -> None", P("192.168.1.5", {"192.168.1.9": {}}) is None and P("myhost", {}) is None and P("", {}) is None)
+# 12-14 Damia: ERR AUTH right after signing in - the host waits for the app to write the new relay token.
+_wf = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "_wait_new_relay_token"]
+try:
+    _wm = ast.Module(_wf, [])
+except TypeError:
+    _wm = ast.Module(_wf)
+_wns = {"time": __import__("time"), "_is_host": True, "_relay_stop": False, "_relay_cfg": None}
+exec(compile(_wm, "wait_token", "exec"), _wns)
+W = _wns["_wait_new_relay_token"]
+_t = [0.0]
+def _sl(x):
+    _t[0] += x
+_seq = iter([("h", 1, "old"), ("h", 1, "-"), ("h", 1, "NEW")])
+t("ERR AUTH: a new relay token is picked up", W("old", 600, cfg=lambda: next(_seq), sleep=_sl, clock=lambda: _t[0]) == "NEW")
+_t[0] = 0.0
+t("ERR AUTH: no new token -> gives up after the wait", W("old", 60, cfg=lambda: ("h", 1, "old"), sleep=_sl,
+  clock=lambda: _t[0]) is None and _t[0] >= 60)
+_wns["_is_host"] = False
+t("ERR AUTH: hosting stopped -> no wait", W("old", 60, cfg=lambda: ("h", 1, "NEW"), sleep=_sl, clock=lambda: 0.0) is None)
 print("%d/%d passed" % (ok, ok))

@@ -363,10 +363,38 @@ def _relay_host_thread(host, port, token, code):
         except Exception as e:
             msg = str(e)
             _log("relay host error: {}".format(msg))
-            if msg.startswith(("ERR AUTH", "ERR ROOM_TAKEN", "ERR TOKEN_IN_USE")):
+            if msg.startswith("ERR AUTH"):
+                # 12-14 Damia: hosted 2 min after signing in to the free trial, before the S4OM app had written
+                # the new relay token (17:04:45); the room stayed closed until they hosted again. Wait for it.
+                newtok = _wait_new_relay_token(token, RELAY_TOKEN_WAIT_S)
+                if newtok:
+                    _log("relay: a new relay token arrived - opening room {} again".format(code))
+                    token = newtok
+                    continue
+                return
+            if msg.startswith(("ERR ROOM_TAKEN", "ERR TOKEN_IN_USE")):
                 return              # _relay_connect already told the player why
             time.sleep(backoff)
             backoff = min(backoff * 2, 30)
+
+
+RELAY_TOKEN_WAIT_S = 600  # after ERR AUTH: how long the host waits for the app to write a new relay token
+
+
+def _wait_new_relay_token(old, wait_s, every_s=10.0, cfg=None, sleep=None, clock=None):
+    """The launcher config's relay token once it differs from old (signed in / renewed meanwhile), or None after
+    wait_s or when hosting stopped. cfg/sleep/clock are for the test."""
+    cfg = cfg or _relay_cfg
+    sleep = sleep or time.sleep
+    clock = clock or time.time
+    end = clock() + wait_s
+    while _is_host and not _relay_stop and clock() < end:
+        sleep(every_s)
+        rc = cfg()
+        tok = rc[2] if rc else ""
+        if tok and tok not in ("-", old):
+            return tok
+    return None
 
 
 PING_TIMEOUT_RELAY = 60   # relay pings every 20s
