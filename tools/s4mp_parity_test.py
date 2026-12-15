@@ -73,13 +73,13 @@ def buy_tests():
     # --- poll sends object_look with def + scale
     sent = []
     buy_sync._send = sent.append
-    live = {1: (0, 0, 0, 0, 0, 10, 1.0)}
+    live = {1: (1, 0, 1, 0, 0, 10, 1.0)}   # 12-14: not at the origin (0,0 = in limbo, never sent)
     buy_sync._iter_lot_objects = lambda: [types.SimpleNamespace(id=k) for k in live]
     buy_sync._obj_state = lambda o: live[o.id]
     buy_sync._zone_running = lambda: True
     buy_sync.lot_up()
     buy_sync.poll_once()
-    live[1] = (0, 0, 0, 0, 0, 12, 0.5)
+    live[1] = (1, 0, 1, 0, 0, 12, 0.5)
     buy_sync.poll_once()
     looks = [m for m in sent if m.get("type") == "object_look"]
     check("poll: object_look sent with new def + scale",
