@@ -442,6 +442,15 @@ def _queue_notify(text):
     _log("notify queued until in game: {}".format(text[:40]))
 
 
+def vpn_kind(host):
+    """Pure (tested). "Hamachi" for a 25.x address, "Radmin VPN" for 26.x (the ranges those VPNs hand out), else "".
+    12-14: joins to these timed out 3 times in 5 days with the generic "that PC didn't answer" hint."""
+    p = str(host or "").strip().split(".")
+    if len(p) != 4 or not all(x.isdigit() for x in p):
+        return ""
+    return {"25": "Hamachi", "26": "Radmin VPN"}.get(p[0], "")
+
+
 def lan_connect_timeout(host):
     """Pure (tested). Seconds to wait for a TCP connect: short for a home-network address, None (the OS
     default) for anything else."""
@@ -2571,6 +2580,11 @@ def connect_hint(err, host):
             # 12-12: FedUpWizardPC dialled 192.168.1.158 from another country 20 times
             return ("Couldn't reach {}: that is a home-network address - it only works on the same router or "
                     "VPN as the host. Over the internet, join with the host's room code instead.".format(host))
+        vpn = vpn_kind(host)
+        if vpn:
+            return ("Couldn't reach {}: that is a {} address. Both PCs must be online in the same {} network, the "
+                    "host must be hosting, and the host's Windows Firewall must allow The Sims 4 - {} networks are "
+                    "often set to Public, which blocks it (set it to Private).".format(host, vpn, vpn, vpn))
         return ("Couldn't reach {}: that PC didn't answer. Over the internet an IP only works when the host's "
                 "game said their router opened the port (UPnP) - otherwise join with the room code. On the same "
                 "network or a VPN: is the host hosting, and does Windows Firewall allow The Sims 4 on their "

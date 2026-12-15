@@ -3,7 +3,7 @@ import ast, os, sys
 here = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(here, "..", "src", "multimod", "network.py"), encoding="utf-8").read()
 fns = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)
-       and n.name in ("split_host_port", "lan_connect_timeout", "drop_failed_notices", "ip_typo_fix", "port_typed_as_host", "looks_like_room_code", "room_code_after_lookup_miss")]
+       and n.name in ("split_host_port", "lan_connect_timeout", "drop_failed_notices", "ip_typo_fix", "port_typed_as_host", "looks_like_room_code", "room_code_after_lookup_miss", "vpn_kind")]
 ns = {"_pending_notifs": [], "_notif_q": []}
 for n in ast.parse(src).body:
     if isinstance(n, ast.Assign) and any(getattr(t_, "id", "") == "_HOME_TYPOS" for t_ in n.targets):
@@ -62,6 +62,10 @@ t("lookup miss on a room code -> join the room", M(_miss, "vta5zu", False) == "V
 t("no fallback: found PCs, other errors, reached hosts, non-codes", M(_refused, "vta5zu", False) == ""
   and M(_miss, "vta5zu", True) == "" and M(_miss, "myhost", False) == "" and M(_miss, "192.168.1.5", False) == ""
   and M(TimeoutError("timed out"), "desk42", False) == "")
+V = ns["vpn_kind"]
+t("VPN addresses named (12-14)", V("25.15.3.230") == "Hamachi" and V("26.148.147.144") == "Radmin VPN")
+t("not VPN: home, internet, names, junk", V("192.168.1.5") == "" and V("41.193.82.183") == "" and V("myhost") == ""
+  and V("25.1.2") == "" and V("") == "" and V(None) == "")
 P = ns["port_typed_as_host"]
 t("port typed as address + one game found -> that game", P("7655", {"192.168.254.141": {}}) == "192.168.254.141")
 t("port typed as address, no game found -> ''", P(" 7655 ", {}) == "" and P("7655", None) == "")
