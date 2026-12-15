@@ -141,6 +141,15 @@ check("no router: no SOAP call, logged", not calls and any("no router answered" 
 check("no router: the host is told what friends can do", len(notes) == 1 and "did not open it" in notes[0]
       and "room code" in notes[0] and "mp_join" in notes[0])
 
+# 12-14 dihandbawls: an OSError inside a step ([WinError 10022]) names the step and tells the host like the others.
+def _boom():
+    raise OSError(10022, "An invalid argument was supplied")
+upnp._discover = _boom
+run()
+check("error in a step: step named in the log, port stays closed", any("router search failed" in l and "10022" in l
+                                                                        and "stays closed" in l for l in logs))
+check("error in a step: the host gets the closed-port notice", len(notes) == 1 and "did not open it" in notes[0])
+
 # The notice: a home-network address is shown as is; anything else as a placeholder.
 n = upnp.closed_notice(7655, "192.168.1.20")
 check("closed notice: LAN join line + TCP port", "mp_join 192.168.1.20" in n and "TCP port 7655" in n)

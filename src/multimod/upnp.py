@@ -242,25 +242,31 @@ def _add_mapping(port):
 
 
 def _run(port):
+    step = "router search"
     try:
         loc = _discover()
         if not loc:
             _closed(port, "no router answered (UPnP off or not supported)")
             return
+        step = "reading the router's description"
         found = find_service(_http_get(loc), loc)
         if not found:
             _closed(port, "the router at {} has no WAN connection service".format(loc.split("/")[2]))
             return
         _state["service"], _state["control"] = found
+        step = "finding this PC's address towards the router"
         _state["local_ip"] = _local_ip_towards(loc)
+        step = "asking the router for its public address"
         ok, text = _soap(_state["control"], _state["service"], "GetExternalIPAddress", [])
         ext = _tag(text, "NewExternalIPAddress") if ok else None
         _state["external_ip"] = ext
+        step = "opening the port"
         ok, err = _add_mapping(port)
         if not ok:
             _closed(port, "the router refused to open it: {}".format(err))
             return
         _state["port"] = port
+        step = "keeping the port open"
         network._log("upnp: port {} open on the router -> {}:{} (lease {} s, public address {} = {})".format(
             port, _state["local_ip"], port, _state["lease"], ext, address_kind(ext)))
         note = outcome_notice(ext, port)
@@ -275,7 +281,12 @@ def _run(port):
                 network._log("upnp: renewing port {} failed: {}".format(port, err))
                 break
     except Exception as e:
-        network._log("upnp: {}".format(e))
+        # 12-14 dihandbawls: "upnp: [WinError 10022] An invalid argument was supplied" twice, no step named and no
+        # port-closed notice. Say which step failed and tell the player like the other failures do.
+        if step == "keeping the port open":
+            network._log("upnp: {} failed: {}".format(step, e))
+        else:
+            _closed(port, "{} failed ({})".format(step, e))
 
 
 def start(port):
