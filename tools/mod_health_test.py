@@ -46,6 +46,7 @@ OWN2 = rep("A1", "midnitetech_careers/Career_Uniforms", "No module named 'midnit
 JUNK = rep("A1", "sims4multiplayer/lib/google/protobuf/internal/__pycache__/encoder.cpython-312",
            "No module named 'sims4multiplayer.lib.google'", "ModuleNotFoundError")
 S4MP = rep("A1", "sims4multiplayer/main", "boom", "RuntimeError")
+MACJUNK = rep("A1", "__MACOSX/MyMod/._main", "No module named '__MACOSX'", "ModuleNotFoundError")
 WW = rep("A1", "wickedwhims_extra/x", "No module named 'wickedwhims.nudity.business'", "ModuleNotFoundError")
 BAD = rep("A1", "weird_mod/core", "division by zero", "ZeroDivisionError")
 OLD = rep("OLD", "stale_mod/x", "No module named 'sims4communitylib'", "ModuleNotFoundError")
@@ -77,6 +78,7 @@ check("outdated", mh.classify("mc_career", "cannot import name 'x' from 'sims.y'
 check("broken", mh.classify("weird_mod/core", "division by zero", "ZeroDivisionError") == (mh.BROKEN, ""))
 
 # 3. Summarize
+check("__MACOSX leftovers are not a failed mod", mh.summarize(mh.failures([MACJUNK])) == {})
 fails = mh.failures([OLD, S4CL, S4CL2, MCCC, OWN, OWN2, JUNK, S4MP, WW, BAD])
 sid = mh.current_session(fails)
 check("current session = last report's", sid == "A1")

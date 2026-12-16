@@ -125,8 +125,8 @@ def summarize(fails, session=None):
         if session is not None and sid != session:
             continue
         norm, loose = loose_path(path.replace("\\", "/"))
-        if "__pycache__" in norm:
-            continue
+        if "__pycache__" in norm or norm.lower().startswith("__macosx") or "/__macosx/" in norm.lower():
+            continue    # 12-16: __MACOSX = Mac unzip leftovers (._ copies), nothing real failed
         top = norm.split("/")[0]
         low = top.lower()
         if not top or low in _OWN or any(k in low for k in _OTHER_MP):
