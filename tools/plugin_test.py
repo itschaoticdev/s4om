@@ -61,6 +61,18 @@ def part_a():
     rate = {}
     sent = [api.rate_ok("m", 100.0, rate, 3) for _ in range(5)]
     check("rate cap", sent == [True, True, True, False, False] and api.rate_ok("m", 101.5, rate, 3))
+    rx = {}
+    per_mod = [api.rx_ok(1, "m", 200.0, rx) for _ in range(api.RX_RATE_PER_MOD + 2)]
+    check("host rx: per joiner per mod cap", per_mod.count(True) == api.RX_RATE_PER_MOD and not per_mod[-1])
+    check("host rx: other joiner not affected", api.rx_ok(2, "m", 200.0, rx))
+    check("host rx: same joiner other mod still ok", api.rx_ok(1, "other", 200.0, rx))
+    rx = {}
+    many = [api.rx_ok(3, "m%d" % i, 300.0, rx) for i in range(api.RX_RATE_PER_PLAYER + 5)]
+    check("host rx: made-up mod ids hit the per-player cap", many.count(True) == api.RX_RATE_PER_PLAYER)
+    check("host rx: next second ok again", api.rx_ok(3, "m0", 301.1, rx))
+    big = {i: [0.0, 0, False] for i in range(600)}
+    api.rx_ok(4, "m", 400.0, big)
+    check("host rx: table cleared past 512 keys", len(big) <= 2)
     check("host: to everyone -> here + others", api.route(True, 0, {"to": None}, 1, [1, 2, 3]) == (True, [2, 3], 1))
     check("host: to player 2 -> only 2", api.route(True, 0, {"to": 2}, 1, [1, 2]) == (False, [2], 1))
     check("host: to host -> here only", api.route(True, 0, {"to": 0}, 2, [1, 2]) == (True, [], 2))

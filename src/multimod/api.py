@@ -51,6 +51,11 @@ _listeners = {e: [] for e in EVENTS}
 _events = collections.deque()  # (event, args) waiting for the main thread
 _errors = collections.Counter()
 _rate = {}                     # mod -> [window start, count, told]
+# 0.7.6.100: the host also limits what each joiner sends through it (a joiner's own rate_ok can be skipped by a
+# changed or broken copy): per joiner per mod, with slack over RATE_PER_S, and per joiner in all.
+RX_RATE_PER_MOD = RATE_PER_S * 2
+RX_RATE_PER_PLAYER = RATE_PER_S * 4
+_rx_rate = {}                  # (pid, mod) or pid -> [window start, count, told]
 _stats = collections.Counter()
 _state = {"live": False, "players": {}}
 _internal_limits = {}          # mod -> payload cap (S4OM's own built-in plugins, e.g. the mod list)
@@ -83,17 +88,28 @@ def plain(v, depth=0):
     return False
 
 
-def rate_ok(mod, now, rate=_rate, limit=RATE_PER_S):
+def rate_ok(mod, now, rate=_rate, limit=RATE_PER_S, who=None):
     r = rate.setdefault(mod, [now, 0, False])
     if now - r[0] >= 1.0:
         r[0], r[1] = now, 0
     if r[1] >= limit:
         if not r[2]:
             r[2] = True
-            _log("api: {} sends more than {} messages a second - the rest are dropped".format(mod, limit))
+            _log("api: {} sends more than {} messages a second - the rest are dropped".format(who or mod, limit))
         return False
     r[1] += 1
     return True
+
+
+def rx_ok(sender, mod, now, rate=None):
+    """Host: may this frame from joiner `sender` be handled and handed on? Per player first (so a flood of made-up
+    mod ids is caught too), then per player per mod. The table is cleared when it grows past 512 keys."""
+    rate = _rx_rate if rate is None else rate
+    if len(rate) > 512:
+        rate.clear()
+    if not rate_ok(sender, now, rate, RX_RATE_PER_PLAYER, "player {} (all mods)".format(sender)):
+        return False
+    return rate_ok((sender, mod), now, rate, RX_RATE_PER_MOD, "player {} mod {}".format(sender, mod))
 
 
 def envelope(mod, mtype, data, to, sender):
@@ -237,6 +253,9 @@ def deliver(msg, sender_pid):
         is_host = bool(network._is_host)
         clients = list(network._clients.keys()) if is_host else []
         here, onward, sender = route(is_host, network._my_player_id, msg, sender_pid, clients)
+        if is_host and sender != 0 and not rx_ok(sender, mod, time.time()):
+            _stats["dropped_rx"] += 1
+            return
         if onward:
             fwd = envelope(mod, mtype, data, msg.get("to"), sender)
             for pid in onward:
