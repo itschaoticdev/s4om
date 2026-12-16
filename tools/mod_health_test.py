@@ -100,6 +100,20 @@ check("MCCC parts = one mod", mh.summarize(mc, "A1") == {"MC Command Center": (m
 check("mod names", mh.mod_name("WickedWhims_v172") == "WickedWhims" and mh.mod_name("turbolib2") == "TurboLib"
       and mh.mod_name("my_mod") == "my_mod")
 
+# 3b. Loose .py mods: the game names them by full path (12-15: mod health said "C: (needs Utilities)")
+base = r"C:\Users\<user>\Documents\Electronic Arts\De Sims 4\Mods\Sims4CommunityLibrary-3.23\Scripts"
+loose = mh.failures([rep("L1", base + r"\compile\compile", "No module named 'Utilities'", "ModuleNotFoundError"),
+                     rep("L1", base + r"\__init__", "No module named 'Scripts'", "ModuleNotFoundError")])
+check("loose path from Mods", mh.loose_path("C:/x/The Sims 4/Mods/A/b/c") == ("A/b/c", True)
+      and mh.loose_path("mymod/core") == ("mymod/core", False) and mh.loose_path("D:/a/b/c")[1])
+check("source folder spotted", mh.is_source("S4CL-3.23/Scripts/compile/compile") and mh.is_source("x-master/y")
+      and not mh.is_source("my_mod/core"))
+ls = mh.summarize(loose, "L1")
+check("loose source: named by its folder, not 'C:'", ls == {"Sims 4 Community Library": (mh.SOURCE, "")})
+check("loose source wording", "source code, not the mod" in mh.message(ls) and "C:" not in mh.message(ls))
+plain = mh.summarize(mh.failures([rep("L2", r"D:\Games\Mods\cool_mod\main", "division by zero", "ZeroDivisionError")]), "L2")
+check("loose plain mod keeps normal kind", plain == {"cool_mod": (mh.BROKEN, "")})
+
 # 4. Message
 msg = mh.message(s)
 print(msg)

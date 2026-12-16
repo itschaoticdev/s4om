@@ -34,6 +34,7 @@ NEEDS = "needs"            # detail = the missing mod's package
 MISSING = "missing"        # its own files are missing or one folder too deep
 OUTDATED = "outdated"      # made for another game patch
 BROKEN = "broken"          # anything else
+SOURCE = "source"          # 12-16: a mod's source code (loose .py, a Scripts folder) put in Mods
 
 FRIENDLY = {
     "sims4communitylib": "Sims 4 Community Library",
@@ -61,6 +62,30 @@ def mod_name(top):
         if low.startswith(prefix):
             return name
     return top
+
+
+_ABS = re.compile(r"^(?:[A-Za-z]:)?/")
+
+
+def loose_path(norm):
+    """Pure (tested). (path from the Mods folder, loose) for a failure path with / separators. The game
+    names a script inside a .ts4script by its path in the archive ('mymod/core') but a loose .py file
+    by its full path ('C:/Users/x/Documents/Electronic Arts/The Sims 4/Mods/S4CL-3.23/Scripts/x'):
+    12-15 mod health then called the mod "C:"."""
+    if not _ABS.match(norm):
+        return norm, False
+    low = norm.lower()
+    i = low.rfind("/mods/")
+    if i >= 0:
+        return norm[i + 6:], True
+    parts = [p for p in norm.split("/") if p]
+    return "/".join(parts[-2:]), True
+
+
+def is_source(rest):
+    """Pure (tested). A loose path that looks like a mod's source code download, not the mod."""
+    parts = [p.lower() for p in rest.split("/")]
+    return "scripts" in parts[1:-1] or parts[0].endswith(("-master", "-main", "-source", "_source"))
 
 
 def failures(lines):
@@ -99,7 +124,7 @@ def summarize(fails, session=None):
     for sid, path, message, exc_type in fails:
         if session is not None and sid != session:
             continue
-        norm = path.replace("\\", "/")
+        norm, loose = loose_path(path.replace("\\", "/"))
         if "__pycache__" in norm:
             continue
         top = norm.split("/")[0]
@@ -107,12 +132,14 @@ def summarize(fails, session=None):
         if not top or low in _OWN or any(k in low for k in _OTHER_MP):
             continue
         kind, detail = classify(norm, message, exc_type)
+        if loose and is_source(norm):
+            kind, detail = SOURCE, ""
         top = mod_name(top)
         if kind == NEEDS and mod_name(detail) == top:   # a WickedWhims part missing another one
             kind, detail = MISSING, ""
         prev = out.get(top)
         # One line per mod: "needs X" says the most, then outdated, missing, broken.
-        rank = {NEEDS: 0, OUTDATED: 1, MISSING: 2, BROKEN: 3}
+        rank = {SOURCE: -1, NEEDS: 0, OUTDATED: 1, MISSING: 2, BROKEN: 3}
         if prev is None or rank[kind] < rank[prev[0]]:
             out[top] = (kind, detail)
     return out
@@ -133,6 +160,8 @@ def _why(kind, detail):
         return "made for another game patch - update it"
     if kind == MISSING:
         return "files missing or one folder too deep - reinstall it"
+    if kind == SOURCE:
+        return "that folder is the mod's source code, not the mod - delete it from Mods and install the mod's release instead"
     return "error while loading - update or remove it"
 
 

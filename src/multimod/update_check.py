@@ -117,6 +117,18 @@ def shadowed(name, archive, loaded=None):
     return not any(os.path.normcase(os.path.abspath(w)).startswith(arch) for w in where)
 
 
+def cant_load_here(e, names):
+    """Pure (tested): did this import fail because something outside our file is missing in this game?
+    12-15/12-16: on a Mac the game's Python has no _ctypes, so our bundled ctypes can never import and every
+    self-update was refused as "still not loaded: ctypes, ctypes._endian, ..." (build 9a4e6ec1: 7 starts). A
+    module that can't load in this game is never read from our file, so replacing the file can't break it."""
+    missing = getattr(e, "name", None) if isinstance(e, ImportError) else None
+    if not missing:
+        return False
+    tops = set(n.split(".")[0] for n in names)
+    return missing not in names and missing.split(".")[0] not in tops
+
+
 def download_verified(url, want_sha, get_bytes):
     """Pure-ish (tested): the bytes at url if their sha256 is want_sha (full, 64 hex), else None."""
     want = str(want_sha or "").lower()
@@ -402,14 +414,19 @@ def install_update(pending, log, loaded=None, import_module=importlib.import_mod
         log("self-update: can't read our own file: {}".format(e))
         return False
     loaded = sys.modules if loaded is None else loaded
+    unloadable = set()
     for n in not_loaded(names, loaded):
         if shadowed(n, archive, loaded):
             continue
         try:
             import_module(n)
         except Exception as e:
-            log("self-update: importing {} first failed: {}".format(n, e))
-    missing = [n for n in not_loaded(names, loaded) if not shadowed(n, archive, loaded)]
+            if cant_load_here(e, names):
+                unloadable.add(n)
+                log("self-update: {} can't load in this game ({}) - not a reason to wait".format(n, e))
+            else:
+                log("self-update: importing {} first failed: {}".format(n, e))
+    missing = [n for n in not_loaded(names, loaded) if not shadowed(n, archive, loaded) and n not in unloadable]
     if missing:
         log("self-update: not installed - still not loaded: {}".format(", ".join(missing[:8])))
         return False

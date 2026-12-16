@@ -89,6 +89,24 @@ def imp_fail(n):
 t("install: shadowed ctypes.util skipped, file replaced",
   uc.install_update(pend, lg.append, {"multimod": ours_mm, "ctypes": game_ct}, imp_fail) and tried == []
   and open(arch, "rb").read() == NEW)
+# 12-16: a Mac game has no _ctypes: our ctypes can never import there -> not a blocker
+with zipfile.ZipFile(arch, "w") as z:
+    z.writestr("multimod/__init__.pyc", b"x"); z.writestr("ctypes/__init__.pyc", b"x"); z.writestr("ctypes/_endian.pyc", b"x")
+def mac_imp(n):
+    if n.startswith("ctypes"):
+        raise ModuleNotFoundError("No module named '_ctypes'", name="_ctypes")
+    raise ImportError("nope")
+names_ct = ["multimod", "ctypes", "ctypes._endian"]
+t("cant_load_here: missing native module", uc.cant_load_here(ModuleNotFoundError("x", name="_ctypes"), names_ct))
+t("cant_load_here: one of ours missing -> no", not uc.cant_load_here(ModuleNotFoundError("x", name="ctypes.util"), names_ct)
+  and not uc.cant_load_here(ModuleNotFoundError("x", name="multimod.sync"), names_ct))
+t("cant_load_here: plain error -> no", not uc.cant_load_here(ImportError("nope"), names_ct)
+  and not uc.cant_load_here(ValueError("x"), names_ct))
+t("install on a Mac: ctypes can't load there, file replaced",
+  uc.install_update(pend, lg.append, {"multimod": ours_mm}, mac_imp) and open(arch, "rb").read() == NEW)
+with zipfile.ZipFile(arch, "w") as z:
+    z.writestr("multimod/__init__.pyc", b"x"); z.writestr("multimod/broken.pyc", b"x")
+t("still waits for our own module that fails", not uc.install_update(pend, lg.append, {"multimod": ours_mm}, mac_imp))
 uc._state.update(message=None, told=False, pending=None)
 m = uc.run("S4OM.ts4script sha256 aa09ba654d08", lg.append, lambda u, f=None: LAT, lambda: False, lambda l, log: (LAT, NEW, arch))
 t("run: download pending, out-of-date notice set for now", uc._state["pending"] and "out of date" in m)
