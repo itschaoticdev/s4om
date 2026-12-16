@@ -64,15 +64,34 @@ def main():
     a, b = pair()
     a.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)     # small buffers: really gets stuck
     b.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+    reader_done = []                  # stands in for _recv_loop: blocked in recv on the same socket
+
+    def reader():
+        try:
+            a.recv(10)
+        except OSError:
+            pass
+        reader_done.append(1)
+    threading.Thread(target=reader, daemon=True).start()
     for _ in range(400):
         network._send_json(a, {"type": "big", "data": blob})
-    time.sleep(1.6)
-    box = network._outboxes.get(id(a))
+    box = None
+    end = time.time() + 10.0          # 12-15: was a fixed 1.6 s - a loaded box got there later (flaky)
+    while time.time() < end:
+        time.sleep(0.1)
+        box = network._outboxes.get(id(a))
+        if box is not None and box.stalled():
+            break
     check("send: writer is stuck on the full socket", box is not None and box.stalled())
     network._check_outboxes()
-    time.sleep(0.5)
+    box.thread.join(5.0)
+    end = time.time() + 5.0
+    while not reader_done and time.time() < end:
+        time.sleep(0.05)
     check("send: stall check cut the peer off", box.dead and not box.thread.is_alive())
     check("send: stall reason logged", any("stopped receiving" in str(m) for m in logs))
+    # 12-15: Windows shutdown() alone left the recv loop blocked - the peer was only cut off on paper
+    check("send: cut-off also ends the recv side", bool(reader_done))
     a.close()
     b.close()
 

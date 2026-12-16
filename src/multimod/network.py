@@ -1948,6 +1948,13 @@ class _Outbox(object):
             self.sock.shutdown(socket.SHUT_RDWR)   # unblocks this thread's sendall and the recv loop
         except Exception:
             pass
+        # 12-15: on Windows shutdown() wakes neither a blocked sendall nor the recv loop of the same socket, so a
+        # peer "cut off" here stayed connected until TCP gave up (send_queue_test failed every run on the box).
+        # close() aborts both: sendall and recv raise OSError, and the recv loop's error path cleans up.
+        try:
+            self.sock.close()
+        except Exception:
+            pass
 
     def _run(self):
         while True:
