@@ -561,7 +561,7 @@ def poll_once():
             msg = {"type": "object_new", "obj_id": wid, "def_id": st[5], "x": st[0], "y": st[1], "z": st[2],
                    "rot": st[3], "level": st[4], "scale": st[6] if len(st) > 6 else 1.0,
                    "light": st[7] if len(st) > 7 else None, "name": st[8] if len(st) > 8 and st[8] and any(st[8]) else None,
-                   "ts": time.time()}
+                   "dn": def_name(st[5]), "ts": time.time()}
             msg.update(_slot_fields(st))
             if _crafted(oid):
                 _new_pending.append((oid, msg))    # main thread adds its save data (data_tick)
@@ -879,6 +879,58 @@ def _apply_look(obj, def_id, scale, light=None, name=None):
     return changed
 
 
+# 12-16: custom content the other player has and this PC doesn't. create_object() on an unknown definition
+# made nothing (or raised) and the object was silently missing here. Now it's counted and the player is told
+# once a minute at most, with the objects' names (sent as "dn" by 0.7.6.99+).
+MISSING_CC_NOTICE_GAP = 60.0
+_missing_cc = {}           # def_id -> name or ""
+_missing_cc_told = [0.0, 0]
+
+
+def def_name(def_id):
+    """The definition's tuning name (e.g. 'object_ccSofa_Velvet'), "" when unknown here."""
+    try:
+        import services
+        d = services.definition_manager().get(int(def_id))
+        cls = getattr(d, "cls", None) if d is not None else None
+        return str(getattr(cls, "__name__", "") or "")[:80]
+    except Exception:
+        return ""
+
+
+def def_known(def_id):
+    try:
+        import services
+        return services.definition_manager().get(int(def_id)) is not None
+    except Exception:
+        return True            # can't tell: try to make it as before
+
+
+def missing_cc_notice(missing, already_told, now, last_told, gap=MISSING_CC_NOTICE_GAP):
+    """Pure (tested): the notice text when new missing CC should be reported now, else None."""
+    if len(missing) <= already_told or now - last_told < gap:
+        return None
+    names = [n for n in missing.values() if n][:3]
+    n = len(missing)
+    return ("S4OM: {} object{} the other player placed {} custom content you don't have, so you can't see "
+            "{}{}. Install the same CC to see them.".format(
+                n, "" if n == 1 else "s", "is" if n == 1 else "are", "it" if n == 1 else "them",
+                " ({})".format(", ".join(names)) if names else ""))
+
+
+def _note_missing_cc(def_id, name):
+    if network is None:
+        return
+    if def_id not in _missing_cc:
+        _missing_cc[def_id] = str(name or "")[:80]
+        network._log("buy_sync: def {} ({}) is custom content this PC doesn't have - not made".format(
+            def_id, name or "no name sent"))
+    text = missing_cc_notice(_missing_cc, _missing_cc_told[1], time.time(), _missing_cc_told[0])
+    if text:
+        _missing_cc_told[0], _missing_cc_told[1] = time.time(), len(_missing_cc)
+        network._notify(text)
+
+
 def process_message(data):
     """object_pos / object_new / object_del / object_look from another player."""
     try:
@@ -939,6 +991,9 @@ def process_message(data):
             if twin is not None:
                 network._log("buy_sync: def {} from {} = our own {} (same interaction ran here)".format(
                     data.get("def_id"), rid, twin))
+                return
+            if not def_known(data["def_id"]):
+                _note_missing_cc(int(data["def_id"]), data.get("dn"))
                 return
             from objects.system import create_object
             want = pick_obj_id(rid, _id_taken)

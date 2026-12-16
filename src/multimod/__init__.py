@@ -71,6 +71,11 @@ except Exception as _e:
 
 # 引入多模块
 from multimod import network  # noqa: F401
+try:
+    from multimod import modlist as _modlist   # 12-16: mod lists compared between players (plugin API)
+    _modlist.install()
+except Exception as _e:
+    _log("modlist not started: {}".format(_e))
 from multimod import reload_service  # noqa: F401  # v9.19: 热重载 (S4MP 借鉴)
 from multimod import event_system  # noqa: F401  # v9.19: EventHook + tick (S4MP 借鉴)
 from multimod import core_hooks  # noqa: F401  # v9.19: on_tick hook (S4MP 借鉴)

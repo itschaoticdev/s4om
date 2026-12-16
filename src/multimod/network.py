@@ -821,6 +821,13 @@ def _process_incoming():
                 except Exception:
                     pass
                 _log("chat from {}: {}".format(data.get("from"), data.get("text")))
+            elif mtype == "plugin":
+                # 12-16: other mods' messages (plugin API, api.py) - signed frames like everything else
+                try:
+                    from multimod import api as _api
+                    _api.deliver(data, sender_pid)
+                except Exception as e:
+                    _log("plugin message error: {}".format(e))
             elif mtype == "ping":
                 # v9.14: 应用层 ping（研究: 游戏 RTT 测量——ping 回 pong 带时间戳）
                 try:
@@ -1430,6 +1437,11 @@ def _process_alarm_callback(_alarm_handle):
     _network_watchdog()  # v9.23: 网络线程看门狗
     _check_zone_change()  # v9.24: 主机游戏内旅行检测
     _desync_tick()
+    try:
+        from multimod import api as _api
+        _api.tick()                     # 12-16: plugin API events (join/leave/session) on the main thread
+    except Exception as e:
+        _log("api tick error: {}".format(e))
     return True  # 持续循环
 
 
@@ -1461,6 +1473,11 @@ def _on_tick_callback():
     _network_watchdog()  # v9.23
     _check_zone_change()  # v9.24
     _desync_tick()
+    try:
+        from multimod import api as _api
+        _api.tick()                     # 12-16: plugin API events on the main thread
+    except Exception as e:
+        _log("api tick error: {}".format(e))
 
 
 def _desync_tick():
