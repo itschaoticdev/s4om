@@ -124,6 +124,11 @@ def on_lot_loaded(zone_id):
     _loading.update(zone=0, since=0.0, told=0)
     network._log("world_flow: lot {} loaded (session={})".format(zone_id, _in_session()))
     try:
+        from multimod import capture
+        capture.census("lot {} loaded".format(zone_id))
+    except Exception as e:
+        network._log("capture census error: {}".format(e))
+    try:
         from multimod import buy_sync
         buy_sync.lot_up()           # this lot's objects = baseline, not purchases (ticket #4)
     except Exception as e:

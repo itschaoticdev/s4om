@@ -54,6 +54,11 @@ try:
     _live_log.start(_BUILD)
 except Exception as _e:
     _log("live log not started: {}".format(_e))
+try:
+    from multimod import capture as _capture   # 12-15: records a session only when S4OM support asked
+    _capture.start(_BUILD)
+except Exception as _e:
+    _log("capture not started: {}".format(_e))
 
 _log("=== S4OM mod loaded (SimSync v9.21 base) ===")
 _log("S4OM build: {}".format(_BUILD))

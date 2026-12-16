@@ -9,6 +9,7 @@
 
 import sims4.commands
 from multimod import userdir as _userdir   # real Sims 4 folder (ticket #4)
+from multimod import capture as _cap       # 12-15: capture on request (records only when support asked)
 import threading
 import socket
 import json
@@ -726,6 +727,8 @@ def _process_incoming():
             # v7.2: pickle 协议直接给 dict（不再是 JSON 字符串）
             data = msg if isinstance(msg, dict) else json.loads(msg)
             mtype = data.get("type")
+            if _cap.active:
+                _cap.on_msg("in", data, None, sender_pid)
             # v9.20: 消息对账日志（借鉴 S4MP RECV/DONE 成对模式——调试时能精确对账
             # 每条消息的到达与处理完成；默认关闭防刷屏）
             if TRACE_MESSAGES:
@@ -1548,6 +1551,10 @@ def _desync_tick():
     except Exception as e:
         _log("buy_sync data tick error: {}".format(e))
     try:
+        _cap.tick()                     # 12-15: lot object list every 10 min while a capture records
+    except Exception as e:
+        _log("capture tick error: {}".format(e))
+    try:
         from multimod import inventory_sync
         inventory_sync.main_tick()
     except Exception as e:
@@ -2101,6 +2108,8 @@ def _send_json(sock, payload, prio=1):
             key = _hmac_keys.get(_tgt_pid) if _tgt_pid is not None else None
         else:
             key = _hmac_keys.get(_my_player_id)
+        if _cap.active:
+            _cap.on_msg("out", payload, len(data), _tgt_pid if _is_host else 0)
         if key is None and _hold_until_keyed(sock, payload, prio):
             return True
         sig = _sign_frame(data, key)
