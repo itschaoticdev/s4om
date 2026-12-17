@@ -347,6 +347,19 @@ PENDING_NAME = "selfupdate.ts4script"
 PENDING_META = "selfupdate.json"
 
 
+def _replace_retry(src, dst, tries=4, wait=1.0):
+    """os.replace that waits out a file another process holds for a moment (12-17: WinError 32 on the fresh
+    .tmp, the app's own cache write or an antivirus scan in the same second). Other errors raise at once."""
+    for i in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as e:
+            if getattr(e, "winerror", None) not in (5, 32) or i == tries - 1:
+                raise
+            time.sleep(wait)
+
+
 def save_pending(latest, data, replaces, log, cache_dir=None):
     """Keep the verified file for the next start. Returns True when written."""
     if not replaces or not data:
@@ -357,12 +370,12 @@ def save_pending(latest, data, replaces, log, cache_dir=None):
         tmp = os.path.join(d, PENDING_NAME + ".tmp")
         with open(tmp, "wb") as f:
             f.write(data)
-        os.replace(tmp, os.path.join(d, PENDING_NAME))
+        _replace_retry(tmp, os.path.join(d, PENDING_NAME))
         meta = {"sha256": str((latest or {}).get("mod_sha256") or "").lower(),
                 "mod_version": (latest or {}).get("mod_version", ""), "replaces": str(replaces).lower()}
         with open(os.path.join(d, PENDING_META + ".tmp"), "w", encoding="utf-8") as f:
             json.dump(meta, f)
-        os.replace(os.path.join(d, PENDING_META + ".tmp"), os.path.join(d, PENDING_META))
+        _replace_retry(os.path.join(d, PENDING_META + ".tmp"), os.path.join(d, PENDING_META))
         return True
     except Exception as e:
         log("self-update: couldn't keep the update for the next start: {}".format(e))
