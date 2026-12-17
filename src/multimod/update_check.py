@@ -311,12 +311,12 @@ def seed_launcher_cache(latest, data, log, cache_dir=None):
         tmp = os.path.join(d, "S4OM.ts4script.download")
         with open(tmp, "wb") as f:
             f.write(data)
-        os.replace(tmp, os.path.join(d, "S4OM.ts4script"))
+        _replace_retry(tmp, os.path.join(d, "S4OM.ts4script"))
         with open(meta_p + ".tmp", "w", encoding="utf-8") as f:
             _json.dump({"sha256": str(latest.get("mod_sha256") or "").lower(), "launcher": app,
                         "mod_version": latest.get("mod_version", ""), "at": int(time.time()),
                         "by": "mod self-update"}, f)
-        os.replace(meta_p + ".tmp", meta_p)
+        _replace_retry(meta_p + ".tmp", meta_p)
         log("self-update: the S4OM app's mod cache now has {} too (app {})".format(latest.get("mod_version"), app))
         return True
     except Exception as e:
