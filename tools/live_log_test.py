@@ -208,6 +208,13 @@ try:
     check("LAN room code removed", L.redact("discovered room at 192.168.1.2: PC (2 players) code=Q8KT4L") ==
           "discovered room at 192.168.1.2: PC (2 players) code=<room>" and L.redact("exit code 0") == "exit code 0")
     check("redact pure", L.redact("C:/Users/bob/x ab-0123456789abcdef", ["ZZZZ"]) == "C:/Users/<user>/x <token>")
+    # 12-17: Mac and Linux home folders
+    check("redact mac home", L.redact("S4OM folder: /Users/jane doe/Documents/Electronic Arts/The Sims 4")
+          == "S4OM folder: /Users/<user>/Documents/Electronic Arts/The Sims 4")
+    check("redact mac in json", L.redact('{"exe": "/Users/bob/Library/x"}') == '{"exe": "/Users/<user>/Library/x"}')
+    check("redact linux home", L.redact("path=/home/alice/.steam/x") == "path=/home/<user>/.steam/x")
+    check("redact line start", L.redact("/Users/bob/x") == "/Users/<user>/x")
+    check("no redact mid-word", L.redact("api/Users/list") == "api/Users/list")
     check("role", L.role_of({"mode": "join"}) == "guest" and L.role_of({}) == "solo")
     rep = "<report><desyncdata>Exception (TypeError: x)&#13;&#10;Traceback:&#13;&#10;&#13;&#10;  File a.py&#13;&#10;  File " + "b" * 3000 + ".py</desyncdata></report>"
     ex = L.expand_report_lines(["<?xml?><root>", rep, "</root>"])
