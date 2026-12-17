@@ -247,4 +247,9 @@ t("resume: wrong range back -> None",
                          _R(206, {"Content-Range": "bytes 0-10239/10240"}, BODY)), chunk=512) is None)
 t("resume: no length + clean end -> body", uc.read_resumable(lambda off: _R(200, {}, b"abc"), chunk=2) == b"abc")
 t("resume: open fails every time -> None", uc.read_resumable(lambda off: 1 / 0) is None)
+# 12-17: the app is Windows-only - Mac/Linux players are pointed at the mod file
+t("notice: windows no app -> install the app", "Install the S4OM app" in uc.message({"mod_version": "9"}, False, "win32"))
+t("notice: mac -> download the mod file", "s4om.gg/download/S4OM.ts4script" in uc.message({"mod_version": "9"}, False, "darwin")
+  and "S4OM app" not in uc.message({"mod_version": "9"}, False, "darwin"))
+t("notice: launcher keeps its text", "Start the game from the S4OM app" in uc.message({"mod_version": "9"}, True, "darwin"))
 print("%d/%d passed" % (ok, ok))

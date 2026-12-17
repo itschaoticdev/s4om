@@ -57,8 +57,12 @@ def is_current(mine, *infos):
     return any(k.startswith(mine) for k in known)
 
 
-def message(info, launcher=False):
+def message(info, launcher=False, platform=None):
     v = (info or {}).get("mod_version") or "a newer version"
+    # 12-17: the S4OM app is Windows-only - a Mac player stuck on an old build was told to install it.
+    if not launcher and (platform or sys.platform) != "win32":
+        return ("S4OM: your copy of the mod is out of date (latest is {}). Download s4om.gg/download/S4OM.ts4script "
+                "and put it in your Mods folder in place of the old S4OM.ts4script.".format(v))
     if launcher:
         return ("S4OM: your copy of the mod is out of date (latest is {}). Start the game from the S4OM app - "
                 "it updates the mod before the game starts.".format(v))
