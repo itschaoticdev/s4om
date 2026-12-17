@@ -46,3 +46,17 @@ t("local only: any class from carry.put_down_interactions", isync.is_local_only(
 for n in ("pickUp_Toddler", "carry_PickUp_Sim", "sim_Chat"):
     t("still synced: " + n, not isync.is_local_only(T(n)))
 print("%d/%d passed" % (ok, ok))
+# 12-17 (guest 936c61b3): a sit pushed onto a Sim with no posture made the game throw in
+# should_replace_posture_source_interaction; posture actions wait, others don't
+Sit = type("seating_Sit", (), {"provided_posture_type": object()})
+Chat = type("sim_Chat", (), {"provided_posture_type": None})
+no_posture, standing = types.SimpleNamespace(posture=None), types.SimpleNamespace(posture=object())
+t("sit waits while the Sim has no posture", isync.posture_not_ready(no_posture, Sit))
+t("sit goes once the Sim has one", not isync.posture_not_ready(standing, Sit))
+t("chat never waits for a posture", not isync.posture_not_ready(no_posture, Chat))
+t("affordance without the attribute: no wait", not isync.posture_not_ready(no_posture, T("old_tuning")))
+class Boom:
+    @property
+    def posture(self): raise RuntimeError("mid-reset")
+t("a Sim that raises on .posture: no wait, no error", not isync.posture_not_ready(Boom(), Sit))
+print("%d/%d passed" % (ok, ok))

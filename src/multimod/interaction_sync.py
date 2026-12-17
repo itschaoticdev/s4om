@@ -581,6 +581,19 @@ def needs_object_target(aff):
     return any(k in name for k in ("puddle", "mop_"))
 
 
+def posture_not_ready(sim, aff):
+    """Pure (tested). 12-17 (guest 936c61b3, GTX 1050): a synced seating_Sit was pushed while the Sim had no posture
+    (sim.posture None: just spawned, or mid-reset) and the game threw super_interaction.py
+    should_replace_posture_source_interaction "'NoneType' object has no attribute 'posture_type'". An action that
+    gives the Sim a posture (sit, lie down, sleep...) waits for one; anything else goes as before."""
+    try:
+        if getattr(aff, "provided_posture_type", None) is None:
+            return False
+        return getattr(sim, "posture", None) is None
+    except Exception:
+        return False
+
+
 _no_target_told = {}   # affordance name -> last time "target not found here" was logged
 
 
@@ -738,6 +751,14 @@ def process_message(data):
                 return
             network._log("interaction_sync: stereo {} put on the sender's station ({} state(s)) before {}".format(
                 getattr(target, "id", target), changed, getattr(aff, "__name__", aff)))
+        if posture_not_ready(sim, aff):
+            tries = int(data.get("_tries", 0)) + 1
+            if tries <= RETRIES:
+                _retry.append((time.time() + RETRY_AFTER, dict(data, _tries=tries)))
+            network._log("interaction_sync: {} on sim {} waits - the Sim has no posture yet ({})".format(
+                getattr(aff, "__name__", aff), sim_id, "try again in {:.0f} s".format(RETRY_AFTER)
+                if tries <= RETRIES else "dropped after {} tries".format(RETRIES)))
+            return
         res = sim.push_super_affordance(aff, target, ctx)
         if state_refusal(res) and data.get("tstates") and target is not None and not getattr(target, "is_sim", False):
             # 12-12: the other PC's plate / toilet / book was in another state than the sender's (eat refused
