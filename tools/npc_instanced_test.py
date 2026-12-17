@@ -21,3 +21,23 @@ t("visible Sim is instanced", ns.instanced(SI(True, False)))
 t("hidden Sim (rabbit hole / abduction) is instanced", ns.instanced(SI(False, True)))
 t("absent Sim is not", not ns.instanced(SI(False, False)))
 print("%d/%d passed" % (ok, ok))
+# 12-17 (USER111): another mod wrapped SimSpawner.spawn_sim over ours with a plain function; install() then
+# failed every 3 s ("'function' object has no attribute '__func__'"). Ours stays; one log line, no retry error.
+logs = []
+sys.modules["multimod.network"]._log = logs.append
+class SimSpawner:
+    @classmethod
+    def spawn_sim(cls, sim_info, **kw): return "spawned"
+simsmod = types.ModuleType("sims"); sp = types.ModuleType("sims.sim_spawner"); sp.SimSpawner = SimSpawner
+sys.modules["sims"] = simsmod; sys.modules["sims.sim_spawner"] = sp
+t("guard installs", ns.install() and logs[-1] == "npc_sync: spawn guard installed")
+ours = SimSpawner.spawn_sim
+def other_mods_wrapper(sim_info, **kw): return ours(sim_info, **kw)
+SimSpawner.spawn_sim = other_mods_wrapper
+n = len(logs)
+t("wrapped over by another mod: still counts as installed", ns.install() and ns.install() and ns.install())
+t("... said once, no failure lines", len(logs) == n + 1 and "ours still runs" in logs[-1] and not any("failed" in l for l in logs))
+ns._guard.update(installed=False, told=False)
+t("another mod's plain function before ours: not installed, said once", not ns.install() and not ns.install()
+  and sum("not installed" in l for l in logs) == 1)
+print("%d/%d passed" % (ok, ok))

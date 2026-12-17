@@ -154,6 +154,9 @@ def should_block(is_host, in_session, from_load, selectable, in_household, allow
     return (not is_host) and in_session and not from_load and not selectable and not in_household and not allowed
 
 
+_guard = {"installed": False, "told": False}
+
+
 def install():
     """Wrap SimSpawner.spawn_sim (sims/sim_spawner.py). The game has its own switch that refuses
     non-selectable spawns (disable_spawning_non_selectable_sims), so callers handle False."""
@@ -161,7 +164,22 @@ def install():
         from sims.sim_spawner import SimSpawner
         if getattr(SimSpawner.spawn_sim, "_s4om", False):
             return True
-        orig = SimSpawner.spawn_sim.__func__
+        if _guard["installed"]:
+            # 12-17 (USER111): another mod wrapped spawn_sim over ours 25 s later with a plain function. Ours is
+            # still inside its wrapper; re-wrapping failed every 3 s ("'function' object has no attribute
+            # '__func__'", 300+ log lines). Leave it.
+            if not _guard["told"]:
+                _guard["told"] = True
+                network._log("npc_sync: another mod wrapped the Sim spawner over ours ({}); ours still runs "
+                             "inside it".format(getattr(SimSpawner.spawn_sim, "__module__", "?")))
+            return True
+        orig = getattr(SimSpawner.spawn_sim, "__func__", None)
+        if orig is None:
+            if not _guard["told"]:
+                _guard["told"] = True
+                network._log("npc_sync: spawn guard not installed - another mod ({}) replaced the Sim spawner with "
+                             "a plain function".format(getattr(SimSpawner.spawn_sim, "__module__", "?")))
+            return False
 
         def spawn_sim(cls, sim_info, *args, **kwargs):
             global _blocked
@@ -182,6 +200,7 @@ def install():
             return orig(cls, sim_info, *args, **kwargs)
         spawn_sim._s4om = True
         SimSpawner.spawn_sim = classmethod(spawn_sim)
+        _guard["installed"] = True
         network._log("npc_sync: spawn guard installed")
         return True
     except Exception as e:
