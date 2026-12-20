@@ -12,6 +12,11 @@
     spawns arrive through buy_sync into the same slot.
   - After travel, each player gets their own Sim selected again (the game picks the
     household's first Sim on arrival). server/client.Client.set_active_sim_by_id.
+  - 12-20: a Sim on this lot whose household is played here can have no client (SimInfo.client looks
+    the client up by the Sim's zone_id, which a synced Sim may not have caught up with during the
+    joiner's lot load). The game then calls client.notify_active_sim_changed / client.selectable_sims
+    on None (sim.py _startup_sim_gen, interactions/rabbit_hole.py on_run: the other player's Sim back
+    in the work rabbit hole). In a session, that Sim gets its household's client instead.
 """
 import time
 
@@ -100,8 +105,59 @@ def install_world_life():
     return True
 
 
+_client_fallbacks = [0]
+
+
+def pick_client(orig_client, in_session_now, on_lot, household_client):
+    """Pure (tested): the client SimInfo.client returns. Only fills in a missing one, only in a session,
+    only for a Sim that is on this lot and whose household has a client on this PC."""
+    if orig_client is not None or not in_session_now or not on_lot:
+        return orig_client
+    return household_client
+
+
+def install_client_fallback():
+    from sims.sim_info import SimInfo
+    if getattr(SimInfo, "_s4om_client_fallback", False):
+        return True
+    import services
+    from objects import ALL_HIDDEN_REASONS
+    orig_client = SimInfo.__dict__.get("client")
+    if not isinstance(orig_client, property):
+        network._log("session tweaks: SimInfo.client is not a property here; client fallback not installed")
+        return False
+
+    def _client(self):
+        c = orig_client.fget(self)
+        if c is not None:
+            return c
+        try:
+            insess = network._is_host and bool(network._clients) or joiner_in_session()
+            if not insess:
+                return None
+            on_lot = self.get_sim_instance(allow_hidden_flags=ALL_HIDDEN_REASONS) is not None
+            hc = services.client_manager().get_client_by_household_id(self.household_id) if on_lot else None
+            c = pick_client(None, insess, on_lot, hc)
+            if c is not None:
+                _client_fallbacks[0] += 1
+                if _client_fallbacks[0] <= 3:
+                    network._log("session tweaks: sim {} on this lot had no client (zone not caught up); "
+                                 "its household's client used (#{})".format(self.sim_id, _client_fallbacks[0]))
+            return c
+        except Exception:
+            return None
+    SimInfo.client = property(_client)
+    SimInfo._s4om_client_fallback = True
+    network._log("session tweaks: client fallback installed")
+    return True
+
+
 def install():
     global _installed
+    try:
+        install_client_fallback()
+    except Exception as e:
+        network._log("session tweaks: client fallback failed: {}".format(e))
     try:
         install_world_life()
     except Exception as e:
