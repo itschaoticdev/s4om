@@ -154,7 +154,8 @@ ZONE_STREAM_TYPES = frozenset(("sim_pos", "sim_state", "mood", "activity", "inte
                                "money_sync", "stats_sync", "state_check"))
 ZONE_EVENT_TYPES = frozenset(("object_state", "sim_look", "inventory", "relationship", "world_state",
                               "event_start", "event_end", "object_pos", "object_new", "object_del", "object_look", "npc_data",
-                              "build_op", "lot_dust", "lot_traits", "club_state", "cmd_mirror", "family_inv", "obj_inv", "obj_inv_up", "fire_new", "fire_out", "fire_list", "fire_req"))
+                              "build_op", "lot_dust", "lot_traits", "club_state", "cmd_mirror", "family_inv", "obj_inv", "obj_inv_up", "fire_new", "fire_out", "fire_list", "fire_req",
+                              "lot_deco", "lot_deco_state"))
 MAX_LOT_HELD = 3000
 _lot_held = []             # (msg, sender_pid) waiting for the lot
 _lot_held_stats = [0, 0]   # held, skipped - this loading
@@ -180,6 +181,7 @@ HOST_ONLY_TYPES = frozenset([
     "resync_start", "resync_ready", "resync_failed", "sim_owners", "world_state",
     "host_left", "host_back", "start_hold", "control_rules", "world_move", "byos_import", "object_state", "npc_data",
     "lot_live", "lot_rebase", "lot_live_refused", "club_state", "cheat_rules", "cheat_answer", "obj_inv", "fire_new", "fire_out", "fire_list",
+    "lot_deco_state",
 ])
 
 # fork: state a joiner sends about their own Sim/lot. The host applies it AND forwards it to
@@ -188,6 +190,7 @@ PEER_RELAY_TYPES = frozenset([
     "sim_pos", "mood", "interaction", "inventory", "relationship", "object_pos",
     "stats_sync", "money_sync", "object_new", "object_del", "object_look", "sim_state", "event_start", "event_end", "sim_look", "object_state", "activity",
     "build_lock", "player_left_lot", "build_op", "build_op_fail", "lot_dust", "lot_traits", "cmd_mirror", "sim_born", "sim_died", "family_inv",
+    "lot_deco",
 ])
 
 # v9.12: 协议版本协商（研究: MCP handshake / QUIC RFC 9368 兼容协商）
@@ -1051,6 +1054,13 @@ def _process_incoming():
                     family_inv.on_msg(data, sender_pid)
                 except Exception as e:
                     _log("family_inv err: {}".format(e))
+            elif mtype in ("lot_deco", "lot_deco_state"):
+                # 12-22: holiday / everyday lot decorations (lot_deco_sync.py)
+                try:
+                    from multimod import lot_deco_sync
+                    (lot_deco_sync.on_msg if mtype == "lot_deco" else lot_deco_sync.on_state)(data, sender_pid)
+                except Exception as e:
+                    _log("lot_deco err: {}".format(e))
             elif mtype in ("sim_born", "born_fail", "sim_died"):
                 # 12-11: live births / adoptions / deaths - from the Sim's own player (birth_sync.py)
                 try:
@@ -1551,6 +1561,11 @@ def _desync_tick():
         family_inv.tick()
     except Exception as e:
         _log("family_inv tick error: {}".format(e))
+    try:
+        from multimod import lot_deco_sync
+        lot_deco_sync.tick()
+    except Exception as e:
+        _log("lot_deco tick error: {}".format(e))
     try:
         from multimod import fire_sync
         fire_sync.tick()

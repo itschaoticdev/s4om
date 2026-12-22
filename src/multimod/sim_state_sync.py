@@ -20,6 +20,11 @@ import time
 from multimod import network
 
 SYNC_TRAIT_TYPES = (0, 1, 6, 21, 22, 23, 29, 36)   # PERSONALITY GAMEPLAY ASPIRATION LIFESTYLE LIKE DISLIKE FEAR CHILD_REWARD
+# 12-22 (S4MP 2026.13.0 "trait syncing" + "phone cover colour"): WALKSTYLE 2, SIM_PHONE 9 (phone case colour),
+# UNIVERSITY_DEGREE 18, FOOD_RESTRICTION 24, TEMPERAMENT 26 (horses), HIGH_SCHOOL 30,
+# GAMEPLAY_OBJECT_PREFERENCE 31, HORSE_ACCOLADE 34, MASTERY_PERK 35. Left out: HIDDEN, GHOST, PHASE, INFECTION,
+# CURSE, ROBOT*, PACK_* (their own systems set them on each PC).
+SYNC_TRAIT_TYPES = SYNC_TRAIT_TYPES + (2, 9, 18, 24, 26, 30, 31, 34, 35)
 # statistics worth sharing, matched on the tuning name: Social Bunny followers, occult ranks and
 # power/perk/talent points (vampire, spellcaster, werewolf...), fame and reputation
 STAT_KEYWORDS = ("skill", "follower", "rank", "perk", "point", "power", "fame", "reputation", "talent",

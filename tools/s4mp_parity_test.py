@@ -295,6 +295,15 @@ def dig_tests():
           and all(cm.SPECS[k][2].get("save") for k in ("persistence.override_save_slot", "persistence.save_to_new_slot",
                                                        "persistence.save_game_with_autosave")))
     check("save: request goes to the host only (not relayed)", "save_req" not in nw.PEER_RELAY_TYPES)
+    # 12-22 university (S4MP 2026.13.0)
+    sp = cm.SPECS["university.enroll"][2]
+    args = ["M", "U", "11", "3", "0", "100", "0", "False", "555"]
+    check("university: housing on another lot -> home lot", cm.stay_home_args(args, sp["stay_home"], 777) == (args[:8] + ["777"], True))
+    check("university: already home / 0 / no arg unchanged", cm.stay_home_args(args[:8] + ["777"], 8, 777)[1] is False
+          and cm.stay_home_args(args[:8] + ["0"], 8, 777)[1] is False and cm.stay_home_args(args[:8], 8, 777)[1] is False
+          and cm.stay_home_args(args, 8, 0)[1] is False)
+    check("university: cancel + withdraw mirrored for the Sim", all(cm.SPECS[k][2].get("sim") == [0] for k in
+          ("university.cancel_enrollment_dialog", "university.withdraw")))
     check("stairs: only the missing-stair-data error is skipped",
           bo.stair_error_skippable(RuntimeError("Unable to acquire stair data for objID 5"))
           and not bo.stair_error_skippable(RuntimeError("other")) and not bo.stair_error_skippable(ValueError(bo.STAIR_ERR)))

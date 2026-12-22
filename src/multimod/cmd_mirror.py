@@ -79,7 +79,14 @@ SPECS = {
                                                      "social_media_mark_messages_seen", {}),
     "social_media.social_media_mark_posts_seen": ("social_media.social_media_commands", "social_media_mark_posts_seen", {}),
     "social_media.social_media_remove_friend": ("social_media.social_media_commands", "social_media_remove_friend", {}),
-    "university.enroll": ("sims.university.university_commands", "enroll", {"sim": [2]}),
+    # 12-22 (S4MP 2026.13.0 parity): university housing on another lot would split the Sim out of the shared
+    # household -> in a session they enrol living at home ("stay_home": position of destination_zone_id).
+    # Cancelling the enrolment panel / withdrawing reach every PC (a cancel on one PC left the others' degree
+    # tracker waiting, so the Sim couldn't enrol again).
+    "university.enroll": ("sims.university.university_commands", "enroll", {"sim": [2], "stay_home": 8}),
+    "university.cancel_enrollment_dialog": ("sims.university.university_commands", "cancel_enrollment_dialog",
+                                            {"sim": [0]}),
+    "university.withdraw": ("sims.university.university_commands", "withdraw", {"sim": [0]}),
     "fame.set_allow_fame": ("fame.fame_commands", "set_allow_fame", {"sim": [1]}),
     "whims.toggle_lock": ("server_commands.whim_commands", "toggle_lock", {"sim": [1]}),
     "bills.sell_excess_utility": ("sims.bills_commands", "sell_excess_utility", {"active_sim": True}),
@@ -143,6 +150,32 @@ def fill_args(raw, spec, defaults, my_sim, my_dynasty, extra=None):
         elif out[p] in EMPTY:
             out[p] = val
     return out
+
+
+def stay_home_args(args, pos, home_zone):
+    """Pure (tested). enroll's destination_zone_id at args[pos]: another lot -> the Sim's home lot (enrol
+    living at home). -> (args, True when changed). Missing / empty / 0 / already home = unchanged."""
+    if pos is None or pos >= len(args) or not home_zone:
+        return list(args), False
+    try:
+        dest = int(args[pos])
+    except (TypeError, ValueError):
+        return list(args), False
+    if dest in (0, int(home_zone)):
+        return list(args), False
+    out = list(args)
+    out[pos] = str(int(home_zone))
+    return out, True
+
+
+def _home_zone(sim_id):
+    try:
+        import services
+        si = services.sim_info_manager().get(int(sim_id)) if sim_id else None
+        hh = si.household if si is not None else services.active_household()
+        return int(hh.home_zone_id) if hh is not None else 0
+    except Exception:
+        return 0
 
 
 def pad_value(d):
@@ -374,6 +407,13 @@ def _make_handler(name, func, spec):
         sim = _my_sim()
         args = fill_args(raw, spec, defaults, sim, _my_dynasty(sim) if spec.get("dyn") else 0,
                          {"zone": _zone() if spec.get("zone") else 0, "now": _now() if spec.get("now") else 0})
+        if spec.get("stay_home") is not None:
+            sid = args[spec["sim"][0]] if spec.get("sim") and len(args) > spec["sim"][0] else sim
+            args, moved = stay_home_args(args, spec["stay_home"], _home_zone(sid))
+            if moved:
+                network._notify("S4OM: in multiplayer your Sim enrols living at home - university housing on "
+                                "another lot would take them out of the shared household.")
+                network._log("cmd_mirror: {} housing on another lot -> living at home".format(name))
         tgz = tg_zones(args, spec.get("tg", ()), set(_node_ids()), _travel_groups()) if spec.get("tg") else {}
         kind = CREATE.get(spec.get("create"))
         before = kind[2]() if kind else None

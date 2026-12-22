@@ -109,6 +109,7 @@ from multimod import birth_sync  # noqa: F401  # 12-11: live births (no full re-
 from multimod import fire_sync  # noqa: F401  # 12-11: the same fire on every PC (host decides)
 from multimod import obj_inv_sync  # noqa: F401  # 12-11: fridge / bookcase / toy box contents
 from multimod import family_inv  # noqa: F401  # 12-11: family (household) inventory the same on every PC
+from multimod import lot_deco_sync  # noqa: F401  # 12-22: holiday / everyday lot decorations on every PC
 from multimod import cheat_guard  # noqa: F401  # 12-11: host setting for joiners' cheats (allow / ask / off)
 from multimod import byos  # noqa: F401  # players bring a Sim from their Library into the host world, mp_byos_*
 
