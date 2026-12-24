@@ -629,8 +629,8 @@ def refusal_tests():
     bad = ER(TR(False, "Object failed state check:\n  plate.Consumable != Consumable_Empty"))
     n1 = isy.refusal_note(aff, bad, seen)
     check("refusal: the game's reason is logged, one line", n1 == " (Object failed state check: plate.Consumable != Consumable_Empty)")
-    check("refusal: only the first 3 times per interaction", isy.refusal_note(aff, bad, seen) and isy.refusal_note(aff, bad, seen)
-          and isy.refusal_note(aff, bad, seen) == "")
+    check("refusal: every one has its reason, short from the 4th on", isy.refusal_note(aff, bad, seen) == n1
+          and isy.refusal_note(aff, bad, seen) == n1 and 10 < len(isy.refusal_note(aff, bad, seen)) <= 63)
     check("refusal: test passed, run refused -> the run's reason",
           isy.refusal_note(type("x", (), {}), ER(TR(True, "ok"), TR(False, "Interaction finished during append")), {})
           == " (Interaction finished during append)")

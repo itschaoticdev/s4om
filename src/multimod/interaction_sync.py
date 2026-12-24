@@ -109,6 +109,7 @@ def _interaction_key(si):
 
 _crafts_sent = set()       # crafting processes already announced (id)
 _auto_of = {}              # interaction key -> chosen by autonomy (True/False/None), sent along
+_carry_of = {}             # interaction key -> (object id, definition id) of what the Sim has in its hands for it
 _cont_of = {}              # interaction key -> the game's own next step of another action (sent along)
 _dup_logged = [0]
 _dbg_seen = set()
@@ -170,6 +171,9 @@ def collect_running_interactions(sim):
                 if len(_cont_of) > 2000:
                     _cont_of.clear()
                 _cont_of[key] = is_continuation(si)
+                if len(_carry_of) > 2000:
+                    _carry_of.clear()
+                _carry_of[key] = carried_object(si)
                 # 只同步非临时/非打断类交互（防止把"被推"的交互回环）
                 result.append((key, sim_id))
             except Exception:
@@ -276,6 +280,9 @@ def _broadcast_interaction(sim_id, key):
                "target_def": _target_defs.get(target_id, 0), "ts": time.time(), "auto": _auto_of.get(key)}
         if _cont_of.get(key):
             msg["cont"] = True
+        carry = _carry_of.get(key)
+        if carry:
+            msg["carry"], msg["carry_def"] = carry
         ts = _target_states(target_id)
         if ts:
             msg["tstates"] = ts
@@ -517,23 +524,136 @@ def is_local_only(aff):
 _refusals = {}
 
 
-def refusal_note(aff, res, seen=None, limit=3):
-    """Pure-ish (tested). 12-12: the game refuses most mirrored eat / read / throw-away / collect-dish /
-    flush (421 of 430 generic_consume_food) and the log only said False. Box: the other PC's plate or
-    toilet is in another state ("Consumable != Consumable_Empty", "Flushed == Flushed_Unflushed").
-    The game's reason, the first few times per interaction, so the next live logs show what to fix."""
+def refusal_reason(res):
+    """Pure (tested): the game's own words for a refused push, on one line ("" = it wasn't refused)."""
     if res is None or bool(res):
+        return ""
+    tr = getattr(res, "test_result", None)
+    ex = getattr(res, "execute_result", None)
+    why = str(tr) if tr is not None and not tr else str(ex if ex is not None else res)
+    return " ".join(why.split())
+
+
+def refusal_note(aff, res, seen=None, limit=3):
+    """Pure-ish (tested). The reason of every refusal goes in the log: in full the first few times per interaction,
+    then short. Until 12-24 only the first 3 had one, and 7 in 10 refusals in the live logs said just False."""
+    why = refusal_reason(res)
+    if not why:
         return ""
     seen = _refusals if seen is None else seen
     name = str(getattr(aff, "__name__", aff))
     n = seen.get(name, 0) + 1
     seen[name] = n
-    if n > limit:
-        return ""
-    tr = getattr(res, "test_result", None)
-    ex = getattr(res, "execute_result", None)
-    why = str(tr) if tr is not None and not tr else str(ex if ex is not None else res)
-    return " ({})".format(" ".join(why.split())[:160])
+    return " ({})".format(why[:160 if n <= limit else 60])
+
+
+# The Sim itself is different on this PC (its buffs, mood and traits are only partly synced). The owner's game
+# already ran these tests on the real Sim and let it happen, so the copy may do it too.
+_SIM_DIFFERS = ("any buff in whitelist", "has buff in blacklist", "failed mood check", "in black list")
+# Nothing that changes in the next seconds: asking again never helped (live logs 12-17..12-24: retries worked 7 % of
+# the time, and never for these).
+_HOPELESS = _SIM_DIFFERS + ("no valid choices", "target_sims list is empty", "does not have gig", "no situation",
+                            "utility that is shut off", "failed to meet whitelist")
+
+
+def sim_differs(res):
+    """Pure (tested): refused only for what the Sim is like on this PC."""
+    why = refusal_reason(res).lower()
+    return any(k in why for k in _SIM_DIFFERS)
+
+
+def out_already(res):
+    """Pure (tested): 'read' and the like start from the bag; the book is already out here, as it now is there."""
+    return "not valid from the world" in refusal_reason(res).lower()
+
+
+def worth_retry(res):
+    """Pure (tested): the refusal can be gone in a few seconds (a plate not in hand yet, someone else holds it)."""
+    why = refusal_reason(res).lower()
+    return not any(k in why for k in _HOPELESS)
+
+
+def carried_object(si):
+    """Pure (tested): (id, definition id) of the object an action is about but isn't aimed at - the plate on its way
+    to the sink or the bin. None when there is none, or it is the target or a Sim."""
+    try:
+        obj = getattr(si, "carry_target", None)
+        if obj is None or getattr(obj, "is_sim", False) or obj is getattr(si, "target", None):
+            return None
+        return int(obj.id), int(obj.definition.id)
+    except Exception:
+        return None
+
+
+def _held_by_other(obj, sim):
+    parent = getattr(obj, "parent", None)
+    return parent is not None and bool(getattr(parent, "is_sim", False)) and parent is not sim
+
+
+def _new_context(sim, carry=None):
+    from interactions.context import InteractionContext, QueueInsertStrategy
+    from interactions.priority import Priority
+    # fork 2026-10-26: used a PRIORITY_MEDIUM constant on InteractionContext, which doesn't exist in this
+    # game - every received action raised, so no synced action (sit, cook, chat...) EVER
+    # played on another player's screen. Priority lives in interactions.priority.
+    kw = {"carry_target": carry} if carry is not None else {}
+    return InteractionContext(sim, InteractionContext.SOURCE_SCRIPT, Priority.High,
+                              insert_strategy=QueueInsertStrategy.NEXT, **kw)
+
+
+def push(sim, aff, target, carry=None, mode=None):
+    """Queue the action on this Sim. carry: what it has in its hands for it. The game's test of an action that doesn't
+    exist yet reads that object from its parameters, not from the context, so it goes in both.
+    mode "starting": tested the way the game tests an action that has begun. mode "owner_ok": not tested - the
+    owner's game did. The game tests again when the action's turn comes, so both answers stay with the action."""
+    ctx = _new_context(sim, carry)
+    if carry is None and mode is None:
+        return sim.push_super_affordance(aff, target, ctx)
+    from interactions.aop import AffordanceObjectPair
+    aop = AffordanceObjectPair(aff, target, aff, None)
+    params = {"carry_target": carry} if carry is not None else {}
+    if mode is None:
+        return aop.test_and_execute(ctx, **params)
+    from event_testing.results import EnqueueResult, TestResult
+    if mode == "starting":
+        params["interaction_starting"] = True
+        tested = aop.test(ctx, **params)
+        if not tested:
+            return EnqueueResult(tested, None)
+    made = aop.interaction_factory(ctx)
+    inter = getattr(made, "interaction", None)
+    if not made or inter is None:
+        return EnqueueResult(TestResult.TRUE, made)
+    if mode == "starting":
+        real = inter.test
+
+        def test_started(*a, **k):
+            k["interaction_starting"] = True
+            return real(*a, **k)
+        inter.test = test_started
+    else:
+        inter.test = lambda *a, **k: TestResult.TRUE
+    return EnqueueResult(TestResult.TRUE, AffordanceObjectPair.execute_interaction(inter))
+
+
+def unflush(aff, target):
+    """The flush itself arrives with the toilet already flushing here (its state came first), and then the Sim never
+    walks up to it. Put it back to 'not flushed' for the Sim to flush. -> True if it changed."""
+    if str(getattr(aff, "__name__", "") or "").lower() != "toilet-flush" or target is None:
+        return False
+    try:
+        for state in list(target.state_component.keys()):
+            if str(getattr(state, "__name__", "")).lower() != "flushed":
+                continue
+            for value in state.values:
+                if str(getattr(value, "__name__", "")).lower() == "flushed_unflushed":
+                    if target.get_state(state) is value:
+                        return False
+                    target.set_state(state, value, from_sync=True)
+                    return True
+    except Exception as e:
+        network._log("interaction_sync: toilet {} not reset: {!r}".format(getattr(target, "id", target), e))
+    return False
 
 
 def is_continuation(si):
@@ -717,13 +837,6 @@ def process_message(data):
                 return
         except Exception:
             pass
-        from interactions.context import InteractionContext, QueueInsertStrategy
-        from interactions.priority import Priority
-        # fork 2026-10-26: used a PRIORITY_MEDIUM constant on InteractionContext, which doesn't exist in this
-        # game - every received action raised, so no synced action (sit, cook, chat...) EVER
-        # played on another player's screen. Priority lives in interactions.priority.
-        ctx = InteractionContext(sim, InteractionContext.SOURCE_SCRIPT, Priority.High,
-                                 insert_strategy=QueueInsertStrategy.NEXT)
         if already_doing(sim, aff, target):
             _applied_ts[sim_id] = time.time()
             _dup_logged[0] += 1
@@ -759,7 +872,14 @@ def process_message(data):
                 getattr(aff, "__name__", aff), sim_id, "try again in {:.0f} s".format(RETRY_AFTER)
                 if tries <= RETRIES else "dropped after {} tries".format(RETRIES)))
             return
-        res = sim.push_super_affordance(aff, target, ctx)
+        carry = None
+        if data.get("carry"):
+            carry = services.object_manager().get(int(data["carry"])) or _find_copy(
+                sim, int(data["carry"]), int(data.get("carry_def") or 0))
+            if carry is not None and (carry is target or getattr(carry, "is_sim", False) or _held_by_other(carry, sim)):
+                carry = None
+        how = ""
+        res = push(sim, aff, target, carry)
         if state_refusal(res) and data.get("tstates") and target is not None and not getattr(target, "is_sim", False):
             # 12-12: the other PC's plate / toilet / book was in another state than the sender's (eat refused
             # 421 of 430 times: "Consumable != Consumable_Empty"). Their states as the action began, then again.
@@ -770,20 +890,28 @@ def process_message(data):
                 changed = 0
                 network._log("interaction_sync: matching {}'s states failed: {}".format(target, e))
             if changed:
-                ctx = InteractionContext(sim, InteractionContext.SOURCE_SCRIPT, Priority.High,
-                                         insert_strategy=QueueInsertStrategy.NEXT)
-                res = sim.push_super_affordance(aff, target, ctx)
+                res = push(sim, aff, target, carry)
                 network._log("interaction_sync: {} state(s) of {} set like the sender's, {} again -> {}".format(
                     changed, getattr(target, "id", target), getattr(aff, "__name__", aff), bool(res)))
+        if state_refusal(res) and unflush(aff, target):
+            res, how = push(sim, aff, target, carry), " [toilet reset first]"
+        elif out_already(res):
+            res, how = push(sim, aff, target, carry, "starting"), " [already out here]"
+        elif sim_differs(res):
+            why = refusal_reason(res)[:60]
+            res, how = push(sim, aff, target, carry, "owner_ok"), " [their game allowed it; here: {}]".format(why)
         _applied_ts[sim_id] = time.time()  # 回环抑制
-        if not res:
+        if res is None or bool(res) or not worth_retry(res):
+            pass
+        else:
             # fork 2026-10-26: refused right now (still picking the plate up, still walking...)
             # -> try again in a few seconds, up to 3 times (eat after the plate is in hand)
             tries = int(data.get("_tries", 0)) + 1
             if tries <= RETRIES:
                 _retry.append((time.time() + RETRY_AFTER, dict(data, _tries=tries)))
-        network._log("interaction_sync: applied {} on sim {} -> {}{}".format(
-            aff, sim_id, bool(res) if res is not None else res, refusal_note(aff, res)))
+        network._log("interaction_sync: applied {} on sim {} -> {}{}{}{}".format(
+            aff, sim_id, bool(res) if res is not None else res, refusal_note(aff, res), how,
+            " [carrying]" if carry is not None else ""))
     except Exception as e:
         if network is not None:
             try:

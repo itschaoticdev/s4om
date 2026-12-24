@@ -88,7 +88,7 @@ network._is_host = True
 print("-- 4. action at a Sim not on this lot is skipped")
 src = open(os.path.join(t.SRC, "multimod", "interaction_sync.py"), encoding="utf-8").read()
 check("skip-with-log path present before the push", "skipped - target Sim" in src
-      and src.index("skipped - target Sim") < src.index("push_super_affordance(aff, target, ctx)"))
+      and src.index("skipped - target Sim") < src.index("res = push(sim, aff, target, carry)"))
 
 print("-- launcher: game found from mp_selfcheck.json")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "launcher"))
