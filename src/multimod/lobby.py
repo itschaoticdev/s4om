@@ -62,7 +62,11 @@ ROOM_CODE = ""
 ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 去易混淆字符
 HEARTBEAT_INTERVAL = 5.0    # 客户端心跳间隔（秒）
 HEARTBEAT_TIMEOUT = 15.0    # 超过该时间未收到心跳 → 标记离线
+# 12-24: a joiner's first heartbeat only comes once its game is in; until then it is loading, not gone
+# (a host was told "zippy disconnected" 19 s after zippy joined). A real drop closes the socket anyway.
+FIRST_HEARTBEAT_TIMEOUT = 900.0
 _last_heartbeat_ts = 0
+_heartbeat_thread = None
 
 # 房间可见性（十轮研究: 公开/好友/私密 - flackr/lobby 模式）
 ROOM_VISIBILITY = "public"   # public | private（好友模式简化合并到 private 用 IP 限制）
@@ -466,6 +470,7 @@ def on_heartbeat(player_id):
     """收到客户端心跳 → 更新 last_seen + 恢复 online"""
     if player_id in _members:
         _members[player_id]["last_seen"] = time.time()
+        _members[player_id]["heartbeat"] = True
         if not _members[player_id].get("online"):
             _members[player_id]["online"] = True
             network._log("lobby: {} back online".format(_members[player_id]["name"]))
@@ -482,7 +487,8 @@ def check_heartbeats():
     for pid, m in list(_members.items()):
         if m.get("is_host"):
             continue
-        if now - m.get("last_seen", now) > HEARTBEAT_TIMEOUT:
+        limit = HEARTBEAT_TIMEOUT if m.get("heartbeat") else FIRST_HEARTBEAT_TIMEOUT
+        if now - m.get("last_seen", now) > limit:
             if m.get("online"):
                 m["online"] = False
                 network._log("lobby: {} offline (heartbeat timeout)".format(m["name"]))
@@ -494,9 +500,11 @@ def check_heartbeats():
 
 def start_heartbeat():
     """客户端开始心跳（每 5s 发 ping 给主机）"""
-    global _last_heartbeat_ts
+    global _last_heartbeat_ts, _heartbeat_thread
     if network._is_host:
         return
+    if _heartbeat_thread is not None and _heartbeat_thread.is_alive():
+        return      # a reconnect: the running one already uses the new socket
     def _beat():
         global _last_heartbeat_ts
         while True:
@@ -508,7 +516,8 @@ def start_heartbeat():
                 pass
             time.sleep(HEARTBEAT_INTERVAL)
     import threading
-    threading.Thread(target=_beat, daemon=True).start()
+    _heartbeat_thread = threading.Thread(target=_beat, daemon=True)
+    _heartbeat_thread.start()
     network._log("lobby: heartbeat started")
 
 
