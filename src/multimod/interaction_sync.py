@@ -317,6 +317,22 @@ def state_refusal(res):
     return "state check" in str(tr if tr is not None else res).lower()
 
 
+def nothing_to_serve(aff, target):
+    """Taking a serving (pizza oven, coffee pot...) from something that holds no food on this PC. The game then
+    creates "None" and raises, and with the sender's states copied on ("finished") every Sim here kept trying it
+    (derek 12-24: 20 errors in 45 s from one pizza oven)."""
+    try:
+        from crafting.crafting_interactions import GrabServingSuperInteraction
+        if target is None or not (isinstance(aff, type) and issubclass(aff, GrabServingSuperInteraction)):
+            return False
+        if getattr(target, "crafting_component", None) is None:
+            return False
+        process = target.get_crafting_process()     # not get_recipe(): that one raises without a process
+        return process is None or process.recipe is None
+    except Exception:
+        return False
+
+
 _craft_start = {}           # sim id -> (start affordance, target, when) waiting for its recipe
 
 
@@ -872,6 +888,11 @@ def process_message(data):
             network._log("interaction_sync: {} on sim {} waits - the Sim has no posture yet ({})".format(
                 getattr(aff, "__name__", aff), sim_id, "try again in {:.0f} s".format(RETRY_AFTER)
                 if tries <= RETRIES else "dropped after {} tries".format(RETRIES)))
+            return
+        if nothing_to_serve(aff, target):       # before the push: its states stay as they are here
+            _applied_ts[sim_id] = time.time()
+            network._log("interaction_sync: {} on sim {} skipped - no food in {} on this PC".format(
+                getattr(aff, "__name__", aff), sim_id, getattr(target, "id", target)))
             return
         carry = None
         if data.get("carry"):

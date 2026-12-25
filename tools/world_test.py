@@ -114,6 +114,24 @@ def part_a():
     w.on_event_end({"origin": 2, "id": 33})
     check("events: mirrored event ended", calls["destroy"][-1] == w._events_in.get((2, 33), calls["destroy"][-1]))
 
+    # 12-24 zippy + derek: the household's own holiday tracker is not a party
+    def typ(g, opt):
+        return types.SimpleNamespace(guid64=g, situation_serialization_option=types.SimpleNamespace(name=opt))
+    sent.clear()
+    n = len(calls["create"])
+    hid = SM().create_situation(typ(950, "HOLIDAY"), guest_list=types.SimpleNamespace(host_sim_id=42))
+    SM().destroy_situation_by_id(hid)
+    check("events: our own holiday still starts here, isn't sent", len(calls["create"]) == n + 1 and not sent)
+    SM().create_situation(typ(951, "LOT"), guest_list=types.SimpleNamespace(host_sim_id=42))
+    check("events: a party with a lot type is still sent", [m["guid"] for m in sent] == [951])
+    told, n = [], len(calls["create"])
+    network._notify = told.append
+    w._manager = lambda kind: types.SimpleNamespace(get=lambda g: typ(g, "HOLIDAY"))
+    w.on_event_start({"origin": 2, "id": 34, "guid": 950, "host_sim": 99, "by": "Sam"})
+    check("events: an older partner's holiday is ignored, no message", len(calls["create"]) == n and not told
+          and (2, 34) not in w._events_in)
+    network._notify = lambda m: None
+
     # joiner business / votes go to the host
     network._is_host, network._clients = False, {}
     sent.clear()

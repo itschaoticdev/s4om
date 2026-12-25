@@ -189,6 +189,41 @@ aff("toilet-sit", 7, lambda tg, c, p: R(False, "Object failed state check: toile
 objs[50].cur = fl
 t("only the flush does that", "-> False" in run(7) and objs[50].cur is fl)
 
+# 12-24 derek: a serving from a pizza oven that is empty on this PC
+class Grab:
+    pass
+
+
+M["crafting"] = types.ModuleType("crafting")
+M["crafting.crafting_interactions"] = types.SimpleNamespace(GrabServingSuperInteraction=Grab, StartCraftingMixin=type("SCM", (), {}))
+set_calls = []
+M["multimod.object_state_sync"].set_states = lambda obj, st: set_calls.append(st) or 5
+
+
+class Oven(Obj):
+    def __init__(self, oid, recipe):
+        Obj.__init__(self, oid)
+        self.crafting_component, self.process = object(), recipe and types.SimpleNamespace(recipe=recipe)
+
+    def get_crafting_process(self):
+        return self.process
+
+
+affs[8] = type("pizzaOven_Grab", (Grab,), {"guid64": 8, "check": staticmethod(
+    lambda tg, c, p: R(True) if set_calls else R(False, "Object failed state check: oven.Progress == Finished"))})
+objs[50] = Oven(50, None)
+line = run(8, tstates={"1": 2})
+t("empty oven here: no serving, its states untouched, no retry", "no food in 50" in line and not queued and not set_calls and not isy._retry)
+objs[50].process = types.SimpleNamespace(recipe=None)
+t("a cooking process without a recipe: the same", "no food in 50" in run(8, tstates={"1": 2}) and not queued and not set_calls)
+objs[50] = Oven(50, "pizza")
+line = run(8, tstates={"1": 2})
+t("oven with a pizza here: states matched, serving taken", "-> True" in line and set_calls and len(queued) == 1)
+aff("oven_Clean", 9, lambda tg, c, p: R(True))
+objs[50] = Oven(50, None)
+t("empty oven: other actions still go through", "-> True" in run(9) and len(queued) == 1)
+objs[50] = Obj(50)
+
 # sender side
 SI = lambda **k: types.SimpleNamespace(**k)
 t("carried: sent when it isn't the target", isy.carried_object(SI(carry_target=objs[60], target=objs[50])) == (60, 5))

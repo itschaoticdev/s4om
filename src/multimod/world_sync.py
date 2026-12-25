@@ -365,6 +365,14 @@ def on_request(sender_pid, data):
 
 
 # ---------- social events ----------
+def _is_holiday(situation_type):
+    """The game's own holiday tracker (each household runs one for its own holiday). A copy on a PC whose
+    household has no holiday now fails on every step (zippy + derek 12-24: ~50 errors in 4 s) and told the
+    player they were in an event. The holiday itself comes with the shared calendar."""
+    opt = getattr(situation_type, "situation_serialization_option", None)
+    return getattr(opt, "name", None) == "HOLIDAY"
+
+
 def on_event_start(data):
     global _mirroring
     if not enabled():
@@ -372,7 +380,7 @@ def on_event_start(data):
     import services
     from situations.situation_guest_list import SituationGuestList
     st = _manager("SITUATION").get(int(data["guid"]))
-    if st is None:
+    if st is None or _is_holiday(st):       # an older partner still sends the holiday
         return
     _mirroring = True
     try:
@@ -438,7 +446,7 @@ def install():
         sid = orig_create(self, situation_type, *args, **kwargs)
         try:
             if (sid and not _mirroring and in_session() and enabled() and kwargs.get("user_facing", True)
-                    and kwargs.get("creation_source") != S4OM_SOURCE):
+                    and kwargs.get("creation_source") != S4OM_SOURCE and not _is_holiday(situation_type)):
                 gl = kwargs.get("guest_list")
                 host_sim = int(getattr(gl, "host_sim_id", 0) or 0) if gl is not None else 0
                 from multimod import sync
