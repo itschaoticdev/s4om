@@ -331,6 +331,63 @@ def _relay_accept(host, port, code, cid):
     _handle_client(sock, ("relay:" + cid, 0))
 
 
+def _stop_hosting(reason):
+    """12-24: a host who typed mp_join kept their own room open. Both PCs then hosted and joined each other, and
+    the two roles share the key slot for player 1: 1,650 frames were dropped as "HMAC mismatch" in one evening.
+    Close the room (listener, relay link, players) before joining someone else's."""
+    global _is_host, _server_socket, _relay_gen
+    if not _is_host and _server_socket is None:
+        return False
+    _is_host = False
+    _relay_gen += 1
+    srv, _server_socket = _server_socket, None
+    with _clients_lock:
+        socks = [c[0] for c in _clients.values()]
+        _clients.clear()
+        _sock_pid_index.clear()
+        _conn_nonces.clear()
+        del _released_pids[:]
+    _hmac_keys.clear()
+    for s in [srv] + socks:
+        _close_socket(s)
+    try:
+        from multimod import lobby
+        lobby.reset_room_state()
+    except Exception as e:
+        _log("stop hosting: room reset failed: {}".format(e))
+    _log("own room closed ({}), {} player link(s) ended".format(reason, len(socks)))
+    return True
+
+
+def _stop_joining(reason):
+    """The other way round: starting to host while still in (or still dialling) someone's game leaves that game."""
+    global _client_socket, _want_session, _my_player_id
+    _want_session = False
+    try:
+        from multimod import lobby
+        lobby.cancel_reconnect()
+    except Exception as e:
+        _log("cancel reconnect failed: {}".format(e))
+    sock, _client_socket = _client_socket, None     # cleared first: its receive loop then doesn't reconnect
+    if sock is None:
+        return False
+    _hmac_keys.clear()
+    _my_player_id = 0
+    _close_socket(sock)
+    _log("left the game we had joined ({})".format(reason))
+    return True
+
+
+def _close_socket(sock):
+    if sock is None:
+        return
+    for f in (lambda: sock.shutdown(socket.SHUT_RDWR), sock.close):
+        try:
+            f()
+        except Exception:
+            pass
+
+
 def _relay_live(gen):
     """This relay host thread should keep going: still hosting, not stopped, and no newer host thread started."""
     return _is_host and not _relay_stop and (gen is None or gen == _relay_gen)
@@ -2489,6 +2546,9 @@ def _handle_client(conn, addr):
     """处理单个客户端连接：握手分配 player_id + 接收消息"""
     global _next_player_id
     try:
+        if not _is_host:        # 12-24: the room was closed while this player was still connecting
+            _close_socket(conn)
+            return
         with _clients_lock:  # v9.3: 并发安全（研究: 多客户端共享状态需 Lock）
             # v9.12: player_id 复用（研究: 知识库 S4MP KeyError 教训——重连 ID 递增会崩）
             if _released_pids:
@@ -2576,7 +2636,7 @@ def _send_world_snapshot(sock):
 def _server_thread(port=DEFAULT_PORT):
     global _server_socket
     try:
-        _server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv = _server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         _server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         _server_socket.bind(("0.0.0.0", port))
         _server_socket.listen(5)  # 支持多客户端
@@ -2589,7 +2649,7 @@ def _server_thread(port=DEFAULT_PORT):
             _log("upnp start error: {}".format(e))
         while True:
             try:
-                conn, addr = _server_socket.accept()
+                conn, addr = srv.accept()
                 # v9.20.4: 同 IP 去重——客机重连时旧连接可能已死(半开)却占用 _clients,
                 # 若拒绝新连接 → 客机永远连不上(重连风暴全部被拒)。
                 # 策略: 踢旧接新——关闭旧连接, 释放旧 pid, 接受新连接。
@@ -2652,7 +2712,7 @@ def _server_thread(port=DEFAULT_PORT):
                 # 客机在握手前立刻断开）就会让房主永久停止接受新连接，
                 # 表现为"房主还在但没人能进来"，只能重启游戏。
                 # 仅在 socket 已关闭（房主主动停止）时退出。
-                if _server_socket is None:
+                if _server_socket is not srv:
                     _log("accept loop stopped (server socket closed)")
                     break
                 _log("accept error (continuing): {}".format(e))
@@ -2750,6 +2810,10 @@ def _client_thread(host, port=DEFAULT_PORT):
                 sock.settimeout(t)
             sock.connect((host, port))
             sock.settimeout(None)
+        if _is_host:            # 12-24: started hosting while this dial was still under way
+            _close_socket(sock)
+            _log("connected to {}:{}, but this PC hosts now - link closed".format(host, port))
+            return
         _log("connected to {}:{}".format(host, port))
         drop_failed_notices()
         # 记录主机 IP（主机迁移重连用）——connect 成功后记录
@@ -2866,7 +2930,9 @@ def mp_host(port=None, visibility="public", _connection=None):
     # ⚠️ alarm 必须在检查"已在运行"之前注册——auto-apply 可能已启动 host 但
     # 主菜单阶段 alarm 失败；此时游戏已进地段，重试必然成功
     _ensure_alarm()
-    if _network_thread and _network_thread.is_alive():
+    if not _is_host and _stop_joining("mp_host"):
+        output('Left the game you had joined - hosting your own now')
+    elif _is_host and _network_thread and _network_thread.is_alive():
         output('S4OM is already running')
         return
     _is_host = True
@@ -3031,6 +3097,8 @@ def mp_join(host=None, port=None, _connection=None):
                "or ask the host to press Re-sync in the launcher.".format(host))
         return
     _ensure_alarm()  # 提前注册（理由同上）
+    if _stop_hosting("mp_join"):
+        output('Your own room is closed - joining {} now'.format(host))
     _is_host = False
     # M3c: 设置时间同步角色 + 安装 GameClock hook（客机不能自己改时间）
     try:
@@ -3088,6 +3156,7 @@ def _join_via_relay(code):
         return False, "no relay configured"
     code = str(code).strip().upper()
     _relay_join = (rc[0], rc[1], rc[2], code)
+    _stop_hosting("joining a room")
     _is_host = False
     _want_session = True    # 12-06: mp_join_code never set it -> the watchdog never reconnected after a drop
     try:
@@ -3257,6 +3326,7 @@ def _apply_launcher_config():
     if mode == "host":
         if _network_thread and _network_thread.is_alive():
             return False, 'S4OM is already running'
+        _stop_joining("auto host")
         _is_host = True
         _my_player_id = 0
         # 房主建房间（v6.1 修复: auto-apply 也要建房间，否则房间列表为空）

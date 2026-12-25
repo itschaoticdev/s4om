@@ -57,6 +57,12 @@ class AOP:                      # tests like the game: once now, once more when 
         self.aff, self.target = aff, target
 
     def test(self, ctx, **p):
+        def get_participants(carry_target=None, **k):       # like event_testing/resolver.py get_participants
+            return carry_target
+        try:
+            get_participants(carry_target=ctx.carry_target, **p)
+        except TypeError as e:
+            return R(False, "Exception: {}".format(e))
         return self.aff.check(self.target, ctx, p)
 
     def interaction_factory(self, ctx):
@@ -135,7 +141,7 @@ def run(guid, **data):
 
 objs[50], objs[60] = Obj(50), Obj(60)
 NOT = "Object failed state check: no target object found!"
-aff("sink_washDish_After_Eat_Counter", 1, lambda tg, c, p: R(True) if p.get("carry_target") is objs[60] and c.carry_target is objs[60] else R(False, NOT))
+aff("sink_washDish_After_Eat_Counter", 1, lambda tg, c, p: R(True) if c.carry_target is objs[60] else R(False, NOT))
 line = run(1)
 t("dish without what is carried: refused with the game's reason", "-> False" in line and NOT in line)
 line = run(1, carry=60, carry_def=5)

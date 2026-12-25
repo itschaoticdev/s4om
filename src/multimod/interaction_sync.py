@@ -602,8 +602,9 @@ def _new_context(sim, carry=None):
 
 
 def push(sim, aff, target, carry=None, mode=None):
-    """Queue the action on this Sim. carry: what it has in its hands for it. The game's test of an action that doesn't
-    exist yet reads that object from its parameters, not from the context, so it goes in both.
+    """Queue the action on this Sim. carry: what it has in its hands for it - in the context only: the game's own
+    lookup (event_testing/resolver.py) hands the context's carry_target on next to the test's parameters, so having
+    it there too raised "got multiple values for keyword argument 'carry_target'" (0.7.8.10, washing up / the bin).
     mode "starting": tested the way the game tests an action that has begun. mode "owner_ok": not tested - the
     owner's game did. The game tests again when the action's turn comes, so both answers stay with the action."""
     ctx = _new_context(sim, carry)
@@ -611,7 +612,7 @@ def push(sim, aff, target, carry=None, mode=None):
         return sim.push_super_affordance(aff, target, ctx)
     from interactions.aop import AffordanceObjectPair
     aop = AffordanceObjectPair(aff, target, aff, None)
-    params = {"carry_target": carry} if carry is not None else {}
+    params = {}
     if mode is None:
         return aop.test_and_execute(ctx, **params)
     from event_testing.results import EnqueueResult, TestResult

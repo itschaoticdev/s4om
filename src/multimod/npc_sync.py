@@ -154,6 +154,40 @@ def should_block(is_host, in_session, from_load, selectable, in_household, allow
     return (not is_host) and in_session and not from_load and not selectable and not in_household and not allowed
 
 
+_leave_off = {"mgr": None}
+
+
+def keep_visitors(joined):
+    """The game puts every NPC without a role on this lot in its "leave" situation and sends them home 5 game minutes
+    later (situations/complex/leave_situation.py). The host's visitors have their role on the host's PC only, so on
+    every joiner they walked off and were spawned again about every 10 s (12-24: half of all spawns). The host's game
+    decides who leaves, so that situation is off while joined - with the game's own switch - and back on after."""
+    if not joined and _leave_off["mgr"] is None:
+        return False
+    try:
+        import services
+        mgr = services.get_zone_situation_manager()
+        if not joined and mgr is not _leave_off["mgr"]:
+            _leave_off["mgr"] = None            # another lot since: that one was never switched
+            return False
+        leave = mgr.get(mgr._leave_situation_id) if mgr is not None else None
+        if leave is None:
+            return False
+        if bool(leave.leave_enabled) == (not joined):
+            _leave_off["mgr"] = mgr if joined else None
+            return False
+        leave.set_leave_enabled(not joined)
+        _leave_off["mgr"] = mgr if joined else None
+        network._log("npc_sync: the game's own 'send visitors home' is {}".format(
+            "off (the host decides who leaves)" if joined else "on again"))
+        return True
+    except Exception as e:
+        if not _leave_off.get("told"):
+            _leave_off["told"] = True
+            network._log("npc_sync: leave switch failed: {}".format(e))
+        return False
+
+
 _guard = {"installed": False, "told": False}
 
 
@@ -214,6 +248,8 @@ def tick():
     now = time.time()
     if network._is_host or network._client_socket is None:
         _joined_at = None
+        if network.zone_ready():
+            keep_visitors(False)
         return
     # 12-06: between lots (after a teardown, before the next load) every tick failed ('NoneType' ...
     # 'client_manager', live log). Wait for the lot, and start the grace period again after each load so
@@ -227,6 +263,7 @@ def tick():
         return
     _last_tick = now
     install()
+    keep_visitors(True)
     try:
         import services
         from multimod import sync

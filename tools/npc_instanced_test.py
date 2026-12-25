@@ -41,3 +41,22 @@ ns._guard.update(installed=False, told=False)
 t("another mod's plain function before ours: not installed, said once", not ns.install() and not ns.install()
   and sum("not installed" in l for l in logs) == 1)
 print("%d/%d passed" % (ok, ok))
+# 12-24: the game's "leave" situation sent the host's visitors home on every joiner (spawned again every ~10 s).
+class Leave:
+    def __init__(self): self.leave_enabled, self.calls = True, []
+    def set_leave_enabled(self, on): self.leave_enabled = on; self.calls.append(on)
+class Mgr:
+    def __init__(self): self._leave_situation_id, self.s = 9, Leave()
+    def get(self, i): return self.s if i == 9 else None
+mgr = [Mgr()]
+sv = types.ModuleType("services"); sv.get_zone_situation_manager = lambda: mgr[0]; sys.modules["services"] = sv
+t("never joined: the game's switch isn't touched", not ns.keep_visitors(False) and mgr[0].s.calls == [])
+t("joined: off, once", ns.keep_visitors(True) and not ns.keep_visitors(True) and mgr[0].s.calls == [False])
+t("left the game: on again, once", ns.keep_visitors(False) and not ns.keep_visitors(False) and mgr[0].s.calls == [False, True])
+ns.keep_visitors(True); first = mgr[0]; mgr[0] = Mgr()
+t("a new lot while joined: off there too", ns.keep_visitors(True) and mgr[0].s.calls == [False])
+mgr[0] = Mgr()
+t("left on another lot: that lot's switch isn't touched", not ns.keep_visitors(False) and mgr[0].s.calls == [])
+mgr[0] = None
+t("no lot: no error", not ns.keep_visitors(True))
+print("%d/%d passed" % (ok, ok))
