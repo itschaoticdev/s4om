@@ -372,7 +372,9 @@ def _joiner_build_exit():
     if _live_ops_done():
         return
     network._log("resync: my build exit - structure changed, sending it to the host")
-    if not lot_live.send():
+    if lot_live.send():
+        _lot_covers_ops()
+    else:
         lot_live._fallback("it couldn't be saved")
 
 
@@ -387,6 +389,14 @@ def _live_ops_done():
     except Exception as e:
         network._log("resync: live ops check: {}".format(e))
     return False
+
+
+def _lot_covers_ops():
+    try:
+        from multimod import build_ops
+        build_ops.lot_sent()
+    except Exception as e:
+        network._log("resync: lot covers ops: {}".format(e))
 
 
 def _on_build_buy_exit(*args, **kwargs):
@@ -453,6 +463,7 @@ def _on_build_buy_exit(*args, **kwargs):
         try:
             from multimod import lot_live
             if lot_live.send():
+                _lot_covers_ops()
                 network._log("resync: build exit -> sent live")
                 return
         except Exception as e:

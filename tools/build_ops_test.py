@@ -67,5 +67,58 @@ check("other def never matched", buy_sync.match_op_made(made, 777, 9.0, 0.0, 9.0
 check("too far -> no match (create it)", buy_sync.match_op_made(made, 500, 3.0, 0.0, 2.0) is None)
 check("already mapped object skipped", buy_sync.match_op_made(made, 500, 1.0, 0.0, 2.0, taken={11: 1}) is None)
 
+# 12-26: a whole lot already sent covers the ops before it - no second lot seconds later
+check("op type for the log", b.op_type(bytes.fromhex("78563412ff")) == "12345678" and b.op_type(b"a") == "?")
+check("covered: older or same op", b.fail_is_covered(6, 6) and b.fail_is_covered(5, 6))
+check("not covered: later op / no number", not b.fail_is_covered(7, 6) and not b.fail_is_covered(None, 6))
+
+
+class _Net:
+    _my_player_id, _is_host, logs = 0, True, []
+
+    @classmethod
+    def _log(cls, m):
+        cls.logs.append(m)
+
+
+import time as _time  # noqa: E402
+from multimod import lot_live as ll  # noqa: E402
+real_net, real_send, real_conn, real_place = b.network, ll.send, b._connected, b._placing
+sends = []
+b.network = _Net
+ll.send = lambda *a, **k: sends.append(1) or True
+b._connected = lambda: True
+b._placing = lambda: False
+
+
+def fail(seq):
+    b.on_message({"type": "build_op_fail", "builder": 0, "seq": seq, "why": "the game refused it"}, 1)
+
+
+def fresh():
+    del sends[:]
+    b._st.update(sent=True, building=False, dirty=False, seq=6, streamed=6, covered=0, held=False,
+                 peer_fail=False, last_stream=_time.time(), last_fallback=0.0, stair_guard=True)
+
+
+b.read_ring = lambda: ([], False)
+fresh(); fail(6); b.tick()
+check("no whole lot went yet -> one is sent", len(sends) == 1)
+fail(5); b._st["last_fallback"] = 0.0; b.tick()
+check("a late fail of an op that lot has -> no second one", len(sends) == 1)
+fresh(); fail(3); b.lot_sent(); b.tick()
+check("fail before build exit, lot sent at exit -> not twice", not sends)
+fresh(); b.lot_sent(); fail(6); b.tick()
+check("fail after build exit, lot sent at exit -> not twice", not sends)
+b._st["seq"] = 7; fail(7); b.tick()
+check("an op after that lot fails -> sent", len(sends) == 1)
+fresh(); fail(3); b.lot_sent(); b.lot_not_placed(); b.tick()
+check("the lot was refused -> one more try", len(sends) == 1)
+b.lot_not_placed(); b._st["last_fallback"] = 0.0; b.tick()
+check("refused again -> no loop", len(sends) == 1)
+fresh(); b.lot_sent(); b.lot_not_placed(); b.tick()
+check("lot refused, no op had failed -> as before, nothing", not sends)
+b.network, ll.send, b._connected, b._placing = real_net, real_send, real_conn, real_place
+
 print("{}/{} passed".format(sum(res), len(res)))
 sys.exit(0 if all(res) else 1)

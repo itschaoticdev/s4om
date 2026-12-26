@@ -226,10 +226,19 @@ def _cleanup(tray, names, delay=20.0):
     threading.Thread(target=later, daemon=True).start()
 
 
+def _retry_if_op_failed():
+    try:
+        from multimod import build_ops
+        build_ops.lot_not_placed()
+    except Exception as e:
+        network._log("lot_live: retry check: {}".format(e))
+
+
 def _fallback(reason):
     global _last_fallback
     if not network._is_host:            # only the host can re-sync everyone
         network._log("lot_live: my build couldn't go out live ({})".format(reason))
+        _retry_if_op_failed()
         network._notify("S4OM: your build couldn't be sent automatically ({}). Ask the host to press "
                         "Re-sync in the S4OM app.".format(reason))
         return
@@ -341,6 +350,7 @@ def on_refused(data):
     if not network._is_host:
         why = str(data.get("why") or "")[:160]
         network._log("lot_live: host refused my build: {}".format(why))
+        _retry_if_op_failed()
         network._notify("S4OM: your build didn't go out - {}.".format(why))
 
 

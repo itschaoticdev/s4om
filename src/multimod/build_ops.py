@@ -53,7 +53,10 @@ _st = globals().get("_st") if "base" in (globals().get("_st") or {}) else {
     "sent": False, "read": 0,
     "building": False, "dirty": False, "streamed": 0, "peer_fail": False, "last_stream": 0.0,
     "applied": 0, "failed": 0, "seq": 0, "last_fallback": 0.0, "last_applied": 0.0,
+    "covered": 0, "held": False, "types": {},
 }
+for _k, _v in (("covered", 0), ("held", False), ("types", {})):    # hot reload over an older _st
+    _st.setdefault(_k, _v)
 FALLBACK_GAP = 60.0
 PEER_FAIL_WINDOW = 120.0   # a player's "couldn't run your op" counts this long after we last sent one
 
@@ -340,6 +343,13 @@ def exec_op(body, reason=APPLY_REASON):
     return bool(ran), "ran" if ran else "the game refused it"
 
 
+def op_type(body):
+    """Pure (tested): what kind of build op this is, for the log (its first 4 bytes)."""
+    if len(body or b"") < 4:
+        return "?"
+    return "{:08x}".format(struct.unpack_from("<I", body, 0)[0])
+
+
 # ---------- live sync ----------
 def _log(msg):
     if network is not None:
@@ -391,13 +401,15 @@ def _drain(stream):
             continue
         _st["seq"] += 1
         _st["streamed"] += 1
+        kind = op_type(body[8:])
+        _st["types"][kind] = _st["types"].get(kind, 0) + 1
         _st["last_stream"] = time.time()
         _send({"type": "build_op", "op": body[8:], "zone": key, "seq": _st["seq"],
                "pid": network._my_player_id, "ts": time.time()})
 
 
 def on_build_enter():
-    _st.update(building=True, dirty=False, streamed=0, peer_fail=False)
+    _st.update(building=True, dirty=False, streamed=0, peer_fail=False, held=False, types={})
     if not enabled() or not _connected():
         return
     ok, why = sent_on()
@@ -415,7 +427,31 @@ def on_build_exit():
         except Exception as e:
             _st["dirty"] = True
             _log("build_ops: last ops: {}".format(e))
+    if _st["building"] and _st["types"]:
+        _log("build_ops: sent this time: {}".format(
+            ", ".join("{} x{}".format(k, n) for k, n in sorted(_st["types"].items()))))
     _st["building"] = False
+
+
+def lot_sent():
+    """The whole lot is on its way: it holds every op up to now, so one of them failing at a player needs
+    nothing more. Until 12-26 the lot went a second time seconds later (43 of 78 fallbacks in the live
+    logs) and was refused with "another build was being placed at that moment"."""
+    _st.update(covered=_st["seq"], held=bool(_st["peer_fail"]), peer_fail=False)
+
+
+def lot_not_placed():
+    """That whole lot didn't arrive. If it stood in for a failed op, send it once more."""
+    if _st["held"]:
+        _st.update(held=False, peer_fail=True)
+
+
+def fail_is_covered(seq, covered):
+    """Pure (tested): the op that failed was already in the whole lot we sent after it."""
+    try:
+        return int(seq) <= int(covered)
+    except (TypeError, ValueError):
+        return False
 
 
 def session_clean():
@@ -483,7 +519,9 @@ def tick():
             _log("build_ops: a player couldn't run one of my ops - sending the whole lot")
             try:
                 from multimod import lot_live
-                if not lot_live.send():
+                if lot_live.send():
+                    _st["covered"] = _st["seq"]
+                else:
                     lot_live._fallback("live ops failed and the lot couldn't be saved")
             except Exception as e:
                 _log("build_ops: whole-lot fallback failed: {}".format(e))
@@ -501,8 +539,11 @@ def on_message(data, sender_pid=None):
     """"build_op" from another player (main thread, via network's queue)."""
     if data.get("type") == "build_op_fail":
         if data.get("builder") == network._my_player_id and time.time() - _st["last_stream"] < PEER_FAIL_WINDOW:
-            _st["peer_fail"] = True
-            _log("build_ops: {} couldn't run my op ({})".format("the host" if sender_pid is None else "player {}".format(sender_pid), data.get("why")))
+            covered = fail_is_covered(data.get("seq"), _st["covered"])
+            _st["held" if covered else "peer_fail"] = True
+            _log("build_ops: {} couldn't run my op {} ({}){}".format(
+                "the host" if sender_pid is None else "player {}".format(sender_pid), data.get("seq"),
+                data.get("why"), " - the whole lot sent after it has it" if covered else ""))
         return
     if not enabled() or _placing():
         return
@@ -529,6 +570,7 @@ def on_message(data, sender_pid=None):
             _log("build_ops: absorb: {}".format(e))
         return
     _st["failed"] += 1
+    why = "{} [{}, {} B]".format(why, op_type(body), len(body))
     _log("build_ops: op {} from player {} not run: {}".format(data.get("seq"), data.get("pid"), why))
     _send({"type": "build_op_fail", "builder": data.get("pid"), "seq": data.get("seq"), "why": why[:120]})
 
